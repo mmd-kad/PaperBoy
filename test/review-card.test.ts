@@ -94,7 +94,7 @@ describe("buildReviewCard", () => {
     const card = buildReviewCard(paper("X", "y") as any, 1, 5, "");
     const rows = card.keyboard.inline_keyboard;
     expect(card.header).toContain("2/5");
-    expect(rows[0].map(b => b.text)).toEqual(["\u{1F44D} Send to channel", "\u{1F44E} Keep out"]);
+    expect(rows[0].map(b => b.text)).toEqual(["\u{1F44D} Publish", "\u{1F44E} Keep out"]);
     expect(rows[0][0].callback_data).toBe("rv|1|1");
     // middle card: both arrows
     expect(rows[1].map(b => b.callback_data)).toEqual(["rc|0", "noop", "rc|2"]);

@@ -1,4 +1,4 @@
-// Main Cloudflare Worker entry point for RF Paper Digest Bot
+// Main Cloudflare Worker entry point for Paper Sift
 
 import { Env, Paper, SourceResult, ScheduledEvent, SourceRunStatus, LastRunData } from "./types";
 import { fetchFromArxiv } from "./services/arxiv";
@@ -6,7 +6,17 @@ import { fetchFromOpenAlex } from "./services/openalex";
 import { fetchFromSemanticScholar } from "./services/semantic_scholar";
 import { fetchFromCrossref } from "./services/crossref";
 import { fetchFromIEEE } from "./services/ieee";
-import { loadTaxonomy } from "./services/taxonomy";
+import { loadTaxonomy, anchorTermCount } from "./services/taxonomy";
+import { buildFetchPlan } from "./services/query";
+import {
+  loadSettings,
+  resolveDeliveryTarget,
+  isDue,
+  isDueHour,
+  SCHEDULE_GUARD_KEY,
+} from "./services/settings";
+import { categoryPolicyFor } from "../config/presets";
+import { handleSetupPage, rootPage } from "./handlers/setup";
 import { compileTaxonomy, scorePaper, countDecisions, isSendable } from "./services/relevance";
 import {
   saveReviewList,
@@ -24,15 +34,13 @@ import {
   createLogger,
   formatPaperMessage,
   verifyRunToken,
-  verifyWebhookSecret,
+  verifyWebhookRequest,
   saveLastRun,
   saveLastRunStatus,
   sleep,
 } from "./utils/helpers";
 import { handleTelegramUpdate, setBotCommands, botCommandList, sendPaperToChats } from "./handlers/telegram";
 import {
-  ALL_KEYWORDS,
-  ARXIV_CATEGORIES,
   SOURCES,
   FRESHNESS_HOURS,
   QUERY_WINDOW_HOURS,
@@ -135,9 +143,29 @@ async function fetchAndSendPapers(
 
   logger.info(`Fetching papers from ${fromDate} to ${toDate}`);
 
+  // Settings decide the field (query terms + arXiv category gate) and where papers go.
+  const settings = await loadSettings(env);
+  const taxonomy = await loadTaxonomy(env);
+  const target = resolveDeliveryTarget(settings, env);
+  const emptyResult = (reason: string): FetchResult => ({
+    totalSent: 0, totalFailed: 0, errors: [reason], papersFound: 0, papersAccepted: 0, papersNew: 0,
+    decisions: { strong_accept: 0, accept: 0, review: 0, reject: 0 }, allPapers: [], sourceStatuses: [],
+  });
+  // Spend no subrequests when nothing could be delivered or matched.
+  if (anchorTermCount(taxonomy) === 0) {
+    logger.warn("No topics yet (blank taxonomy): skipping the run");
+    return emptyResult("No topics yet: choose a field in /settings or import a taxonomy file");
+  }
+  if (!target) {
+    logger.warn("No delivery target: claim the bot on /setup first");
+    return emptyResult("No owner or channel yet: open /setup on the Worker and claim the bot");
+  }
+  const plan = buildFetchPlan(taxonomy, settings.field);
+  logger.info(`Field: ${settings.field || "rf (default)"} · ${plan.keywords.length} query terms · ${plan.categories.length} arXiv categories · delivering to ${target.kind}`);
+
   const fetchOptions = {
-    keywords: ALL_KEYWORDS,
-    categories: ARXIV_CATEGORIES,
+    keywords: plan.keywords,
+    categories: plan.categories,
     fromDate,
     toDate,
     maxResults: 200,
@@ -266,8 +294,7 @@ async function fetchAndSendPapers(
   // off-topic papers never occupy a send slot or a KV write.
   (logger as any).deadlineAt = fetchDeadline;
 
-  const taxonomy = await loadTaxonomy(env);
-  const compiled = compileTaxonomy(taxonomy);
+  const compiled = compileTaxonomy(taxonomy, categoryPolicyFor(settings.field));
   const scoredPapers = uniquePapers.slice(0, MAX_SCORED_PAPERS).map(p => scorePaper(p, compiled));
   const decisions = countDecisions(scoredPapers);
 
@@ -358,7 +385,7 @@ async function fetchAndSendPapers(
       }
 
       try {
-        const result = await sendPaperToChats(env, paper, logger);
+        const result = await sendPaperToChats(env, paper, logger, target);
         totalSent += result.sent;
         totalFailed += result.failed;
 
@@ -473,7 +500,12 @@ export default {
     const logger = createLogger(env);
     const url = new URL(request.url);
 
-    // Set up bot commands on first run
+    // Self-setup page: webhook + command menu + one-time claim link
+    if (url.pathname === "/setup" && (request.method === "GET" || request.method === "HEAD")) {
+      return handleSetupPage(request, env, logger);
+    }
+
+    // Republish the command menu (admin route; /setup does this too)
     if (url.pathname === "/setup-commands") {
       if (request.method !== "POST") {
         return new Response("Method not allowed: use POST with X-Run-Token", { status: 405 });
@@ -546,8 +578,8 @@ export default {
         return new Response("Method not allowed", { status: 405 });
       }
 
-      // Verify webhook secret
-      if (!verifyWebhookSecret(request, env)) {
+      // Verify webhook secret (explicit TELEGRAM_WEBHOOK_SECRET, or derived from the bot token)
+      if (!(await verifyWebhookRequest(request, env))) {
         logger.warn("Invalid webhook secret token");
         return new Response("Unauthorized", { status: 401 });
       }
@@ -565,14 +597,9 @@ export default {
       return new Response("OK");
     }
 
-    // Default response
-    return new Response(
-      `Paper Sift is running.\n` +
-      `Use /fetch with X-Run-Token header to manually trigger a fetch.\n` +
-      `Health check: /health\n` +
-      `Setup commands: POST /setup-commands (X-Run-Token)`,
-      { headers: { "Content-Type": "text/plain" } }
-    );
+    // Default response: a small status page that points at /setup
+    if (url.pathname === "/" && request.method === "GET") return rootPage();
+    return new Response("Not found", { status: 404 });
   },
 
   // Cron trigger handler.
@@ -580,7 +607,17 @@ export default {
   // `export async function scheduled(...)` is IGNORED whenever a default export
   // exists, and every cron firing then dies instantly with
   // "Handler does not export a scheduled() function" (0 subrequests, KV untouched).
+  //
+  // The cron fires every 30 minutes; the digest runs once a day at the owner's
+  // chosen local hour (see /settings). A tick that is not due costs one KV read.
   async scheduled(event: ScheduledEvent, env: Env, _ctx: ExecutionContext): Promise<void> {
+    const settings = await loadSettings(env);
+    if (!isDueHour(event.scheduledTime, settings)) return;
+    const lastRunDate = await env.PAPER_KV.get(SCHEDULE_GUARD_KEY);
+    const { due, localDate } = isDue(event.scheduledTime, settings, lastRunDate);
+    if (!due) return;
+    // Mark the day first, so an overlapping tick cannot start a second run.
+    await env.PAPER_KV.put(SCHEDULE_GUARD_KEY, localDate, { expirationTtl: 3 * 86400 });
     await runScheduledFetch(env, event.scheduledTime);
   },
 };

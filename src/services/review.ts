@@ -71,12 +71,18 @@ export function extractCandidateTerms(paper: Paper, taxonomy: Taxonomy, limit = 
 
   const preferred = paper.matchedGroups && paper.matchedGroups.length > 0
     ? "include." + paper.matchedGroups[0]
-    : "include.radar_core";
+    : fallbackSection(taxonomy);
 
   return [...counts.entries()]
     .sort((a, b) => b[1] - a[1] || b[0].length - a[0].length)
     .slice(0, limit)
     .map(([term, score]) => ({ term, section: preferred, score }));
+}
+
+/** Where a phrase goes when the paper matched no group: the first *_core anchor, else any anchor. */
+function fallbackSection(taxonomy: Taxonomy): string {
+  const anchors = Object.values(taxonomy.sections).filter(s => s.role === "anchor").map(s => s.name);
+  return anchors.find(n => n.endsWith("_core")) || anchors[0] || "include.core";
 }
 
 export interface ReviewCardPaper extends Paper {
@@ -103,7 +109,7 @@ export function buildReviewCard(
     keyboard: {
       inline_keyboard: [
         [
-          { text: "\u{1F44D} Send to channel", callback_data: `rv|1|${index}` },
+          { text: "\u{1F44D} Publish", callback_data: `rv|1|${index}` },
           { text: "\u{1F44E} Keep out", callback_data: `rv|0|${index}` },
         ],
         nav,

@@ -1,0 +1,118 @@
+// Thin wrappers around the Telegram Bot API used by the handlers and setup page.
+
+import { Env, TelegramMessage, TelegramResponse } from "../types";
+import { truncateForTelegram, sleep, Logger } from "../utils/helpers";
+import { TELEGRAM_MAX_LENGTH } from "../../config/keywords";
+
+export const TELEGRAM_API_BASE = "https://api.telegram.org/bot";
+
+export type InlineKeyboard = {
+  inline_keyboard: Array<Array<{ text: string; callback_data?: string; url?: string }>>;
+};
+
+/** Generic Bot API call. Never throws: network errors come back as ok=false. */
+export async function callTelegram(token: string, method: string, body?: unknown): Promise<any> {
+  try {
+    const response = await fetch(`${TELEGRAM_API_BASE}${token}/${method}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body ?? {}),
+    });
+    return await response.json();
+  } catch (e) {
+    return { ok: false, description: String(e) };
+  }
+}
+
+export async function sendTelegramMessage(
+  token: string,
+  chatId: string | number,
+  text: string,
+  logger: Logger,
+  replyMarkup?: InlineKeyboard
+): Promise<TelegramResponse> {
+  const url = `${TELEGRAM_API_BASE}${token}/sendMessage`;
+
+  // Truncate if needed
+  const finalText = truncateForTelegram(text, TELEGRAM_MAX_LENGTH);
+
+  const payload: TelegramMessage = {
+    chat_id: chatId,
+    text: finalText,
+    parse_mode: "HTML",
+    link_preview_options: { is_disabled: true },
+  };
+  if (replyMarkup) (payload as any).reply_markup = replyMarkup;
+
+  try {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+
+    const result: TelegramResponse = await response.json();
+
+    if (!result.ok) {
+      if (result.parameters?.retry_after) {
+        logger.warn(`Rate limited, waiting ${result.parameters.retry_after}s`);
+        await sleep(result.parameters.retry_after * 1000);
+        // Retry once
+        return sendTelegramMessage(token, chatId, text, logger);
+      }
+      logger.error(`Telegram send failed: ${result.description}`);
+    }
+
+    return result;
+  } catch (e) {
+    // Never let a Telegram/network outage throw out of here: callers such as the
+    // /scan and /recent handlers would abort mid-run and leave the user with no reply.
+    logger.error(`Telegram request error: ${e}`);
+    return { ok: false, description: String(e) };
+  }
+}
+
+export async function answerCallbackQuery(env: Env, callbackId: string, text: string, logger: Logger): Promise<void> {
+  try {
+    await fetch(`${TELEGRAM_API_BASE}${env.TELEGRAM_BOT_TOKEN}/answerCallbackQuery`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ callback_query_id: callbackId, text }),
+    });
+  } catch (e) {
+    logger.error(`answerCallbackQuery failed: ${e}`);
+  }
+}
+
+/** Edit a bot message in place (review cards, settings menus). */
+export async function editMessage(
+  env: Env,
+  chatId: number,
+  messageId: number,
+  html: string,
+  keyboard: InlineKeyboard | undefined,
+  logger: Logger
+): Promise<void> {
+  try {
+    const body: any = {
+      chat_id: chatId,
+      message_id: messageId,
+      text: html,
+      parse_mode: "HTML",
+      link_preview_options: { is_disabled: true },
+    };
+    if (keyboard) body.reply_markup = keyboard;
+    const response = await fetch(`${TELEGRAM_API_BASE}${env.TELEGRAM_BOT_TOKEN}/editMessageText`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const result: any = await response.json();
+    if (!result.ok && !String(result.description || "").includes("not modified")) {
+      logger.error(`editMessageText failed: ${result.description}`);
+    }
+  } catch (e) {
+    logger.error(`editMessageText error: ${e}`);
+  }
+}
+

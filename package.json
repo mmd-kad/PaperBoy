@@ -1,7 +1,7 @@
 {
   "name": "papersift",
   "version": "1.0.0",
-  "description": "Self-hosted Telegram paper digest: fetches new papers, filters them with an editable relevance taxonomy, posts the relevant ones to a channel. Runs on Cloudflare Workers (free plan).",
+  "description": "Self-hosted Telegram paper digest: fetches new papers, filters them with an editable relevance taxonomy, sends the relevant ones to your chat or channel. Runs on Cloudflare Workers (free plan).",
   "main": "src/index.ts",
   "scripts": {
     "dev": "wrangler dev --test-scheduled",
@@ -34,5 +34,18 @@
   },
   "engines": {
     "node": ">=18"
+  },
+  "cloudflare": {
+    "bindings": {
+      "PAPER_KV": {
+        "description": "Storage for the bot's settings, topic list, run history and votes. Created automatically."
+      },
+      "TELEGRAM_BOT_TOKEN": {
+        "description": "Your bot token from @BotFather (Telegram → @BotFather → /newbot). Looks like 123456789:AA…"
+      },
+      "LOG_LEVEL": {
+        "description": "Log detail: debug, info, warn or error. Leave as info."
+      }
+    }
   }
 }

@@ -64,7 +64,7 @@ export interface Env {
   TELEGRAM_BOT_TOKEN: string;
   /** Comma-separated numeric Telegram user IDs allowed to operate the bot. */
   AUTHORIZED_USER_IDS?: string;
-  TELEGRAM_CHANNEL_ID: string;
+  TELEGRAM_CHANNEL_ID?: string; // optional legacy fixed channel; normally set from /settings
   LOG_LEVEL?: string;
   RUN_TOKEN?: string;
   TELEGRAM_WEBHOOK_SECRET?: string;

@@ -10,14 +10,16 @@ import { fetchWithRetry, sleep } from "../utils/helpers";
 // body with zero <entry> elements and made arXiv look permanently empty.
 const ARXIV_API_BASE = "https://export.arxiv.org/api/query";
 
-function buildArxivQuery(keywords: string[], categories: string[], fromDate: string, toDate: string): string {
+export function buildArxivQuery(keywords: string[], categories: string[], fromDate: string, toDate: string): string {
   // Single combined query: (keywords OR categories) AND date range
   // arXiv search uses "all:" for keywords and "cat:" for categories
-  const keywordQueries = keywords.map(k => `all:"${k}"`).join(" OR ");
-  const categoryQueries = categories.map(c => `cat:${c}`).join(" OR ");
+  const parts: string[] = [];
+  if (keywords.length > 0) parts.push(`(${keywords.map(k => `all:"${k}"`).join(" OR ")})`);
+  if (categories.length > 0) parts.push(`(${categories.map(c => `cat:${c}`).join(" OR ")})`);
 
-  // Combine with OR: (keywords) OR (categories)
-  const combinedQuery = `(${keywordQueries}) OR (${categoryQueries})`;
+  // Combine with OR: (keywords) OR (categories). Either side may be empty
+  // (a keyword-only search for a custom taxonomy).
+  const combinedQuery = parts.join(" OR ");
 
   // Date range: submittedDate:[YYYYMMDD TO YYYYMMDD]
   const from = fromDate.replace(/-/g, "").substring(0, 8);

@@ -50,7 +50,7 @@ export function parseTaxonomy(raw: string): Taxonomy {
 /** Serialize back to the .txt format, sections in canonical order. */
 export function serializeTaxonomy(t: Taxonomy): string {
   const lines: string[] = [
-    "# RF paper relevance taxonomy — one term per line, [section] headers, # comments",
+    "# Paper Sift relevance taxonomy — one term per line, [section] headers, # comments",
   ];
   for (const name of orderedSectionNames(t)) {
     lines.push("", "[" + name + "]");
@@ -202,4 +202,10 @@ export function validateImportedTaxonomy(tax: Taxonomy): { ok: boolean; reason?:
   }
 
   return { ok: true };
+}
+/** Number of terms in anchor sections: zero means "no topics yet" (e.g. the blank preset). */
+export function anchorTermCount(t: Taxonomy): number {
+  return Object.values(t.sections)
+    .filter(s => s.role === "anchor")
+    .reduce((sum, s) => sum + s.terms.length, 0);
 }

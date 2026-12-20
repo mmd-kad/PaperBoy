@@ -6,12 +6,10 @@ dist/
 build/
 *.tsbuildinfo
 
-# Local config and secrets: never commit
-wrangler.toml
+# Local secrets: never commit (wrangler.toml is committed: it holds no secrets)
 .dev.vars
 .env
 .env.*
-!.env.example
 *.pem
 *.key
 .github-token

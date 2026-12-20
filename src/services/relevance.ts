@@ -4,6 +4,7 @@
 
 import { Paper } from "../types";
 import { Taxonomy, TaxonomySection } from "./taxonomy";
+import { CategoryPolicy, RF_CATEGORY_POLICY } from "../../config/presets";
 
 export type Decision = "strong_accept" | "accept" | "review" | "reject";
 
@@ -30,18 +31,8 @@ const THRESHOLD_ACCEPT = 5;
 const THRESHOLD_REVIEW = 3;
 const EMPTY_ABSTRACT_PENALTY = 1;
 
-const PRIORITY_ARXIV = new Set(["eess.sp", "eess.iv", "cs.it"]);
-const CONDITIONAL_ARXIV = new Set([
-  "cs.lg",
-  "cs.ai",
-  "physics.app-ph",
-  "physics.optics",
-  "physics.comp-ph",
-  "math.na",
-  "eess.sy",
-  "physics.ins-det",
-  "physics.acc-ph",
-]);
+// The arXiv category gate is per field (config/presets.ts). RF keeps its original
+// sets; a custom taxonomy has no category gate at all.
 const STRICT_ARXIV_SCORE = 9;
 
 // British/American spellings and common ways of writing the same thing. Applied to
@@ -108,6 +99,13 @@ export interface CompiledTaxonomy {
   hardTitle: CompiledTerm[];
   softAbstract: CompiledTerm[];
   excludedTitles: CompiledTerm[];
+  priorityArxiv: Set<string> | null;
+  conditionalArxiv: Set<string> | null;
+}
+
+/** Sections whose name ends in "_core" (include.radar_core, include.ml_core, ...) earn the core bonus. */
+export function isCoreSection(name: string): boolean {
+  return name.startsWith("include.") && name.endsWith("_core");
 }
 
 function compileTerms(section?: TaxonomySection): CompiledTerm[] {
@@ -116,7 +114,10 @@ function compileTerms(section?: TaxonomySection): CompiledTerm[] {
 }
 
 /** Build the matcher once per invocation, then score every paper against it. */
-export function compileTaxonomy(taxonomy: Taxonomy): CompiledTaxonomy {
+export function compileTaxonomy(
+  taxonomy: Taxonomy,
+  categoryPolicy: CategoryPolicy | null = RF_CATEGORY_POLICY
+): CompiledTaxonomy {
   const groups: CompiledGroup[] = [];
   const context: CompiledTerm[] = [];
   let hardTitle: CompiledTerm[] = [];
@@ -142,7 +143,15 @@ export function compileTaxonomy(taxonomy: Taxonomy): CompiledTaxonomy {
     }
   }
 
-  return { groups, context, hardTitle, softAbstract, excludedTitles };
+  return {
+    groups,
+    context,
+    hardTitle,
+    softAbstract,
+    excludedTitles,
+    priorityArxiv: categoryPolicy ? new Set(categoryPolicy.priority.map(c => c.toLowerCase())) : null,
+    conditionalArxiv: categoryPolicy ? new Set(categoryPolicy.conditional.map(c => c.toLowerCase())) : null,
+  };
 }
 
 function bestFieldWeight(term: CompiledTerm, title: string, abstract: string, venue: string): number {
@@ -195,7 +204,7 @@ export function scorePaper(paper: Paper, compiled: CompiledTaxonomy): ScoredPape
       if (weight > 0) {
         matched.push(term.raw);
         best = Math.max(best, weight);
-        if (group.name === "include.radar_core" && weight >= FIELD_WEIGHT_ABSTRACT) {
+        if (isCoreSection(group.name) && weight >= FIELD_WEIGHT_ABSTRACT) {
           coreInTitleOrAbstract = true;
         }
       }
@@ -240,10 +249,12 @@ export function scorePaper(paper: Paper, compiled: CompiledTaxonomy): ScoredPape
 
   // 5. arXiv category gate.
   const category = (paper.category || "").toLowerCase();
-  const isArxiv = paper.source.toLowerCase().includes("arxiv") && !!category;
-  const isStrictCategory = isArxiv && !PRIORITY_ARXIV.has(category) && !CONDITIONAL_ARXIV.has(category);
-  // A conditional category cannot reach strong_accept without a core radar hit.
-  const strongBlocked = isArxiv && CONDITIONAL_ARXIV.has(category) && !coreInTitleOrAbstract;
+  const gate = compiled.priorityArxiv && compiled.conditionalArxiv;
+  const isArxiv = !!gate && paper.source.toLowerCase().includes("arxiv") && !!category;
+  const isStrictCategory =
+    isArxiv && !compiled.priorityArxiv!.has(category) && !compiled.conditionalArxiv!.has(category);
+  // A conditional category cannot reach strong_accept without a core hit.
+  const strongBlocked = isArxiv && compiled.conditionalArxiv!.has(category) && !coreInTitleOrAbstract;
 
   let acceptThreshold = THRESHOLD_ACCEPT;
   if (paper.abstract.trim() === "") acceptThreshold += EMPTY_ABSTRACT_PENALTY;

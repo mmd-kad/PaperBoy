@@ -147,7 +147,7 @@ than leaving a whole source off permanently.
 | `/config` | counts per section |
 | `/reset confirm` | restore defaults |
 
-Private chat only, `AUTHORIZED_USER_IDS` only. Reply from the in-memory config after a
+Private chat only, owner (claimed on `/setup`) plus optional `AUTHORIZED_USER_IDS` only. Reply from the in-memory config after a
 write so KV's eventual consistency can't show a stale list.
 
 ---
@@ -164,6 +164,6 @@ Report gains: `fetched / accepted / new / sent` + a per-decision tally.
 
 ## 8. Acceptance tests
 
-`test/relevance.test.ts` — 17 tests, all passing. Covers the draft's §10 cases, the
+`test/relevance.test.ts` — all passing. Covers the draft's §10 cases, the
 plural/British-spelling variants, the weak-anchor-without-context rejection, and the
 three arXiv category branches.

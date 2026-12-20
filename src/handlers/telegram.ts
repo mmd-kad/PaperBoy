@@ -37,28 +37,64 @@ import {
   sectionCounts,
   orderedSectionNames,
   defaultTaxonomy,
+  anchorTermCount,
 } from "../services/taxonomy";
 
-const TELEGRAM_API_BASE = "https://api.telegram.org/bot";
+import {
+  TELEGRAM_API_BASE,
+  sendTelegramMessage,
+  answerCallbackQuery,
+  editMessage,
+  callTelegram,
+  InlineKeyboard,
+} from "../services/telegram_api";
+
+export { sendTelegramMessage };
+
+import {
+  Settings,
+  loadSettings,
+  saveSettings,
+  updateSettings,
+  operatorIds,
+  hasOwner,
+  parseAuthorizedUserIds,
+  redeemClaim,
+  resolveDeliveryTarget,
+  decideChannelEvent,
+  parseUtcOffset,
+  formatUtcOffset,
+  DeliveryTarget,
+  ORIGIN_KEY,
+} from "../services/settings";
+import { PRESETS, isPresetId, PresetId } from "../../config/presets";
+import { TAXONOMY_KEY, DEFAULT_TAXONOMY } from "../../config/taxonomy";
+import {
+  nextOnboardingStep,
+  fieldScreen,
+  presetConfirmScreen,
+  deliveryScreen,
+  channelInstructions,
+  offsetScreen,
+  hourScreen,
+  settingsMenu,
+  doneScreen,
+  NO_TOPICS_MESSAGE,
+} from "./settings_ui";
+
+export { parseAuthorizedUserIds };
 
 /**
- * Operators allowed to use commands and buttons, read from the
- * AUTHORIZED_USER_IDS variable (comma-separated numeric Telegram user IDs).
- * Fails closed: an empty or missing list authorises nobody.
+ * Operators allowed to use commands and buttons: the owner who claimed the bot
+ * (stored in KV) plus any IDs in the legacy AUTHORIZED_USER_IDS variable.
+ * Fails closed: with neither, nobody is authorised.
  */
 let warnedNoOperators = false;
-export function parseAuthorizedUserIds(raw: string | undefined): number[] {
-  return String(raw || "")
-    .split(",")
-    .map((s) => s.trim())
-    .filter((s) => /^\d+$/.test(s))
-    .map(Number);
-}
-export function isAuthorizedUser(env: Env, userId: unknown, logger?: Logger): boolean {
-  const ids = parseAuthorizedUserIds(env.AUTHORIZED_USER_IDS);
+export function isAuthorizedUser(env: Env, userId: unknown, logger?: Logger, ownerId?: number): boolean {
+  const ids = operatorIds(env, ownerId);
   if (ids.length === 0) {
     if (!warnedNoOperators) {
-      logger?.warn("AUTHORIZED_USER_IDS is empty: every command is ignored until it is set");
+      logger?.warn("No owner yet: open /setup on the Worker and claim the bot. Every command is ignored until then.");
       warnedNoOperators = true;
     }
     return false;
@@ -72,7 +108,8 @@ interface BotCommand {
 }
 
 const BOT_COMMANDS: BotCommand[] = [
-  { command: "scan", description: "Run a scan now — fetch and post new papers immediately" },
+  { command: "scan", description: "Run a scan now — fetch and deliver new papers immediately" },
+  { command: "settings", description: "Field, where papers go, and the daily time" },
   { command: "review", description: "Review cards for papers scored 3.0–5.0 (👍 sends, 👎 keeps out)" },
   { command: "report", description: "Run history for the last N days (default 14)" },
   { command: "feedback", description: "👍/👎 tallies collected from the buttons" },
@@ -118,60 +155,28 @@ export function botCommandList(): Array<{ command: string; description: string }
   return BOT_COMMANDS.map(c => ({ command: c.command, description: c.description }));
 }
 
-export async function sendTelegramMessage(
-  token: string,
-  chatId: string | number,
-  text: string,
-  logger: Logger,
-  replyMarkup?: { inline_keyboard: Array<Array<{ text: string; callback_data: string }>> }
-): Promise<TelegramResponse> {
-  const url = `${TELEGRAM_API_BASE}${token}/sendMessage`;
-
-  // Truncate if needed
-  const finalText = truncateForTelegram(text, TELEGRAM_MAX_LENGTH);
-
-  const payload: TelegramMessage = {
-    chat_id: chatId,
-    text: finalText,
-    parse_mode: "HTML",
-    link_preview_options: { is_disabled: true },
-  };
-  if (replyMarkup) (payload as any).reply_markup = replyMarkup;
-
-  try {
-    const response = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-
-    const result: TelegramResponse = await response.json();
-
-    if (!result.ok) {
-      if (result.parameters?.retry_after) {
-        logger.warn(`Rate limited, waiting ${result.parameters.retry_after}s`);
-        await sleep(result.parameters.retry_after * 1000);
-        // Retry once
-        return sendTelegramMessage(token, chatId, text, logger);
-      }
-      logger.error(`Telegram send failed: ${result.description}`);
-    }
-
-    return result;
-  } catch (e) {
-    // Never let a Telegram/network outage throw out of here: callers such as the
-    // /scan and /recent handlers would abort mid-run and leave the user with no reply.
-    logger.error(`Telegram request error: ${e}`);
-    return { ok: false, description: String(e) };
-  }
+/** Where papers go right now (owner chat or channel). One KV read. */
+export async function getDeliveryTarget(env: Env): Promise<DeliveryTarget | null> {
+  return resolveDeliveryTarget(await loadSettings(env), env);
 }
 
+/**
+ * Deliver one paper with 👍/👎 buttons. Every delivery path (cron, /scan, /recent,
+ * review approvals) goes through here, so chat and channel modes behave the same.
+ * Pass `target` when sending many papers to avoid re-reading settings each time.
+ */
 export async function sendPaperToChats(
   env: Env,
   paper: any,
-  logger: Logger
+  logger: Logger,
+  target?: DeliveryTarget | null
 ): Promise<{ sent: number; failed: number }> {
-  const channelId = env.TELEGRAM_CHANNEL_ID;
+  const destination = target === undefined ? await getDeliveryTarget(env) : target;
+  if (!destination) {
+    logger.warn("No delivery target: the bot has no owner yet (open /setup) and no channel is configured");
+    return { sent: 0, failed: 1 };
+  }
+  const chatId = destination.chatId;
 
   const message = formatPaperMessage(paper);
   let sent = 0;
@@ -189,17 +194,17 @@ export async function sendPaperToChats(
   };
 
   try {
-    const result = await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, channelId, message, logger, keyboard);
+    const result = await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, message, logger, keyboard);
     if (result.ok) {
       sent++;
-      logger.debug(`Sent paper "${paper.title}" to channel ${channelId}`);
+      logger.debug(`Sent paper "${paper.title}" to ${destination.kind} ${chatId}`);
     } else {
       failed++;
-      logger.error(`Failed to send to channel ${channelId}: ${result.description}`);
+      logger.error(`Failed to send to ${destination.kind} ${chatId}: ${result.description}`);
     }
   } catch (e) {
     failed++;
-    logger.error(`Error sending to channel ${channelId}: ${e}`);
+    logger.error(`Error sending to ${destination.kind} ${chatId}: ${e}`);
   }
 
   return { sent, failed };
@@ -217,18 +222,6 @@ export interface FetchRunResult {
   sourceStatuses?: SourceRunStatus[];
 }
 
-
-async function answerCallbackQuery(env: Env, callbackId: string, text: string, logger: Logger): Promise<void> {
-  try {
-    await fetch(`${TELEGRAM_API_BASE}${env.TELEGRAM_BOT_TOKEN}/answerCallbackQuery`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ callback_query_id: callbackId, text }),
-    });
-  } catch (e) {
-    logger.error(`answerCallbackQuery failed: ${e}`);
-  }
-}
 
 /** Replace the two buttons with the recorded vote, so a message cannot be voted twice. */
 async function markVote(env: Env, chatId: number, messageId: number, vote: "up" | "down", logger: Logger): Promise<void> {
@@ -321,38 +314,6 @@ async function sendDocument(
   }
 }
 
-/** 👍/👎 button press. Logged to KV so the 2-week review survives log retention. */
-async function editMessage(
-  env: Env,
-  chatId: number,
-  messageId: number,
-  html: string,
-  keyboard: { inline_keyboard: Array<Array<{ text: string; callback_data: string }>> } | undefined,
-  logger: Logger
-): Promise<void> {
-  try {
-    const body: any = {
-      chat_id: chatId,
-      message_id: messageId,
-      text: html,
-      parse_mode: "HTML",
-      link_preview_options: { is_disabled: true },
-    };
-    if (keyboard) body.reply_markup = keyboard;
-    const response = await fetch(`${TELEGRAM_API_BASE}${env.TELEGRAM_BOT_TOKEN}/editMessageText`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    const result: any = await response.json();
-    if (!result.ok && !String(result.description || "").includes("not modified")) {
-      logger.error(`editMessageText failed: ${result.description}`);
-    }
-  } catch (e) {
-    logger.error(`editMessageText error: ${e}`);
-  }
-}
-
 /** Show review card #index, editing the current message in place. */
 async function renderReviewCard(env: Env, query: any, index: number, logger: Logger): Promise<Response> {
   const list = await getReviewList(env);
@@ -406,7 +367,7 @@ async function voteReviewCard(env: Env, query: any, approve: boolean, index: num
     return new Response("OK");
   }
 
-  // Publish it to the channel, then teach the taxonomy one phrase.
+  // Publish it (chat or channel), then teach the taxonomy one phrase.
   const published = await sendPaperToChats(env, entry, logger);
   if (published.sent > 0) {
     await batchMarkPaperSent(env, [entry.id]);
@@ -444,7 +405,7 @@ async function voteReviewCard(env: Env, query: any, approve: boolean, index: num
     env,
     chatId,
     messageId,
-    `\u{1F44D} <b>Sent to the channel</b>\n<i>${escapeHtml(entry.title)}</i>${editLine}`,
+    `\u{1F44D} <b>${published.sent > 0 ? "Published" : "Could not publish"}</b>\n<i>${escapeHtml(entry.title)}</i>${editLine}`,
     keyboard.inline_keyboard.length > 0 ? keyboard : undefined,
     logger
   );
@@ -481,17 +442,386 @@ async function undoEdit(env: Env, query: any, tag: string, logger: Logger): Prom
   return new Response("OK");
 }
 
-async function handleCallbackQuery(env: Env, query: any, logger: Logger): Promise<Response> {
+// ---------------------------------------------------------------------------
+// Ownership, onboarding and /settings
+// ---------------------------------------------------------------------------
+
+async function botUsername(env: Env): Promise<string | undefined> {
+  const me = await callTelegram(env.TELEGRAM_BOT_TOKEN, "getMe");
+  return me?.ok ? me.result?.username : undefined;
+}
+
+async function setupUrl(env: Env): Promise<string> {
+  const origin = await env.PAPER_KV.get(ORIGIN_KEY);
+  return origin ? `${origin}/setup` : "the /setup page of your Worker";
+}
+
+/** Replace the stored taxonomy with a preset and remember which field it is. */
+export async function applyPreset(env: Env, presetId: PresetId): Promise<Settings> {
+  await env.PAPER_KV.put(TAXONOMY_KEY, PRESETS[presetId].text);
+  return updateSettings(env, { field: presetId });
+}
+
+/** Show the screen for the next first-run question, or the summary when all are answered. */
+async function sendNextOnboardingScreen(env: Env, chatId: number, settings: Settings, logger: Logger, edit?: { messageId: number }): Promise<void> {
+  const step = nextOnboardingStep(settings);
+  let screen: { text: string; keyboard: InlineKeyboard };
+  if (step === "field") screen = fieldScreen(1);
+  else if (step === "delivery") screen = deliveryScreen(2, settings.channelTitle);
+  else if (step === "offset") {
+    screen = offsetScreen(3);
+    if (settings.awaiting !== "offset") settings = await updateSettings(env, { awaiting: "offset" });
+  } else if (step === "hour") screen = hourScreen(settings.utcOffsetMinutes ?? 0);
+  else {
+    settings = await updateSettings(env, { onboarded: true, awaiting: undefined });
+    const taxonomy = await loadTaxonomy(env);
+    screen = doneScreen(settings, resolveDeliveryTarget(settings, env), anchorTermCount(taxonomy) === 0);
+  }
+  if (edit) await editMessage(env, chatId, edit.messageId, screen.text, screen.keyboard, logger);
+  else await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, screen.text, logger, screen.keyboard);
+}
+
+async function showSettingsMenu(env: Env, chatId: number, settings: Settings, logger: Logger, note = "", edit?: { messageId: number }): Promise<void> {
+  const screen = settingsMenu(settings, resolveDeliveryTarget(settings, env), note);
+  if (edit) await editMessage(env, chatId, edit.messageId, screen.text, screen.keyboard, logger);
+  else await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, screen.text, logger, screen.keyboard);
+}
+
+/** After a change: continue the first-run flow, or go back to the settings menu. */
+async function afterSettingChange(env: Env, chatId: number, messageId: number, settings: Settings, note: string, logger: Logger): Promise<void> {
+  if (settings.onboarded === false) {
+    await sendNextOnboardingScreen(env, chatId, settings, logger, { messageId });
+  } else {
+    await showSettingsMenu(env, chatId, settings, logger, note, { messageId });
+  }
+}
+
+/** Buttons whose callback_data starts with "s|" (settings and onboarding). */
+async function handleSettingsCallback(
+  env: Env,
+  query: any,
+  parts: string[],
+  settings: Settings,
+  logger: Logger,
+  fetchAndSendPapers: () => Promise<FetchRunResult>
+): Promise<Response> {
+  const chatId = query.message?.chat?.id;
+  const messageId = query.message?.message_id;
+  const action = parts[1];
+  const value = parts[2] || "";
+  if (!chatId || !messageId) {
+    await answerCallbackQuery(env, query.id, "That message is too old.", logger);
+    return new Response("OK");
+  }
+
+  if (action === "m") {
+    // Show one settings page
+    if (value === "field") {
+      const s = fieldScreen();
+      await editMessage(env, chatId, messageId, s.text, s.keyboard, logger);
+    } else if (value === "delivery") {
+      const s = deliveryScreen(undefined, settings.channelTitle);
+      await editMessage(env, chatId, messageId, s.text, s.keyboard, logger);
+    } else if (value === "time") {
+      await updateSettings(env, { awaiting: "offset" });
+      const s = offsetScreen();
+      await editMessage(env, chatId, messageId, s.text, s.keyboard, logger);
+    } else {
+      if (settings.awaiting) settings = await updateSettings(env, { awaiting: undefined });
+      await showSettingsMenu(env, chatId, settings, logger, "", { messageId });
+    }
+    await answerCallbackQuery(env, query.id, "", logger);
+    return new Response("OK");
+  }
+
+  if (action === "p" || action === "pc") {
+    if (!isPresetId(value)) {
+      await answerCallbackQuery(env, query.id, "Unknown preset.", logger);
+      return new Response("OK");
+    }
+    // During first-run setup the topic list is still the seed, so apply directly.
+    // Afterwards, ask before replacing a list the owner may have edited.
+    if (action === "p" && settings.onboarded !== false) {
+      const taxonomy = await loadTaxonomy(env);
+      const terms = Object.values(taxonomy.sections).reduce((n, s) => n + s.terms.length, 0);
+      const s = presetConfirmScreen(value, terms);
+      await editMessage(env, chatId, messageId, s.text, s.keyboard, logger);
+      await answerCallbackQuery(env, query.id, "", logger);
+      return new Response("OK");
+    }
+    const next = await applyPreset(env, value);
+    logger.info(`field preset set to ${value}`);
+    await answerCallbackQuery(env, query.id, `${PRESETS[value].name} selected`, logger);
+    await afterSettingChange(env, chatId, messageId, next, `\u2705 Field set to <b>${escapeHtml(PRESETS[value].name)}</b>.`, logger);
+    return new Response("OK");
+  }
+
+  if (action === "d") {
+    if (value !== "chat" && value !== "channel") {
+      await answerCallbackQuery(env, query.id, "Unknown option.", logger);
+      return new Response("OK");
+    }
+    const next = await updateSettings(env, { delivery: value });
+    await answerCallbackQuery(env, query.id, value === "chat" ? "Papers will come here" : "Channel mode", logger);
+    if (value === "channel" && !next.channelId) {
+      await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, channelInstructions(await botUsername(env)), logger);
+    }
+    const note = value === "chat"
+      ? "\u2705 Papers will be sent to this chat."
+      : next.channelId
+        ? `\u2705 Papers will be posted to <b>${escapeHtml(next.channelTitle || "your channel")}</b>.`
+        : "\u2705 Channel mode on — add me to your channel as an admin (see above).";
+    await afterSettingChange(env, chatId, messageId, next, note, logger);
+    return new Response("OK");
+  }
+
+  if (action === "o") {
+    const minutes = Number(value);
+    if (!Number.isInteger(minutes) || parseUtcOffset(formatUtcOffset(minutes)) !== minutes) {
+      await answerCallbackQuery(env, query.id, "Invalid offset.", logger);
+      return new Response("OK");
+    }
+    const next = await updateSettings(env, { utcOffsetMinutes: minutes, awaiting: undefined });
+    await answerCallbackQuery(env, query.id, formatUtcOffset(minutes), logger);
+    const s = hourScreen(minutes);
+    await editMessage(env, chatId, messageId, s.text, s.keyboard, logger);
+    void next;
+    return new Response("OK");
+  }
+
+  if (action === "h") {
+    const hour = Number(value);
+    if (!Number.isInteger(hour) || hour < 0 || hour > 23) {
+      await answerCallbackQuery(env, query.id, "Invalid hour.", logger);
+      return new Response("OK");
+    }
+    const next = await updateSettings(env, { hour, awaiting: undefined });
+    await answerCallbackQuery(env, query.id, `${String(hour).padStart(2, "0")}:00`, logger);
+    await afterSettingChange(env, chatId, messageId, next, `\u2705 Daily digest at <b>${String(hour).padStart(2, "0")}:00 ${escapeHtml(formatUtcOffset(next.utcOffsetMinutes ?? 0))}</b>.`, logger);
+    return new Response("OK");
+  }
+
+  if (action === "scan") {
+    await answerCallbackQuery(env, query.id, "Scanning…", logger);
+    await runScan(env, chatId, query.from.id, query.from?.username || "unknown", logger, fetchAndSendPapers);
+    return new Response("OK");
+  }
+
+  await answerCallbackQuery(env, query.id, "Unknown action.", logger);
+  return new Response("OK");
+}
+
+/** A typed UTC offset while the bot is waiting for one ("+3:30", "-5", ...). */
+async function handleOffsetText(env: Env, chatId: number, text: string, settings: Settings, logger: Logger): Promise<void> {
+  const minutes = parseUtcOffset(text);
+  if (minutes === null) {
+    await sendTelegramMessage(
+      env.TELEGRAM_BOT_TOKEN,
+      chatId,
+      "I couldn't read that offset. Try something like <code>+3:30</code>, <code>-5</code> or <code>+5:45</code> (between -12 and +14).",
+      logger
+    );
+    return;
+  }
+  const next = await updateSettings(env, { utcOffsetMinutes: minutes, awaiting: undefined });
+  void settings;
+  const s = hourScreen(minutes);
+  await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, s.text, logger, s.keyboard);
+  void next;
+}
+
+/** /start, including the one-time /start claim_<code> deep link from the setup page. */
+async function handleStart(env: Env, message: any, settings: Settings, logger: Logger): Promise<Response> {
+  const chatId = message.chat.id;
+  const userId = message.from?.id;
+  const payload = String(message.text || "").trim().split(/\s+/)[1] || "";
+  const authorized = isAuthorizedUser(env, userId, logger, settings.ownerId);
+
+  if (payload.startsWith("claim_")) {
+    const result = await redeemClaim(env, userId, payload.slice("claim_".length));
+    if (result.ok) {
+      logger.info(`bot claimed by user ${userId}`);
+      await sendTelegramMessage(
+        env.TELEGRAM_BOT_TOKEN,
+        chatId,
+        "\u{1F44B} <b>Welcome to Paper Sift!</b>\nYou are now the owner of this bot. Three quick questions and you're done.",
+        logger
+      );
+      await sendNextOnboardingScreen(env, chatId, result.settings, logger);
+      return new Response("OK");
+    }
+    if (result.reason === "already_owned") {
+      if (authorized) await showSettingsMenu(env, chatId, settings, logger, "You already own this bot.");
+      else await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "This bot already has an owner.", logger);
+      return new Response("OK");
+    }
+    await sendTelegramMessage(
+      env.TELEGRAM_BOT_TOKEN,
+      chatId,
+      `This setup link is invalid or has expired. Open ${escapeHtml(await setupUrl(env))} for a fresh one.`,
+      logger
+    );
+    return new Response("OK");
+  }
+
+  if (authorized) {
+    if (settings.onboarded === false) await sendNextOnboardingScreen(env, chatId, settings, logger);
+    else await showSettingsMenu(env, chatId, settings, logger, "\u{1F44B} Paper Sift is running. /help lists every command.");
+    return new Response("OK");
+  }
+
+  if (!hasOwner(env, settings)) {
+    await sendTelegramMessage(
+      env.TELEGRAM_BOT_TOKEN,
+      chatId,
+      `This bot is not set up yet. Its owner should open ${escapeHtml(await setupUrl(env))} and tap “Open in Telegram”.`,
+      logger
+    );
+  }
+  // Owned by someone else: stay silent.
+  return new Response("OK");
+}
+
+/** The bot was added to / removed from a channel. Only the owner can connect one. */
+async function handleMyChatMember(env: Env, update: any, logger: Logger): Promise<Response> {
+  const settings = await loadSettings(env);
+  const event = decideChannelEvent(update, settings, env);
+  const ownerChat = operatorIds(env, settings.ownerId)[0];
+  logger.info(`my_chat_member: ${event.action}${event.action === "ignore" ? " (" + event.reason + ")" : ""}`);
+  if (event.action === "ignore" || ownerChat === undefined) return new Response("OK");
+
+  if (event.action === "removed") {
+    const next = await updateSettings(env, { channelId: undefined, channelTitle: undefined });
+    const fallback = next.delivery === "channel" ? " Papers will come to this chat until you add me to a channel again." : "";
+    await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, ownerChat, `\u26A0\uFE0F I was removed from <b>${escapeHtml(event.title)}</b>.${fallback}`, logger);
+    return new Response("OK");
+  }
+
+  const next = await updateSettings(env, { channelId: event.channelId, channelTitle: event.title });
+  const permission = event.canPost ? "" : "\n\n\u26A0\uFE0F I can't post there yet: give me the <b>Post messages</b> permission.";
+  if (next.delivery === "channel") {
+    await sendTelegramMessage(
+      env.TELEGRAM_BOT_TOKEN,
+      ownerChat,
+      `\u2705 Connected to <b>${escapeHtml(event.title)}</b>. Papers will be posted there.${permission}`,
+      logger
+    );
+  } else {
+    await sendTelegramMessage(
+      env.TELEGRAM_BOT_TOKEN,
+      ownerChat,
+      `I'm now an admin in <b>${escapeHtml(event.title)}</b>. Send papers there instead of this chat?${permission}`,
+      logger,
+      {
+        inline_keyboard: [[
+          { text: "Yes, use the channel", callback_data: "s|d|channel" },
+          { text: "Keep this chat", callback_data: "s|m|menu" },
+        ]],
+      }
+    );
+  }
+  return new Response("OK");
+}
+
+// ---------------------------------------------------------------------------
+// Taxonomy commands: /topics, /add, /remove, /config, /reset, /export
+// ---------------------------------------------------------------------------
+
+async function handleTaxonomyCommand(env: Env, chatId: number, text: string, settings: Settings, logger: Logger): Promise<boolean> {
+  const command = text.split(/\s+/)[0].replace(/@.*$/, "");
+  const args = text.slice(text.split(/\s+/)[0].length).trim();
+
+  if (command === "/export") {
+    const taxonomy = await loadTaxonomy(env);
+    await sendDocument(env, chatId, "taxonomy.txt", taxonomy.raw, "Edit this file and send it back to import it.", logger);
+    return true;
+  }
+
+  if (command === "/topics") {
+    const taxonomy = await loadTaxonomy(env);
+    const wanted = args.toLowerCase();
+    const names = orderedSectionNames(taxonomy).filter(n => !wanted || n === wanted || n.endsWith("." + wanted));
+    if (names.length === 0) {
+      await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, `No section matches “${escapeHtml(args)}”. Try /topics without a name.`, logger);
+      return true;
+    }
+    let msg = "\u{1F4DA} <b>Topics</b>\n";
+    for (const name of names) {
+      const terms = taxonomy.sections[name].terms;
+      msg += `\n<b>[${escapeHtml(name)}]</b> (${terms.length})\n`;
+      msg += terms.length ? escapeHtml(terms.join(", ")) + "\n" : "<i>empty</i>\n";
+    }
+    if (anchorTermCount(taxonomy) === 0) msg += "\n" + NO_TOPICS_MESSAGE;
+    await sendChunked(env, chatId, msg, logger);
+    return true;
+  }
+
+  if (command === "/add" || command === "/remove") {
+    const [section, ...rest] = args.split(/\s+/);
+    const term = rest.join(" ");
+    if (!section || !term) {
+      await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, `Usage: ${command} &lt;section&gt; &lt;term&gt;\nExample: ${command} include.ml_core world model`, logger);
+      return true;
+    }
+    const taxonomy = await loadTaxonomy(env);
+    const result = command === "/add" ? addTerm(taxonomy, section, term) : removeTerm(taxonomy, section, term);
+    if (result.ok) await saveTaxonomy(env, result.taxonomy);
+    await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, (result.ok ? "\u2705 " : "") + escapeHtml(result.message), logger);
+    return true;
+  }
+
+  if (command === "/config") {
+    const taxonomy = await loadTaxonomy(env);
+    let msg = "\u{1F9FE} <b>Taxonomy</b>\n";
+    for (const s of sectionCounts(taxonomy)) msg += `• ${escapeHtml(s.name)} (${s.role}): ${s.count}\n`;
+    msg += `\n<b>Field:</b> ${escapeHtml(settings.field || "rf (default)")}`;
+    await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, msg, logger);
+    return true;
+  }
+
+  if (command === "/reset") {
+    const presetId: PresetId = settings.field && settings.field !== "custom" ? settings.field : "rf";
+    if (args !== "confirm") {
+      await sendTelegramMessage(
+        env.TELEGRAM_BOT_TOKEN,
+        chatId,
+        `This restores the <b>${escapeHtml(PRESETS[presetId].name)}</b> topic list and drops your edits. Send <code>/reset confirm</code> to go ahead (or /export first to keep a copy).`,
+        logger
+      );
+      return true;
+    }
+    await env.PAPER_KV.put(TAXONOMY_KEY, presetId === "rf" ? DEFAULT_TAXONOMY : PRESETS[presetId].text);
+    await updateSettings(env, { field: presetId });
+    await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, `\u2705 Restored the ${escapeHtml(PRESETS[presetId].name)} topic list.`, logger);
+    return true;
+  }
+
+  return false;
+}
+
+async function handleCallbackQuery(
+  env: Env,
+  query: any,
+  logger: Logger,
+  fetchAndSendPapers: () => Promise<FetchRunResult>
+): Promise<Response> {
   const userId = query.from?.id;
   const data = String(query.data || "");
   logger.info(`callback_query from @${query.from?.username || "unknown"} (${userId}): ${data}`);
 
-  if (!isAuthorizedUser(env, userId, logger)) {
+  const settings = await loadSettings(env);
+  if (!isAuthorizedUser(env, userId, logger, settings.ownerId)) {
     await answerCallbackQuery(env, query.id, "Not authorised.", logger);
     return new Response("OK");
   }
 
   const parts = data.split("|");
+
+  if (parts[0] === "noop") {
+    await answerCallbackQuery(env, query.id, "", logger);
+    return new Response("OK");
+  }
+  if (parts[0] === "s") return handleSettingsCallback(env, query, parts, settings, logger, fetchAndSendPapers);
 
   if (parts[0] === "rc") return renderReviewCard(env, query, Number(parts[1]), logger);
   if (parts[0] === "rv") return voteReviewCard(env, query, parts[1] === "1", Number(parts[2]), logger);
@@ -523,14 +853,128 @@ async function handleCallbackQuery(env: Env, query: any, logger: Logger): Promis
   return new Response("OK");
 }
 
+/**
+ * The /scan pipeline with its cooldown, a "started" note and a report on every
+ * outcome. Shared by the /scan command and the "Run first scan" button.
+ */
+async function runScan(
+  env: Env,
+  chatId: number,
+  userId: number,
+  username: string,
+  logger: Logger,
+  fetchAndSendPapers: () => Promise<FetchRunResult>
+): Promise<void> {
+  // A blank taxonomy cannot match anything: say so instead of spending a scan.
+  const taxonomy = await loadTaxonomy(env);
+  if (anchorTermCount(taxonomy) === 0) {
+    await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, NO_TOPICS_MESSAGE, logger);
+    return;
+  }
+
+      logger.info(`/scan triggered by @${username} (${userId})`);
+
+      // Own cooldown scope + longer window: this hits 4 external APIs.
+      const cooldown = await checkCooldown(env, userId, SCAN_COOLDOWN_SECONDS, "scan:");
+      if (!cooldown.allowed) {
+        logger.warn(`/scan blocked by cooldown for @${username} (${userId}), retry in ${cooldown.retryAfter}s`);
+        await sendTelegramMessage(
+          env.TELEGRAM_BOT_TOKEN,
+          chatId,
+          `\u23F3 A scan ran less than a minute ago. Please wait ${cooldown.retryAfter}s before scanning again.`,
+          logger
+        );
+        return;
+      }
+
+      const startedAt = Date.now();
+
+      await sendTelegramMessage(
+        env.TELEGRAM_BOT_TOKEN,
+        chatId,
+        "\u{1F50D} <b>Scan started…</b>\nQuerying the paper sources. A report follows when it finishes.",
+        logger
+      );
+
+      // A report is sent on EVERY outcome — success, empty result, or failure.
+            // The user must never be left guessing whether a scan ran.
+            let report: string;
+
+            // Manual scans get one fast attempt per source: a Cloudflare HTTP invocation
+            // is killed long before a cron's 15 minutes, and retries were what truncated
+            // earlier /scan runs before this report could be sent.
+            // One retry and a 12s per-attempt timeout: arXiv returns ~470KB and a
+            // single attempt at 7s dropped the entire source on a healthy run.
+            logger.maxRetries = 1;
+            logger.requestTimeoutMs = 12000;
+
+            try {
+        const result = await fetchAndSendPapers();
+        const seconds = ((Date.now() - startedAt) / 1000).toFixed(0);
+        const found = result.papersFound ?? 0;
+        const isNew = result.papersNew ?? 0;
+
+        const header = result.errors.length > 0
+          ? "\u26A0\uFE0F <b>Scan finished with warnings</b>"
+          : "\u2705 <b>Scan finished</b>";
+
+        const accepted = result.papersAccepted ?? found;
+                const tally = result.decisions
+                  ? ` (strong ${result.decisions.strong_accept}, accept ${result.decisions.accept}, review ${result.decisions.review}, reject ${result.decisions.reject})`
+                  : "";
+
+                report =
+                  `${header}\n` +
+                  `<b>Fetched:</b> ${found} papers from the last 7 days\n` +
+                  `<b>Relevant:</b> ${accepted} passed the filter${tally}\n` +
+                  `<b>New since last run:</b> ${isNew}\n` +
+                  `<b>Delivered:</b> ${result.totalSent}\n` +
+                  `<b>Failed:</b> ${result.totalFailed}\n` +
+                  `<b>Took:</b> ${seconds}s`;
+
+        if (result.sourceStatuses && result.sourceStatuses.length > 0) {
+          report += "\n\n<b>Per source:</b>";
+          for (const s of result.sourceStatuses) {
+            report += `\n\u2022 <b>${escapeHtml(s.source)}</b>: ${s.papersFound} found`;
+            if (s.skipped) report += ` — skipped (${escapeHtml(s.skipped)})`;
+            if (s.errors.length > 0) report += ` — ${s.errors.length} error(s)`;
+          }
+        }
+
+        if (isNew === 0 && result.errors.length === 0) {
+          report += "\n\n<i>Nothing new: no unsent papers in the 7-day window. That is normal when today's papers were already posted.</i>";
+        }
+
+        if (result.errors.length > 0) {
+          report += "\n\n<b>Errors:</b>\n" +
+            result.errors.map(e => `\u2022 ${escapeHtml(e)}`).join("\n");
+        }
+
+        await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, report, logger);
+        logger.info(`/scan complete: found=${found}, new=${isNew}, sent=${result.totalSent} in ${seconds}s`);
+      } catch (e) {
+        logger.error(`/scan failed: ${e}`);
+        report =
+          "\u274C <b>Scan failed</b>\n" +
+          `<b>Error:</b> ${escapeHtml(String(e))}\n\n` +
+          "The daily run is unaffected.";
+        await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, report, logger);
+      }
+
+}
+
 async function handleUpdateInner(
   env: Env,
   update: any,
   logger: Logger,
   fetchAndSendPapers: () => Promise<FetchRunResult>
 ): Promise<Response> {
+  if (update.my_chat_member) {
+    return handleMyChatMember(env, update.my_chat_member, logger);
+  }
+
   if (update.callback_query) {
-    return handleCallbackQuery(env, update.callback_query, logger);
+    return handleCallbackQuery(env, update.callback_query, logger, fetchAndSendPapers);
   }
 
   const message = update.message;
@@ -549,10 +993,33 @@ async function handleUpdateInner(
 
   // Only respond to commands in private chat from authorized users
   const isPrivateChat = message.chat.type === "private";
-  const authorized = isAuthorizedUser(env, userId, logger);
+  const settings = await loadSettings(env);
+
+  // /start (including the one-time claim link) is the only thing a non-owner can use.
+  if (isPrivateChat && (text === "/start" || text.startsWith("/start ") || text.startsWith("/start@"))) {
+    return handleStart(env, message, settings, logger);
+  }
+
+  const authorized = isAuthorizedUser(env, userId, logger, settings.ownerId);
 
   if (!isPrivateChat || !authorized) {
     logger.warn(`Ignored: private=${isPrivateChat}, authorized=${authorized}, userId=${userId}`);
+    return new Response("OK");
+  }
+
+  // A typed UTC offset answers the "Daily time" question.
+  if (settings.awaiting === "offset" && text && !text.startsWith("/")) {
+    await handleOffsetText(env, chatId, text, settings, logger);
+    return new Response("OK");
+  }
+
+  if (text === "/settings" || text.startsWith("/settings@")) {
+    if (settings.onboarded === false) await sendNextOnboardingScreen(env, chatId, settings, logger);
+    else await showSettingsMenu(env, chatId, settings, logger);
+    return new Response("OK");
+  }
+
+  if (text.startsWith("/") && (await handleTaxonomyCommand(env, chatId, text, settings, logger))) {
     return new Response("OK");
   }
 
@@ -603,6 +1070,8 @@ async function handleUpdateInner(
 
     const before = await loadTaxonomy(env);
     const saved = await saveTaxonomy(env, imported);
+    // An imported file is the owner's own field: search with its terms, no category gate.
+    await updateSettings(env, { field: "custom" });
     const diff = diffTaxonomy(before, saved);
 
     let msg = "\u2705 <b>Taxonomy imported</b>\n";
@@ -677,7 +1146,7 @@ async function handleUpdateInner(
       await sendTelegramMessage(
         env.TELEGRAM_BOT_TOKEN,
         chatId,
-        "No previous run data available. Run /fetch first or wait for scheduled run.",
+        "No previous run data yet. Run /scan or wait for the daily run.",
         logger
       );
       return new Response("OK");
@@ -711,98 +1180,10 @@ async function handleUpdateInner(
   }
 
   // /scan — run the full fetch pipeline immediately ("scan now")
-    if (text === "/scan" || text.startsWith("/scan ") || text === "/scan@rf_paper_digest_bot") {
-      logger.info(`/scan triggered by @${username} (${userId})`);
-
-      // Own cooldown scope + longer window: this hits 4 external APIs.
-      const cooldown = await checkCooldown(env, userId, SCAN_COOLDOWN_SECONDS, "scan:");
-      if (!cooldown.allowed) {
-        logger.warn(`/scan blocked by cooldown for @${username} (${userId}), retry in ${cooldown.retryAfter}s`);
-        await sendTelegramMessage(
-          env.TELEGRAM_BOT_TOKEN,
-          chatId,
-          `\u23F3 A scan ran less than a minute ago. Please wait ${cooldown.retryAfter}s before scanning again.`,
-          logger
-        );
-        return new Response("OK");
-      }
-
-      const startedAt = Date.now();
-
-      await sendTelegramMessage(
-        env.TELEGRAM_BOT_TOKEN,
-        chatId,
-        "\u{1F50D} <b>Scan started…</b>\nQuerying arXiv, Semantic Scholar and Crossref. A report follows when it finishes.",
-        logger
-      );
-
-      // A report is sent on EVERY outcome — success, empty result, or failure.
-            // The user must never be left guessing whether a scan ran.
-            let report: string;
-
-            // Manual scans get one fast attempt per source: a Cloudflare HTTP invocation
-            // is killed long before a cron's 15 minutes, and retries were what truncated
-            // earlier /scan runs before this report could be sent.
-            // One retry and a 12s per-attempt timeout: arXiv returns ~470KB and a
-            // single attempt at 7s dropped the entire source on a healthy run.
-            logger.maxRetries = 1;
-            logger.requestTimeoutMs = 12000;
-
-            try {
-        const result = await fetchAndSendPapers();
-        const seconds = ((Date.now() - startedAt) / 1000).toFixed(0);
-        const found = result.papersFound ?? 0;
-        const isNew = result.papersNew ?? 0;
-
-        const header = result.errors.length > 0
-          ? "\u26A0\uFE0F <b>Scan finished with warnings</b>"
-          : "\u2705 <b>Scan finished</b>";
-
-        const accepted = result.papersAccepted ?? found;
-                const tally = result.decisions
-                  ? ` (strong ${result.decisions.strong_accept}, accept ${result.decisions.accept}, review ${result.decisions.review}, reject ${result.decisions.reject})`
-                  : "";
-
-                report =
-                  `${header}\n` +
-                  `<b>Fetched:</b> ${found} papers in the last 48h\n` +
-                  `<b>Relevant:</b> ${accepted} passed the filter${tally}\n` +
-                  `<b>New since last run:</b> ${isNew}\n` +
-                  `<b>Posted to channel:</b> ${result.totalSent}\n` +
-                  `<b>Failed:</b> ${result.totalFailed}\n` +
-                  `<b>Took:</b> ${seconds}s`;
-
-        if (result.sourceStatuses && result.sourceStatuses.length > 0) {
-          report += "\n\n<b>Per source:</b>";
-          for (const s of result.sourceStatuses) {
-            report += `\n\u2022 <b>${escapeHtml(s.source)}</b>: ${s.papersFound} found`;
-            if (s.skipped) report += ` — skipped (${escapeHtml(s.skipped)})`;
-            if (s.errors.length > 0) report += ` — ${s.errors.length} error(s)`;
-          }
-        }
-
-        if (isNew === 0 && result.errors.length === 0) {
-          report += "\n\n<i>Nothing new: no unsent papers in the 48h window. That is normal when today's papers were already posted.</i>";
-        }
-
-        if (result.errors.length > 0) {
-          report += "\n\n<b>Errors:</b>\n" +
-            result.errors.map(e => `\u2022 ${escapeHtml(e)}`).join("\n");
-        }
-
-        await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, report, logger);
-        logger.info(`/scan complete: found=${found}, new=${isNew}, sent=${result.totalSent} in ${seconds}s`);
-      } catch (e) {
-        logger.error(`/scan failed: ${e}`);
-        report =
-          "\u274C <b>Scan failed</b>\n" +
-          `<b>Error:</b> ${escapeHtml(String(e))}\n\n` +
-          "The scheduled 06:00 run is unaffected.";
-        await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, report, logger);
-      }
-
-      return new Response("OK");
-    }
+  if (text === "/scan" || text.startsWith("/scan ") || text.startsWith("/scan@")) {
+    await runScan(env, chatId, userId, username, logger, fetchAndSendPapers);
+    return new Response("OK");
+  }
 
   // /review — interactive cards (same rendering as the channel); /review list = text
   if (text === "/review" || text.startsWith("/review ")) {
@@ -813,7 +1194,7 @@ async function handleUpdateInner(
       await sendTelegramMessage(
         env.TELEGRAM_BOT_TOKEN,
         chatId,
-        "\u{1F50E} Nothing in the review queue. Papers land here when they score 3.0–5.0 — a clear RF match is missing.",
+        "\u{1F50E} Nothing in the review queue. Papers land here when they score 3.0–5.0 — plausible, but no strong topic match.",
         logger
       );
       return new Response("OK");
@@ -999,17 +1380,19 @@ async function handleUpdateInner(
 
   if (text === "/help" || text === "/help@rf_paper_digest_bot") {
     const helpMsg = "\u{1F916} <b>Paper Sift Commands</b>\n\n" +
-      "/scan - Scan now: query all sources immediately and post new papers to the channel.\n" +
-      "/review [n] - Papers scored 3.0-5.0 that were NOT sent, with their reason.\n" +
+      "/scan - Scan now: query the sources and deliver new papers.\n" +
+      "/settings - Field, where papers go (this chat or a channel), daily time.\n" +
+      "/review [list] - Borderline papers (score 3.0-5.0) that were not sent; 👍 publishes.\n" +
       "/report [days] - Run history: fetched -> relevant -> sent (default 14 days).\n" +
       "/feedback - Tally of the 👍/👎 buttons under delivered papers.\n" +
-      "/export - Send the taxonomy as a .txt file; send a .txt back to import it.\n" +
-      "/recent [n] - Re-post papers from last successful run into the channel. Default 5, max 10. Ignores dedupe KV.\n" +
-      "/status - Show last run time, papers per source, and errors (private chat only).\n" +
-      "/help - Show this help message.\n\n" +
-      "The bot also runs automatically once a day on the Cloudflare Workers cron schedule.\n" +
-      "Sources: arXiv, OpenAlex, Semantic Scholar, Crossref.\n" +
-      "Messages are sent to the channel only.\n\n" +
+      "/topics [section] - Show the topic list.\n" +
+      "/add, /remove <section> <term> - Edit one term.\n" +
+      "/export - Get the topic list as a .txt; send a .txt back to import it.\n" +
+      "/reset - Restore your field's preset topic list.\n" +
+      "/recent [n] - Re-send papers from the last run (default 5, max 10).\n" +
+      "/status - Last run time, papers per source, errors.\n" +
+      "/help - Show this message.\n\n" +
+      "A digest runs automatically once a day at the time set in /settings.\n" +
       "Tap 👍/👎 under any paper — votes are kept for two weeks so thresholds can be tuned.";
 
     await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, helpMsg, logger);

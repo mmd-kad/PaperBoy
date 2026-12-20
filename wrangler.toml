@@ -1,0 +1,32 @@
+# Paper Sift — Cloudflare Worker configuration.
+# Safe to commit: it holds no secrets and no account-specific IDs.
+# Secrets are set separately (Deploy button prompt, dashboard, or `npx wrangler secret put <NAME>`).
+
+name = "papersift"
+main = "src/index.ts"
+compatibility_date = "2024-11-01"
+compatibility_flags = ["nodejs_compat"]
+
+# KV storage for settings, taxonomy, history and votes.
+# No id on purpose: the Deploy to Cloudflare button and `wrangler deploy`
+# create the namespace automatically and fill the id in.
+[[kv_namespaces]]
+binding = "PAPER_KV"
+
+# Checks every 30 minutes; the digest itself runs once a day at the local
+# hour chosen in the bot's /settings (default 06:00 UTC).
+[triggers]
+crons = ["0,30 * * * *"]
+
+# Workers Logs: lets `wrangler tail` and the dashboard show log lines.
+[observability]
+enabled = true
+head_sampling_rate = 1
+
+[vars]
+LOG_LEVEL = "info"
+# Optional, legacy: extra operators besides the owner who claimed the bot on /setup.
+# AUTHORIZED_USER_IDS = "<numeric telegram user ids, comma-separated>"
+# Optional, legacy: a fixed channel (starts with -100). Normally you connect a
+# channel from /settings by adding the bot to it as an admin.
+# TELEGRAM_CHANNEL_ID = "<-100xxxxxxxxxx>"

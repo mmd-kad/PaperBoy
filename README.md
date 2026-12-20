@@ -1,9 +1,10 @@
 # Paper Sift
 
 A self-hosted Telegram bot that watches the research literature, filters out the noise with
-a configurable relevance model, and posts the genuinely relevant new papers to a channel once
-a day. It ships with an RF / microwave / radar taxonomy as the default, and the taxonomy is
-fully editable from Telegram, so you can point it at your own field.
+a configurable relevance model, and sends the genuinely relevant new papers to your chat or
+channel once a day. It ships with ready-made topic lists for **RF / microwave / radar**,
+**machine learning** and **biomedical engineering**, and the list is fully editable from
+Telegram, so you can point it at your own field.
 
 It runs entirely on **Cloudflare Workers** (free plan) with **KV** as its only storage, so
 there is no server to maintain. Papers come from arXiv and Crossref (plus Semantic Scholar
@@ -11,6 +12,32 @@ with a free API key), every paper is scored against an editable topic taxonomy, 
 are suppressed, and only the top matches are delivered. You can
 trigger a run, review borderline papers, and tune what counts as "relevant" — all from
 Telegram, without redeploying.
+
+## Quick start
+
+You need a **Telegram** account and free **Cloudflare** and **GitHub** accounts. No terminal,
+no code. The only thing you type is your bot's token.
+
+1. **Create your bot.** In Telegram, open [@BotFather](https://t.me/BotFather), send
+   `/newbot`, pick a name and a username, and copy the token it gives you
+   (it looks like `123456789:AA…`).
+2. **Deploy it.** Click the button, sign in to Cloudflare (and GitHub when asked), and paste
+   the token when it asks for `TELEGRAM_BOT_TOKEN`. Leave everything else as it is.
+
+   [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/mmd-kad/Paper-sift)
+
+3. **Connect it.** When the deploy finishes, open
+   `https://<your-worker>.workers.dev/setup` (the address Cloudflare shows you) and tap
+   **Open in Telegram**, then **Start**. That makes you the bot's owner.
+4. **Answer three questions** with buttons — your field, where papers should go (this chat or
+   a channel), and the daily time — then tap **Run first scan**.
+
+That's it. Change anything later with `/settings` in the bot.
+
+> Claim the bot right after deploying: until someone taps the link on `/setup`, whoever opens
+> that page first can become the owner. See [Known limitations](#known-limitations).
+
+Prefer the terminal? See [Manual setup (developers)](#manual-setup-developers).
 
 ---
 
@@ -27,7 +54,7 @@ Telegram, without redeploying.
 - [Architecture](#architecture)
 - [Project layout](#project-layout)
 - [Configuration](#configuration)
-- [Deployment](#deployment)
+- [Manual setup (developers)](#manual-setup-developers)
 - [Local development](#local-development)
 - [Where data is stored](#where-data-is-stored)
 - [Free-plan budget](#free-plan-budget)
@@ -78,6 +105,10 @@ none of it misses papers. This project separates the two jobs:
   in an ML/optics category from reaching the top tier on a generic keyword alone.
 
 **Delivering**
+- **Your chat or your channel** — papers go to your private chat with the bot, or to a
+  channel: add the bot as an admin and it detects the channel by itself.
+- **Your time zone** — pick a UTC offset (half-hour offsets such as +3:30 and +5:30 included)
+  and a local hour; the digest runs once a day at that time.
 - Formatted Telegram messages: title link, one metadata line, a collapsible abstract, and
   a compact score line.
 - **Cross-source deduplication** by DOI → arXiv ID → normalised title, held in KV for 30
@@ -87,10 +118,12 @@ none of it misses papers. This project separates the two jobs:
 - A **completion report** on every path — success, empty and failure.
 
 **Operating**
+- **Button-driven setup** — a `/setup` page connects the webhook, and a one-time link makes
+  you the owner; `/settings` changes the field, delivery and time later.
 - **`/scan`** to run the pipeline on demand, **`/recent`** to re-post the last batch,
   **`/status`** for a health snapshot.
 - **`/review`** — a swipeable deck of the borderline papers (scored `review`), shown exactly
-  as they would appear in the channel. 👍 publishes the paper *and* adds one concrete,
+  as they would be delivered. 👍 publishes the paper *and* adds one concrete,
   reversible taxonomy phrase; 👎 keeps it out and changes nothing.
 - **👍 / 👎 under every delivered paper**, logged for two weeks so thresholds can be tuned
   on real judgements rather than guesswork.
@@ -105,7 +138,7 @@ none of it misses papers. This project separates the two jobs:
 ## How a run works
 
 ```
-cron (02:30 UTC) ─┐
+cron (your hour) ─┐
 /scan ────────────┼─▶ fetch each source in turn
 POST /fetch ──────┘        │
                            ▼
@@ -156,8 +189,16 @@ Both disabled sources are one boolean away from returning: see `SOURCES` in
 ## Relevance gate
 
 Fetching is not the same as being relevant. Every fetched paper is scored before it can
-reach the channel. The full rules live in [`docs/SELECTION.md`](docs/SELECTION.md); the
-defaults live in `config/taxonomy.ts`.
+be delivered. The full rules live in [`docs/SELECTION.md`](docs/SELECTION.md); the
+RF defaults live in `config/taxonomy.ts` and the other presets in `config/presets.ts`.
+
+**Presets.** `/settings` → *Field* switches between **RF / radar** (the default below),
+**Machine learning**, **Biomedical** and **Blank** (start from nothing: `/export`, fill in,
+send it back). The search queries follow the active topic list: RF keeps its hand-tuned
+keywords and arXiv categories, other presets query their own anchor terms (plus a few
+fitting arXiv categories), and an imported list queries its anchor terms with no category
+filter. The tables below describe the RF preset; the others use the same structure with
+their own `include.*_core` sections.
 
 **Sections and roles**
 
@@ -181,7 +222,7 @@ per group:  min( best field weight of its matches  + 0.5 if ≥2 distinct terms 
             field weights:  title 3   abstract 2   venue 0.5
 
 total    =  Σ group scores
-            + 2.0  if radar_core matched in title or abstract
+            + 2.0  if a *_core section (radar_core in RF) matched in title or abstract
             − 3.0 × (soft negatives in abstract, capped at 6.0)
 ```
 
@@ -210,36 +251,45 @@ be changed two ways:
 
 ## Telegram commands
 
-Private chat only, and only for the user IDs in `AUTHORIZED_USER_IDS`. Commands sent to the
-channel are ignored.
+Private chat only, and only for the bot's owner (plus any IDs in the optional
+`AUTHORIZED_USER_IDS`). Commands sent to a channel are ignored.
 
 | Command | What it does |
 |---|---|
-| `/scan` | Run the whole pipeline now and post new papers to the channel. 120 s cooldown. |
-| `/review [n]` | Swipeable cards for papers scored `review` (not delivered), shown in the channel format. |
+| `/start` | Claim link target on first run; afterwards shows the current settings. |
+| `/settings` | Field preset, where papers go (this chat / a channel), UTC offset and daily hour. |
+| `/scan` | Run the whole pipeline now and deliver new papers. 120 s cooldown. |
+| `/review [n]` | Swipeable cards for papers scored `review` (not delivered), shown in the delivery format. |
 | `/review list` | The same queue as a plain text list. |
 | `/report [days]` | Per-day history: fetched → relevant → delivered, plus per-source counts. Default 14, max 60. |
 | `/feedback` | 👍/👎 tallies, overall and broken down by decision and by matched group. |
+| `/topics [section]` | Show the topic list, or one section. |
+| `/add`, `/remove <section> <term>` | Add or remove one term, e.g. `/add include.ml_core world model`. |
+| `/config` | Term counts per section and the active field. |
 | `/export` | Send the current taxonomy as `taxonomy.txt`. |
 | *(send a `.txt`)* | Import a taxonomy file: validated, diffed, and saved only if valid (≤ 200 KB). |
-| `/recent [n]` | Re-post the last run's papers (default 5, max 10). Ignores the dedupe ledger. |
+| `/reset` | Restore the active field's preset list (asks for `/reset confirm`). |
+| `/recent [n]` | Re-send the last run's papers (default 5, max 10). Ignores the dedupe ledger. |
 | `/status` | Time of the last run, papers found per source, errors, and how many papers are tracked. |
 | `/help` | The in-chat command list. |
 
-> The command **menu** shown by Telegram is stored server-side. After changing the command
-> list in code, call `POST /setup-commands` (with `X-Run-Token`) to republish it — a deploy alone does not update
-> the menu. The endpoint returns Telegram's own reply so you can confirm it took.
+> The command **menu** shown by Telegram is stored server-side. Opening `/setup` publishes it
+> (and again whenever the webhook needs re-pointing). `POST /setup-commands` (with
+> `X-Run-Token`) republishes it on demand and returns Telegram's own reply.
 
 ---
 
 ## Inline buttons
 
-**Under every delivered paper** — 👍 and 👎. One tap records a vote (and replaces the two
+**Settings and onboarding** — every choice in `/settings` and the first-run questions is a
+button; only a custom UTC offset (e.g. `+5:45`) is typed.
+
+**Under every delivered paper** (chat or channel) — 👍 and 👎. One tap records a vote (and replaces the two
 buttons with the recorded choice so a message cannot be voted twice). Votes are kept for two
 weeks and summarised by `/feedback`.
 
-**On review cards** — `👍 Send to channel` / `👎 Keep out`, plus `◀ / ▶` navigation:
-- 👍 publishes the paper and adds one taxonomy phrase (`↩ Undo` reverts it).
+**On review cards** — `👍 Publish` / `👎 Keep out`, plus `◀ / ▶` navigation:
+- 👍 publishes the paper (to your chat or channel) and adds one taxonomy phrase (`↩ Undo` reverts it).
 - 👎 records the vote and changes nothing, so a mis-tap can never erode the taxonomy.
 
 ---
@@ -273,7 +323,7 @@ weeks and summarised by `/feedback`.
         ▼                ▼           ▼   ▼
    ┌─────────┐    ┌───────────┐  ┌────────┐   ┌──────────────┐
    │ arXiv   │    │ Crossref  │  │  S2 /  │   │  Telegram    │
-   │         │    │           │  │ OpenAlex│  │  channel     │
+   │         │    │           │  │ OpenAlex│  │ chat/channel │
    └─────────┘    └───────────┘  └────────┘   └──────────────┘
                          │
                          ▼
@@ -286,15 +336,20 @@ The Worker exposes a handful of HTTP routes:
 
 | Route | Auth | Purpose |
 |---|---|---|
-| `GET /` | — | Help text |
+| `GET /` | — | Small status page linking to `/setup` |
+| `GET /setup` | — | Self-setup: checks the token (`getMe`), points the webhook at this Worker, publishes the menu, shows the one-time claim link until the bot has an owner |
 | `GET /health` | — | `{status, timestamp, version}` |
 | `POST /setup-commands` | `X-Run-Token` | Republish the Telegram command menu |
 | `POST /fetch` | `X-Run-Token` | Manual run (10-paper cap, 28 s budget) |
 | `POST /run-cron` | `X-Run-Token` | Run the exact cron code path; `?full=1` runs the unbudgeted cron profile |
 | `POST /webhook` | `X-Telegram-Bot-Api-Secret-Token` | Telegram updates |
 
+`/setup` is safe to leave public: it can only point the bot at this same Worker, it skips
+Telegram calls when the webhook is already right, and once an owner exists it shows no code.
+
 `RUN_TOKEN` and the webhook secret are compared in constant time and **fail closed**: if a
 secret is missing or shorter than 16 characters, the protected route rejects every request.
+Without `RUN_TOKEN` the three admin routes are simply off — the bot does not need them.
 
 ---
 
@@ -305,7 +360,9 @@ src/
   index.ts                 Worker entry: routing, the fetch pipeline, cron handler
   types.ts                 Shared types (Paper, Env, run status, KV interface)
   handlers/
-    telegram.ts            Webhook, commands, review cards, message sending
+    telegram.ts            Webhook, commands, onboarding, review cards, delivery
+    settings_ui.ts         Onboarding and /settings screens (text + buttons)
+    setup.ts               GET /setup page and GET / status page
   services/
     arxiv.ts               arXiv Atom API (paginated)
     crossref.ts            Crossref (JATS stripping, entity decoding)
@@ -316,91 +373,102 @@ src/
     taxonomy.ts            Parse / serialise / add / remove / diff the taxonomy
     review.ts              Review-card build + candidate-term extraction
     history.ts             KV persistence: run logs, review queue, feedback
+    settings.ts            Owner, claim codes, delivery target, schedule (KV)
+    query.ts               Search terms + arXiv categories from the active taxonomy
+    telegram_api.ts        Low-level Telegram Bot API calls
   utils/
     helpers.ts             Logger, fetchWithRetry, escaping, KV batching, formatting
 config/
   keywords.ts              Sources, windows, caps, retry/timeout constants
-  taxonomy.ts              Default taxonomy + section roles
+  taxonomy.ts              Default (RF) taxonomy + section roles
+  presets.ts               ML, Biomedical and Blank presets + arXiv category policies
 docs/
   SELECTION.md             The relevance-gate specification
-test/                      Vitest suites (scoring, taxonomy, review, history, auth) + real API fixtures
-wrangler.toml.example      Config template (copy to wrangler.toml)
+test/                      Vitest suites (scoring, taxonomy, review, history, auth, setup flow, presets) + real API fixtures
+wrangler.toml              Worker config (no secrets, no IDs: KV is provisioned on deploy)
+.dev.vars.example          The secrets the Deploy button asks for
 ```
 
 ---
 
 ## Configuration
 
-Copy `wrangler.toml.example` to `wrangler.toml` and fill it in. `wrangler.toml` is git-ignored,
-so your KV ids and Telegram ids never end up in a commit.
+`wrangler.toml` is committed and holds no secrets or account IDs. The KV binding has no `id`:
+the Deploy button (or `wrangler deploy`) creates the namespace and fills it in.
+
+### Secrets
+
+| Name | Required | Meaning |
+|---|---|---|
+| `TELEGRAM_BOT_TOKEN` | **yes** | From **@BotFather**. The only value the Deploy button asks for |
+| `CONTACT_EMAIL` | recommended | Contact address sent in API `User-Agent` headers (polite pools) |
+| `SEMANTIC_SCHOLAR_API_KEY` | optional | Enables the Semantic Scholar source |
+| `RUN_TOKEN` | optional | Random, ≥ 16 chars. Enables `/fetch`, `/run-cron` and `/setup-commands`; without it they stay off |
+| `TELEGRAM_WEBHOOK_SECRET` | optional | Random, ≥ 16 chars. Overrides the webhook secret derived from the bot token |
+| `IEEE_API_KEY` | optional | IEEE Xplore key (see [known limitations](#known-limitations)) |
+
+Add optional ones later in the Cloudflare dashboard (*Worker → Settings → Variables and
+Secrets*) or with `npx wrangler secret put <NAME>`. Generate random values with e.g.
+`openssl rand -hex 32`.
+
+**Derived webhook secret.** When `TELEGRAM_WEBHOOK_SECRET` is unset, the Worker uses
+`HMAC-SHA256(bot token, "papersift-webhook-secret-v1")` as hex — deterministic, so `/setup`
+and `/webhook` agree without storing anything, and it changes when you rotate the token
+(open `/setup` again afterwards). With no token at all, every webhook request is rejected.
+
+### Settings chosen in Telegram (stored in KV)
+
+| Setting | Where | Notes |
+|---|---|---|
+| **Owner** | `/setup` → *Open in Telegram* | One-time claim code (random, single use, ~1 h). The first person to redeem it owns the bot. |
+| **Field** | `/settings` → Field | RF / radar · Machine learning · Biomedical · Blank. Importing a `.txt` makes it *custom*. Switching replaces the topic list after a confirmation. |
+| **Delivery** | `/settings` → Delivery | *This chat* (your private chat with the bot) or *A channel*: add the bot to your channel as an admin with *Post messages*; it detects the channel when **you** add it and confirms in chat. Until a channel is connected, papers come to your chat. |
+| **Schedule** | `/settings` → Time | UTC offset (buttons or typed, e.g. `+3:30`) and a local hour. Default 06:00 UTC. The cron fires every 30 min; the digest runs once per local day inside that hour. |
 
 ### Variables (`wrangler.toml` → `[vars]`)
 
 | Name | Meaning |
 |---|---|
-| `AUTHORIZED_USER_IDS` | Comma-separated numeric Telegram user IDs allowed to use commands and buttons |
-| `TELEGRAM_CHANNEL_ID` | Target channel (must start with `-100`) |
 | `LOG_LEVEL` | `debug` · `info` · `warn` · `error` (default `info`) |
+| `AUTHORIZED_USER_IDS` | Optional, legacy: extra operator IDs besides the owner (comma-separated numeric IDs) |
+| `TELEGRAM_CHANNEL_ID` | Optional, legacy: a fixed channel (`-100…`), used when no channel was connected from `/settings` |
 
-### Secrets (`wrangler secret put` — never committed)
+### Who can operate the bot
 
-| Name | Required | Meaning |
-|---|---|---|
-| `TELEGRAM_BOT_TOKEN` | yes | From **@BotFather** |
-| `TELEGRAM_WEBHOOK_SECRET` | yes | Random string, ≥ 16 chars; Telegram echoes it in `X-Telegram-Bot-Api-Secret-Token` |
-| `RUN_TOKEN` | yes | Random string, ≥ 16 chars; required by `/fetch`, `/run-cron` and `/setup-commands` |
-| `CONTACT_EMAIL` | recommended | Contact address sent in API `User-Agent` headers (polite pools) |
-| `SEMANTIC_SCHOLAR_API_KEY` | optional | Enables the Semantic Scholar source |
-| `IEEE_API_KEY` | optional | IEEE Xplore key (see [known limitations](#known-limitations)) |
-
-Generate the two random secrets with e.g. `openssl rand -hex 32`.
-
-### Authorised operators
-
-Commands are restricted to the `AUTHORIZED_USER_IDS` variable in `wrangler.toml`. Get your
-numeric ID from **@userinfobot**. The allowlist is enforced for both messages and button
-presses, and it **fails closed**: if the list is empty, every command is ignored.
+The owner (claimed on `/setup`) plus anyone in `AUTHORIZED_USER_IDS`. The check covers
+messages and button presses and **fails closed**: with no owner and no IDs, every command is
+ignored. Deployments that predate `/setup` and set `AUTHORIZED_USER_IDS` keep working and
+count as already owned, so no claim code is shown.
 
 ---
 
-## Deployment
+## Manual setup (developers)
 
-**Prerequisites:** Node 18+, a Cloudflare account, and Wrangler (`npm i -g wrangler`).
+**Prerequisites:** Node 18+ and a Cloudflare account.
 
 ```bash
 # 1. Install
 git clone https://github.com/mmd-kad/Paper-sift.git
 cd Paper-sift
 npm ci
-cp wrangler.toml.example wrangler.toml   # then edit it
 
-# 2. Create the KV namespace, then paste the returned id into wrangler.toml
-npx wrangler kv namespace create PAPER_KV
-npx wrangler kv namespace create PAPER_KV --preview
-
-# 3. Set the secrets (each prompts for the value)
+# 2. Log in and set the bot token (prompts for the value)
+npx wrangler login
 npx wrangler secret put TELEGRAM_BOT_TOKEN
-npx wrangler secret put TELEGRAM_WEBHOOK_SECRET
-npx wrangler secret put RUN_TOKEN
-npx wrangler secret put CONTACT_EMAIL
+# optional: CONTACT_EMAIL, SEMANTIC_SCHOLAR_API_KEY, RUN_TOKEN, TELEGRAM_WEBHOOK_SECRET
 
-# 4. Check, then deploy
+# 3. Check, then deploy (the KV namespace is created on first deploy)
 npm run typecheck
+npm test
 npm run deploy
-
-# 5. Point Telegram at the Worker (one time)
-curl -X POST "https://api.telegram.org/bot<BOT_TOKEN>/setWebhook" \
-  -H "Content-Type: application/json" \
-  -d '{"url":"https://<worker>.<subdomain>.workers.dev/webhook","secret_token":"<WEBHOOK_SECRET>"}'
-
-# 6. Publish the command menu
-curl -X POST "https://<worker>.<subdomain>.workers.dev/setup-commands" -H "X-Run-Token: <RUN_TOKEN>"
 ```
 
-The cron trigger is declared in `wrangler.toml` (`30 2 * * *` = 02:30 UTC); change it to suit your timezone.
+Then open `https://<worker>.<subdomain>.workers.dev/setup` and continue with step 3 of the
+[Quick start](#quick-start). No `curl` to Telegram is needed: `/setup` sets the webhook (with
+the derived or explicit secret) and publishes the command menu.
 
-> Step 5 puts your bot token on the command line. Run it in a shell whose history you trust,
-> or prefix the command with a space if your shell ignores such lines.
+If you prefer your own KV namespace, create it with `npm run kv:create` and add its `id` to
+the `[[kv_namespaces]]` block in your copy of `wrangler.toml`.
 
 ---
 
@@ -412,11 +480,12 @@ npm test               # vitest
 npm run dev            # wrangler dev, with scheduled handler for local cron testing
 ```
 
-`npm run dev` serves the Worker locally; add a `.dev.vars` file (git-ignored) with the same
-names as the secrets. Test the cron path locally without waiting for the schedule:
+`npm run dev` serves the Worker locally; copy `.dev.vars.example` to `.dev.vars`
+(git-ignored) and fill it in. Telegram cannot reach `localhost`, so `/setup` explains that it
+needs the deployed HTTPS address. Test the cron path locally without waiting for the schedule:
 
 ```bash
-curl "http://localhost:8787/cdn-cgi/local/scheduled?cron=30+2+*+*+*"
+curl "http://localhost:8787/cdn-cgi/local/scheduled?cron=0,30+*+*+*+*"
 ```
 
 Use `/cdn-cgi/local/scheduled`, **not** `/__scheduled`: the latter falls through to the
@@ -429,7 +498,9 @@ curl -X POST "https://<worker>/run-cron?full=1" -H "X-Run-Token: <RUN_TOKEN>"
 ```
 
 The test suite covers the scoring rules, taxonomy add/remove/import, review-card rendering,
-and the KV history layer. Real API responses are kept in `test/fixtures/` so parsing
+the KV history layer, the presets and query derivation, and the setup flow (derived webhook
+secret, claim codes, authorisation, settings, schedule, channel detection, delivery target,
+and the `/setup` page and onboarding through a mocked Telegram). Real API responses are kept in `test/fixtures/` so parsing
 regressions are caught without network access.
 
 ---
@@ -444,6 +515,10 @@ persisted in `PAPER_KV`:
 | `sent:<paperId>` | Dedupe ledger (DOI / arXiv id / title hash) | 30 days |
 | `last_run` | Last run summary + the accepted papers (for `/recent`) | — |
 | `config:topics` | The live taxonomy | — |
+| `config:settings` | Owner, field, delivery mode and channel, UTC offset and hour | — |
+| `setup:claim` | The one-time claim code (until redeemed) | 1 hour |
+| `setup:origin`, `setup:webhook` | The Worker's address and a marker so `/setup` skips redundant Telegram calls | — |
+| `schedule:last_local_date` | The local date of the last daily run (once-per-day guard) | 3 days |
 | `last_review` | The `review` queue with score, groups and reason | 7 days |
 | `runlog:<YYYYMMDD>` | Per-day fetched / accepted / new / sent + decision tally + per-source counts | 60 days |
 | `fbmap:<YYYYMMDD>` | Button code → paper (title, score, groups, link) | 60 days |
@@ -461,8 +536,9 @@ one pass), plus one per vote.
 
 The Worker is written to live inside the free tier:
 
-- **≤ 50 subrequests per invocation** — sequential fetching, one search per source, and a
-  per-run send cap (45 for cron, 10 for manual).
+- **≤ 50 subrequests per invocation** — sequential fetching, one search per source (at most
+  20 OR-ed terms), and a per-run send cap (45 for cron, 10 for manual).
+- **Cron every 30 min** — 48 ticks a day; a tick that is not due reads one KV key and stops.
 - **KV writes** — batched (dedupe marks are written in one pass), not one call per paper.
 - **CPU** — the gate scores at most `MAX_SCORED_PAPERS` (400) papers per run.
 - **Time** — a cron invocation has up to ~15 minutes; an HTTP invocation does not. Manual
@@ -473,8 +549,9 @@ The Worker is written to live inside the free tier:
 
 ## Security
 
-- Secrets live only in Cloudflare (`wrangler secret put`) and in your git-ignored `.dev.vars`.
-  `wrangler.toml`, `.dev.vars` and `.env*` are git-ignored.
+- Secrets live only in Cloudflare (Deploy-button prompt, dashboard, or `wrangler secret put`)
+  and in your git-ignored `.dev.vars`. `wrangler.toml` is committed and holds none.
+- The owner is set by a single-use, expiring claim code compared in constant time.
 - Every protected route fails closed when its secret is missing.
 - Found a vulnerability? See [SECURITY.md](SECURITY.md).
 
@@ -487,8 +564,12 @@ The Worker is written to live inside the free tier:
 | Empty digest, sources look healthy | Query window shorter than the source's indexing lag | Keep `QUERY_WINDOW_HOURS` ≥ 168 h |
 | Cron fired but nothing happened | Handler not inside `export default {}` | Handlers must be properties of the default export |
 | A source contributes 0 with an error | See the per-source error in `/status` | `429`/`5xx` retry automatically; `4xx` are permanent |
-| Commands ignored | Sender not in `AUTHORIZED_USER_IDS`, or not a private chat | Add the numeric ID in `wrangler.toml`, redeploy |
-| `/fetch` or webhook always `401` | `RUN_TOKEN` / `TELEGRAM_WEBHOOK_SECRET` unset or < 16 chars | `wrangler secret put …` with a longer value |
+| Bot doesn't answer at all | Webhook not set, or token changed | Open `/setup` again; it shows what Telegram said |
+| `/setup` says the token was rejected | Wrong or revoked `TELEGRAM_BOT_TOKEN` | Copy it again from @BotFather, update the secret, reload |
+| Commands ignored | Not the owner, or not a private chat | Claim on `/setup`; if someone else claimed first, see Known limitations |
+| Channel not detected | Bot added by someone else, or without admin rights | Add it yourself, as an admin with *Post messages* |
+| Digest at the wrong time | Offset or hour | `/settings` → Time |
+| `/fetch` always `401` | `RUN_TOKEN` unset or < 16 chars | Optional: set a longer `RUN_TOKEN` to enable it |
 | Menu shows stale commands | Telegram stores the menu server-side | `POST /setup-commands` after changing the list |
 | `/scan` returns no report | HTTP invocation killed mid-run | It is budgeted now; check `/status` for what completed |
 | Abstract shows stray tags | Source returned double-encoded JATS/HTML | Handled in `crossref.ts` / `ieee.ts` cleaning |
@@ -504,8 +585,12 @@ The Worker is written to live inside the free tier:
 - **IEEE Xplore** is disabled: its WAF returns the web login page (`403`) to Cloudflare egress
   IPs for the free metadata API. The client is complete; route the request through a
   residential endpoint (for example a Cloudflare Tunnel) and flip `ieee_xplore.enabled`.
-- **The relevance taxonomy is code + KV only.** Editing happens through importing a `.txt`
-  file or through review-card votes; there are no per-term chat commands yet.
+- **First to claim wins.** The claim link is shown only on the `/setup` page, but that page is
+  public: anyone who opens it before you claim could become the owner. Claim right after
+  deploying. If it ever happens, delete the `config:settings` key in the KV namespace
+  (dashboard → Storage → KV) and open `/setup` again.
+- **Channel posts need admin rights.** The bot can only post where it is an admin with
+  *Post messages*.
 - **Single operator by design.** Cooldowns and the allowlist assume one or two users; there is
   no multi-tenant state.
 
@@ -520,11 +605,18 @@ MIT, see [LICENSE](LICENSE).
 ### خلاصه فارسی
 
 Paper Sift یک ربات تلگرامی است که روی Cloudflare Workers (پلن رایگان) اجرا می‌شود و هر روز
-مقالات تازه‌ی هر حوزه‌ای که تعریف کنید (پیش‌فرض: RF، مایکروویو و رادار) را از arXiv و Crossref (و به‌صورت اختیاری
-Semantic Scholar) جمع می‌کند. هر مقاله با یک تاکسونومی قابل‌ویرایش امتیازدهی می‌شود،
-تکراری‌ها با KV حذف می‌شوند و فقط مقالات مرتبط در کانال منتشر می‌شوند.
+مقالات تازه‌ی حوزه‌ی شما را از arXiv و Crossref (و به‌صورت اختیاری Semantic Scholar) جمع می‌کند،
+با یک فهرست موضوعی قابل‌ویرایش امتیاز می‌دهد، تکراری‌ها را حذف می‌کند و فقط مقالات مرتبط را
+به چت خصوصی یا کانال شما می‌فرستد. فهرست‌های آماده: RF/رادار، یادگیری ماشین، مهندسی پزشکی، یا خالی.
 
-دستورهای اصلی در چت خصوصی: `/scan` (اجرای فوری)، `/review` (مرور مقالات مرزی با دکمه‌های
-👍/👎)، `/report` (تاریخچه‌ی روزانه)، `/feedback` (آمار بازخورد)، `/status` و `/help`.
-تاکسونومی از طریق `/export` و فرستادن فایل `.txt` یا با رأی دادن روی کارت‌های مرور
+**راه‌اندازی سریع** (حساب رایگان Cloudflare و GitHub لازم است):
+۱) در تلگرام با @BotFather ربات بسازید و توکن را کپی کنید.
+۲) دکمه‌ی Deploy to Cloudflare را بزنید و فقط توکن را وارد کنید.
+۳) آدرس `https://<your-worker>.workers.dev/setup` را باز کنید و Open in Telegram را بزنید.
+۴) به سه سؤال با دکمه جواب دهید (حوزه، مقصد ارسال، ساعت روزانه) و Run first scan را بزنید.
+بلافاصله بعد از دیپلوی ربات را تصاحب کنید؛ تا آن موقع هر کس صفحه‌ی `/setup` را زودتر باز کند می‌تواند مالک شود.
+
+دستورهای اصلی در چت خصوصی: `/settings` (حوزه، مقصد، ساعت)، `/scan` (اجرای فوری)،
+`/review` (مرور مقالات مرزی با 👍/👎)، `/report`، `/feedback`، `/status` و `/help`.
+فهرست موضوعی با `/export` و فرستادن فایل `.txt`، با `/add` و `/remove`، یا با رأی روی کارت‌های مرور
 به‌روزرسانی می‌شود؛ نیازی به انتشار مجدد نیست.

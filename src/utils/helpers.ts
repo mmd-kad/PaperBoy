@@ -278,6 +278,38 @@ export function verifyWebhookSecret(request: Request, env: any): boolean {
 }
 
 /**
+ * Webhook secret derived from the bot token, used when TELEGRAM_WEBHOOK_SECRET is
+ * not set (the Deploy-to-Cloudflare path only asks for the bot token). Deterministic,
+ * so /setup and /webhook agree without storing anything; 64 hex chars, which is
+ * inside Telegram's allowed alphabet (A-Z a-z 0-9 _ -) and length limit (256).
+ */
+export const WEBHOOK_SECRET_LABEL = "papersift-webhook-secret-v1";
+
+export async function deriveWebhookSecret(botToken: string): Promise<string> {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey("raw", enc.encode(botToken), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const mac = await crypto.subtle.sign("HMAC", key, enc.encode(WEBHOOK_SECRET_LABEL));
+  return [...new Uint8Array(mac)].map(b => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** The secret Telegram must echo: explicit TELEGRAM_WEBHOOK_SECRET, else derived, else "" (reject all). */
+export async function expectedWebhookSecret(env: any): Promise<string> {
+  const explicit = typeof env?.TELEGRAM_WEBHOOK_SECRET === "string" ? env.TELEGRAM_WEBHOOK_SECRET : "";
+  if (explicit.length >= MIN_SECRET_LENGTH) return explicit;
+  const token = typeof env?.TELEGRAM_BOT_TOKEN === "string" ? env.TELEGRAM_BOT_TOKEN : "";
+  if (!token) return "";
+  return deriveWebhookSecret(token);
+}
+
+/** Async webhook check used by the router. Fails closed with no token and no secret. */
+export async function verifyWebhookRequest(request: Request, env: any): Promise<boolean> {
+  const expected = await expectedWebhookSecret(env);
+  if (expected.length < MIN_SECRET_LENGTH) return false;
+  const provided = request.headers.get("X-Telegram-Bot-Api-Secret-Token") || "";
+  return constantTimeEqual(provided, expected);
+}
+
+/**
  * Check and update user cooldown for /recent command
  */
 export async function checkCooldown(
