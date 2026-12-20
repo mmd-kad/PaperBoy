@@ -10,6 +10,8 @@ import { callTelegram } from "../services/telegram_api";
 import { loadSettings, hasOwner, getOrCreateClaimCode, envOwnerId, ORIGIN_KEY } from "../services/settings";
 import { BOT_NAME } from "../brand";
 import { setBotCommands } from "./telegram";
+import { loadCfConnection } from "../services/cf_update";
+import { ensureSchedule } from "../services/cf_install";
 
 export const WEBHOOK_MARKER_KEY = "setup:webhook";
 export const ALLOWED_UPDATES = ["message", "callback_query", "my_chat_member"];
@@ -19,11 +21,11 @@ async function sha256Hex(text: string): Promise<string> {
   return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, "0")).join("");
 }
 
-function page(title: string, body: string, status = 200): Response {
+export function page(title: string, body: string, status = 200, head = ""): Response {
   const html = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="robots" content="noindex">
+<meta name="robots" content="noindex">${head}
 <title>${escapeHtml(title)} · ${BOT_NAME}</title>
 <style>
   :root { color-scheme: light dark; --bg:#f6f7f9; --card:#fff; --text:#1d2430; --muted:#5b6575; --accent:#2aabee; --ok:#1a7f37; --bad:#c62828; }
@@ -38,6 +40,10 @@ function page(title: string, body: string, status = 200): Response {
   .btn { display:inline-block; margin:16px 0 8px; padding:14px 22px; border-radius:12px; background:var(--accent); color:#fff; font-weight:600; text-decoration:none; }
   code { font-family:ui-monospace,Menlo,Consolas,monospace; font-size:.9em; word-break:break-all; }
   ol { padding-left:20px; } li { margin:6px 0; }
+  label { display:block; margin:14px 0 4px; font-weight:600; }
+  input[type=text], input[type=password] { width:100%; padding:11px 12px; border-radius:10px; border:1px solid #8884; background:transparent; color:inherit; font:inherit; }
+  button.btn { border:0; cursor:pointer; font:inherit; font-weight:600; }
+  .hint { color:var(--muted); font-size:.88rem; margin:4px 0 0; }
 </style></head>
 <body><main><div class="card">${body}</div>
 <p class="muted" style="text-align:center">${BOT_NAME} · <a href="https://github.com/mmd-kad/Paper-Boy">GitHub</a></p></main></body></html>`;
@@ -125,6 +131,13 @@ export async function handleSetupPage(request: Request, env: Env, logger: Logger
   }
 
   if ((await env.PAPER_KV.get(ORIGIN_KEY)) !== origin) await env.PAPER_KV.put(ORIGIN_KEY, origin);
+
+  // Bots installed from the setup form: make sure the cron trigger exists (one-time).
+  const cfConn = await loadCfConnection(env);
+  if (cfConn) {
+    const sched = await ensureSchedule(env.PAPER_KV, cfConn).catch(() => "failed" as const);
+    if (sched === "failed") logger.warn("setup: could not check or set the cron trigger");
+  }
 
   // 3. Owner already claimed: nothing secret to show.
   const settings = await loadSettings(env);

@@ -113,10 +113,29 @@ describe("claim and onboarding through the webhook handler", () => {
     expect(lastText()).toContain("UTC+3:30");
 
     await handleTelegramUpdate(env, cb("s|h|7"), logger, noScan);
+    // Optional step: one-tap updates with a Cloudflare token, or Skip.
+    expect(lastText()).toContain("One-tap updates");
+    expect(JSON.stringify(sent().at(-1)!.body.reply_markup)).toContain("dash.cloudflare.com/profile/api-tokens");
+    expect((await loadSettings(env)).awaiting).toBe("cloudflare_token");
+
+    await handleTelegramUpdate(env, cb("s|upd|skip"), logger, noScan);
     const s = await loadSettings(env);
-    expect(s).toMatchObject({ delivery: "chat", hour: 7, onboarded: true });
+    expect(s).toMatchObject({ delivery: "chat", hour: 7, onboarded: true, updatesAsked: true });
+    expect(s.awaiting).toBeUndefined();
     expect(lastText()).toContain("All set");
     expect(JSON.stringify(sent().at(-1)!.body.reply_markup)).toContain("s|scan");
+  });
+
+  it("onboarding skips the updates step when a Cloudflare key is already configured", async () => {
+    const env = fakeEnv({ CF_API_TOKEN: "c".repeat(40), CF_ACCOUNT_ID: "a".repeat(32), CF_SCRIPT_NAME: "paperboy" });
+    await env.PAPER_KV.put(
+      "config:settings",
+      JSON.stringify({ ownerId: 42, onboarded: false, field: "rf", delivery: "chat", utcOffsetMinutes: 0 })
+    );
+    await handleTelegramUpdate(env, cb("s|h|7"), logger, noScan);
+    expect(lastText()).toContain("All set");
+    expect(lastText()).not.toContain("One-tap updates");
+    expect((await loadSettings(env)).updatesAsked).toBe(true);
   });
 
   it("a second /start claim from someone else does not take over", async () => {

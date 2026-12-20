@@ -30,6 +30,8 @@ export interface Settings {
   awaiting?: "offset" | "github_token" | "cloudflare_token";
   /** How updates are installed: notify only (default), Cloudflare API key, or GitHub copy. */
   updateMethod?: UpdateMethod;
+  /** The optional first-run "one-tap updates" step was answered (key sent or skipped). */
+  updatesAsked?: boolean;
   updatedAt?: string;
 }
 

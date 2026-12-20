@@ -108,7 +108,7 @@ export function cloudflareConnectScreen(): { text: string; keyboard: InlineKeybo
   return {
     text:
       "<b>Create a Cloudflare key once so I can update myself</b>\n\n" +
-      "1. Tap <b>Create key on Cloudflare</b> (you may need to log in). The permission <b>Workers Scripts: Edit</b> and the name are already filled in.\n" +
+      "1. Tap <b>Create key on Cloudflare</b> (you may need to log in). The permissions (<b>Workers Scripts: Edit</b>, <b>Account Settings: Read</b>) and the name are already filled in.\n" +
       "2. Scroll down, tap <b>Continue to summary</b>, then <b>Create Token</b>.\n" +
       "3. Copy the token and paste it here. That's the only time: after this, every update is one tap.\n\n" +
       "If the page opens empty: <b>Create Token → Edit Cloudflare Workers</b> template also works.\n\n" +

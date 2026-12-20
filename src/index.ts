@@ -18,6 +18,7 @@ import {
 } from "./services/settings";
 import { categoryPolicyFor } from "../config/presets";
 import { handleSetupPage, rootPage } from "./handlers/setup";
+import { needsInstall, installPage, handleInstallPost } from "./handlers/install";
 import { checkPendingUpdate, notifyIfUpdateAvailable } from "./handlers/update_ui";
 import { VERSION } from "./version";
 import { compileTaxonomy, scorePaper, countDecisions, isSendable } from "./services/relevance";
@@ -528,6 +529,22 @@ export default {
     const logger = createLogger(env);
     const url = new URL(request.url);
 
+    // Not configured yet (code pasted into a fresh Worker): only the install form,
+    // the health check and a 503 for everything else. No KV access in this mode.
+    if (needsInstall(env)) {
+      if (url.pathname === "/health") {
+        return new Response(JSON.stringify({ status: "needs_setup", version: VERSION }), { headers: { "Content-Type": "application/json" } });
+      }
+      if ((url.pathname === "/" || url.pathname === "/setup") && (request.method === "GET" || request.method === "HEAD")) {
+        return installPage(request);
+      }
+      if (url.pathname === "/setup" && request.method === "POST") return handleInstallPost(request, env, logger);
+      return new Response("Not set up yet: open / on this Worker", { status: 503 });
+    }
+    if (url.pathname === "/setup" && request.method === "POST") {
+      return new Response("Already set up", { status: 403 });
+    }
+
     // Self-setup page: webhook + command menu + one-time claim link
     if (url.pathname === "/setup" && (request.method === "GET" || request.method === "HEAD")) {
       return handleSetupPage(request, env, logger);
@@ -641,6 +658,7 @@ export default {
   // The cron fires every 30 minutes; the digest runs once a day at the owner's
   // chosen local hour (see /settings). A tick that is not due costs one KV read.
   async scheduled(event: ScheduledEvent, env: Env, _ctx: ExecutionContext): Promise<void> {
+    if (needsInstall(env) || !env.PAPER_KV) return;
     const logger = createLogger(env);
     await checkPendingUpdate(env, logger).catch(e => logger.warn(`pending-update check failed: ${e}`));
     const settings = await loadSettings(env);

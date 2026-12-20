@@ -1,933 +1,6 @@
 var __defProp = Object.defineProperty;
 var __name = (target, value) => __defProp(target, "name", { value, configurable: true });
 
-// node_modules/unenv/dist/runtime/_internal/utils.mjs
-// @__NO_SIDE_EFFECTS__
-function createNotImplementedError(name) {
-  return new Error(`[unenv] ${name} is not implemented yet!`);
-}
-__name(createNotImplementedError, "createNotImplementedError");
-// @__NO_SIDE_EFFECTS__
-function notImplemented(name) {
-  const fn = /* @__PURE__ */ __name(() => {
-    throw /* @__PURE__ */ createNotImplementedError(name);
-  }, "fn");
-  return Object.assign(fn, { __unenv__: true });
-}
-__name(notImplemented, "notImplemented");
-// @__NO_SIDE_EFFECTS__
-function notImplementedClass(name) {
-  return class {
-    __unenv__ = true;
-    constructor() {
-      throw new Error(`[unenv] ${name} is not implemented yet!`);
-    }
-  };
-}
-__name(notImplementedClass, "notImplementedClass");
-
-// node_modules/unenv/dist/runtime/node/internal/perf_hooks/performance.mjs
-var _timeOrigin = globalThis.performance?.timeOrigin ?? Date.now();
-var _performanceNow = globalThis.performance?.now ? globalThis.performance.now.bind(globalThis.performance) : () => Date.now() - _timeOrigin;
-var nodeTiming = {
-  name: "node",
-  entryType: "node",
-  startTime: 0,
-  duration: 0,
-  nodeStart: 0,
-  v8Start: 0,
-  bootstrapComplete: 0,
-  environment: 0,
-  loopStart: 0,
-  loopExit: 0,
-  idleTime: 0,
-  uvMetricsInfo: {
-    loopCount: 0,
-    events: 0,
-    eventsWaiting: 0
-  },
-  detail: void 0,
-  toJSON() {
-    return this;
-  }
-};
-var PerformanceEntry = class {
-  static {
-    __name(this, "PerformanceEntry");
-  }
-  __unenv__ = true;
-  detail;
-  entryType = "event";
-  name;
-  startTime;
-  constructor(name, options) {
-    this.name = name;
-    this.startTime = options?.startTime || _performanceNow();
-    this.detail = options?.detail;
-  }
-  get duration() {
-    return _performanceNow() - this.startTime;
-  }
-  toJSON() {
-    return {
-      name: this.name,
-      entryType: this.entryType,
-      startTime: this.startTime,
-      duration: this.duration,
-      detail: this.detail
-    };
-  }
-};
-var PerformanceMark = class PerformanceMark2 extends PerformanceEntry {
-  static {
-    __name(this, "PerformanceMark");
-  }
-  entryType = "mark";
-  constructor() {
-    super(...arguments);
-  }
-  get duration() {
-    return 0;
-  }
-};
-var PerformanceMeasure = class extends PerformanceEntry {
-  static {
-    __name(this, "PerformanceMeasure");
-  }
-  entryType = "measure";
-};
-var PerformanceResourceTiming = class extends PerformanceEntry {
-  static {
-    __name(this, "PerformanceResourceTiming");
-  }
-  entryType = "resource";
-  serverTiming = [];
-  connectEnd = 0;
-  connectStart = 0;
-  decodedBodySize = 0;
-  domainLookupEnd = 0;
-  domainLookupStart = 0;
-  encodedBodySize = 0;
-  fetchStart = 0;
-  initiatorType = "";
-  name = "";
-  nextHopProtocol = "";
-  redirectEnd = 0;
-  redirectStart = 0;
-  requestStart = 0;
-  responseEnd = 0;
-  responseStart = 0;
-  secureConnectionStart = 0;
-  startTime = 0;
-  transferSize = 0;
-  workerStart = 0;
-  responseStatus = 0;
-};
-var PerformanceObserverEntryList = class {
-  static {
-    __name(this, "PerformanceObserverEntryList");
-  }
-  __unenv__ = true;
-  getEntries() {
-    return [];
-  }
-  getEntriesByName(_name, _type) {
-    return [];
-  }
-  getEntriesByType(type) {
-    return [];
-  }
-};
-var Performance = class {
-  static {
-    __name(this, "Performance");
-  }
-  __unenv__ = true;
-  timeOrigin = _timeOrigin;
-  eventCounts = /* @__PURE__ */ new Map();
-  _entries = [];
-  _resourceTimingBufferSize = 0;
-  navigation = void 0;
-  timing = void 0;
-  timerify(_fn, _options) {
-    throw createNotImplementedError("Performance.timerify");
-  }
-  get nodeTiming() {
-    return nodeTiming;
-  }
-  eventLoopUtilization() {
-    return {};
-  }
-  markResourceTiming() {
-    return new PerformanceResourceTiming("");
-  }
-  onresourcetimingbufferfull = null;
-  now() {
-    if (this.timeOrigin === _timeOrigin) {
-      return _performanceNow();
-    }
-    return Date.now() - this.timeOrigin;
-  }
-  clearMarks(markName) {
-    this._entries = markName ? this._entries.filter((e) => e.name !== markName) : this._entries.filter((e) => e.entryType !== "mark");
-  }
-  clearMeasures(measureName) {
-    this._entries = measureName ? this._entries.filter((e) => e.name !== measureName) : this._entries.filter((e) => e.entryType !== "measure");
-  }
-  clearResourceTimings() {
-    this._entries = this._entries.filter((e) => e.entryType !== "resource" || e.entryType !== "navigation");
-  }
-  getEntries() {
-    return this._entries;
-  }
-  getEntriesByName(name, type) {
-    return this._entries.filter((e) => e.name === name && (!type || e.entryType === type));
-  }
-  getEntriesByType(type) {
-    return this._entries.filter((e) => e.entryType === type);
-  }
-  mark(name, options) {
-    const entry = new PerformanceMark(name, options);
-    this._entries.push(entry);
-    return entry;
-  }
-  measure(measureName, startOrMeasureOptions, endMark) {
-    let start;
-    let end;
-    if (typeof startOrMeasureOptions === "string") {
-      start = this.getEntriesByName(startOrMeasureOptions, "mark")[0]?.startTime;
-      end = this.getEntriesByName(endMark, "mark")[0]?.startTime;
-    } else {
-      start = Number.parseFloat(startOrMeasureOptions?.start) || this.now();
-      end = Number.parseFloat(startOrMeasureOptions?.end) || this.now();
-    }
-    const entry = new PerformanceMeasure(measureName, {
-      startTime: start,
-      detail: {
-        start,
-        end
-      }
-    });
-    this._entries.push(entry);
-    return entry;
-  }
-  setResourceTimingBufferSize(maxSize) {
-    this._resourceTimingBufferSize = maxSize;
-  }
-  addEventListener(type, listener, options) {
-    throw createNotImplementedError("Performance.addEventListener");
-  }
-  removeEventListener(type, listener, options) {
-    throw createNotImplementedError("Performance.removeEventListener");
-  }
-  dispatchEvent(event) {
-    throw createNotImplementedError("Performance.dispatchEvent");
-  }
-  toJSON() {
-    return this;
-  }
-};
-var PerformanceObserver = class {
-  static {
-    __name(this, "PerformanceObserver");
-  }
-  __unenv__ = true;
-  static supportedEntryTypes = [];
-  _callback = null;
-  constructor(callback) {
-    this._callback = callback;
-  }
-  takeRecords() {
-    return [];
-  }
-  disconnect() {
-    throw createNotImplementedError("PerformanceObserver.disconnect");
-  }
-  observe(options) {
-    throw createNotImplementedError("PerformanceObserver.observe");
-  }
-  bind(fn) {
-    return fn;
-  }
-  runInAsyncScope(fn, thisArg, ...args) {
-    return fn.call(thisArg, ...args);
-  }
-  asyncId() {
-    return 0;
-  }
-  triggerAsyncId() {
-    return 0;
-  }
-  emitDestroy() {
-    return this;
-  }
-};
-var performance = globalThis.performance && "addEventListener" in globalThis.performance ? globalThis.performance : new Performance();
-
-// node_modules/@cloudflare/unenv-preset/dist/runtime/polyfill/performance.mjs
-if (!("__unenv__" in performance)) {
-  const proto = Performance.prototype;
-  for (const key of Object.getOwnPropertyNames(proto)) {
-    if (key !== "constructor" && !(key in performance)) {
-      const desc = Object.getOwnPropertyDescriptor(proto, key);
-      if (desc) {
-        Object.defineProperty(performance, key, desc);
-      }
-    }
-  }
-}
-globalThis.performance = performance;
-globalThis.Performance = Performance;
-globalThis.PerformanceEntry = PerformanceEntry;
-globalThis.PerformanceMark = PerformanceMark;
-globalThis.PerformanceMeasure = PerformanceMeasure;
-globalThis.PerformanceObserver = PerformanceObserver;
-globalThis.PerformanceObserverEntryList = PerformanceObserverEntryList;
-globalThis.PerformanceResourceTiming = PerformanceResourceTiming;
-
-// node_modules/unenv/dist/runtime/node/console.mjs
-import { Writable } from "node:stream";
-
-// node_modules/unenv/dist/runtime/mock/noop.mjs
-var noop_default = Object.assign(() => {
-}, { __unenv__: true });
-
-// node_modules/unenv/dist/runtime/node/console.mjs
-var _console = globalThis.console;
-var _ignoreErrors = true;
-var _stderr = new Writable();
-var _stdout = new Writable();
-var log = _console?.log ?? noop_default;
-var info = _console?.info ?? log;
-var trace = _console?.trace ?? info;
-var debug = _console?.debug ?? log;
-var table = _console?.table ?? log;
-var error = _console?.error ?? log;
-var warn = _console?.warn ?? error;
-var createTask = _console?.createTask ?? /* @__PURE__ */ notImplemented("console.createTask");
-var clear = _console?.clear ?? noop_default;
-var count = _console?.count ?? noop_default;
-var countReset = _console?.countReset ?? noop_default;
-var dir = _console?.dir ?? noop_default;
-var dirxml = _console?.dirxml ?? noop_default;
-var group = _console?.group ?? noop_default;
-var groupEnd = _console?.groupEnd ?? noop_default;
-var groupCollapsed = _console?.groupCollapsed ?? noop_default;
-var profile = _console?.profile ?? noop_default;
-var profileEnd = _console?.profileEnd ?? noop_default;
-var time = _console?.time ?? noop_default;
-var timeEnd = _console?.timeEnd ?? noop_default;
-var timeLog = _console?.timeLog ?? noop_default;
-var timeStamp = _console?.timeStamp ?? noop_default;
-var Console = _console?.Console ?? /* @__PURE__ */ notImplementedClass("console.Console");
-var _times = /* @__PURE__ */ new Map();
-var _stdoutErrorHandler = noop_default;
-var _stderrErrorHandler = noop_default;
-
-// node_modules/@cloudflare/unenv-preset/dist/runtime/node/console.mjs
-var workerdConsole = globalThis["console"];
-var {
-  assert,
-  clear: clear2,
-  // @ts-expect-error undocumented public API
-  context,
-  count: count2,
-  countReset: countReset2,
-  // @ts-expect-error undocumented public API
-  createTask: createTask2,
-  debug: debug2,
-  dir: dir2,
-  dirxml: dirxml2,
-  error: error2,
-  group: group2,
-  groupCollapsed: groupCollapsed2,
-  groupEnd: groupEnd2,
-  info: info2,
-  log: log2,
-  profile: profile2,
-  profileEnd: profileEnd2,
-  table: table2,
-  time: time2,
-  timeEnd: timeEnd2,
-  timeLog: timeLog2,
-  timeStamp: timeStamp2,
-  trace: trace2,
-  warn: warn2
-} = workerdConsole;
-Object.assign(workerdConsole, {
-  Console,
-  _ignoreErrors,
-  _stderr,
-  _stderrErrorHandler,
-  _stdout,
-  _stdoutErrorHandler,
-  _times
-});
-var console_default = workerdConsole;
-
-// node_modules/wrangler/_virtual_unenv_global_polyfill-@cloudflare-unenv-preset-node-console
-globalThis.console = console_default;
-
-// node_modules/unenv/dist/runtime/node/internal/process/hrtime.mjs
-var hrtime = /* @__PURE__ */ Object.assign(/* @__PURE__ */ __name(function hrtime2(startTime) {
-  const now = Date.now();
-  const seconds = Math.trunc(now / 1e3);
-  const nanos = now % 1e3 * 1e6;
-  if (startTime) {
-    let diffSeconds = seconds - startTime[0];
-    let diffNanos = nanos - startTime[0];
-    if (diffNanos < 0) {
-      diffSeconds = diffSeconds - 1;
-      diffNanos = 1e9 + diffNanos;
-    }
-    return [diffSeconds, diffNanos];
-  }
-  return [seconds, nanos];
-}, "hrtime"), { bigint: /* @__PURE__ */ __name(function bigint() {
-  return BigInt(Date.now() * 1e6);
-}, "bigint") });
-
-// node_modules/unenv/dist/runtime/node/internal/process/process.mjs
-import { EventEmitter } from "node:events";
-
-// node_modules/unenv/dist/runtime/node/internal/tty/read-stream.mjs
-var ReadStream = class {
-  static {
-    __name(this, "ReadStream");
-  }
-  fd;
-  isRaw = false;
-  isTTY = false;
-  constructor(fd) {
-    this.fd = fd;
-  }
-  setRawMode(mode) {
-    this.isRaw = mode;
-    return this;
-  }
-};
-
-// node_modules/unenv/dist/runtime/node/internal/tty/write-stream.mjs
-var WriteStream = class {
-  static {
-    __name(this, "WriteStream");
-  }
-  fd;
-  columns = 80;
-  rows = 24;
-  isTTY = false;
-  constructor(fd) {
-    this.fd = fd;
-  }
-  clearLine(dir3, callback) {
-    callback && callback();
-    return false;
-  }
-  clearScreenDown(callback) {
-    callback && callback();
-    return false;
-  }
-  cursorTo(x, y, callback) {
-    callback && typeof callback === "function" && callback();
-    return false;
-  }
-  moveCursor(dx, dy, callback) {
-    callback && callback();
-    return false;
-  }
-  getColorDepth(env2) {
-    return 1;
-  }
-  hasColors(count3, env2) {
-    return false;
-  }
-  getWindowSize() {
-    return [this.columns, this.rows];
-  }
-  write(str, encoding, cb) {
-    if (str instanceof Uint8Array) {
-      str = new TextDecoder().decode(str);
-    }
-    try {
-      console.log(str);
-    } catch {
-    }
-    cb && typeof cb === "function" && cb();
-    return false;
-  }
-};
-
-// node_modules/unenv/dist/runtime/node/internal/process/node-version.mjs
-var NODE_VERSION = "22.14.0";
-
-// node_modules/unenv/dist/runtime/node/internal/process/process.mjs
-var Process = class _Process extends EventEmitter {
-  static {
-    __name(this, "Process");
-  }
-  env;
-  hrtime;
-  nextTick;
-  constructor(impl) {
-    super();
-    this.env = impl.env;
-    this.hrtime = impl.hrtime;
-    this.nextTick = impl.nextTick;
-    for (const prop of [...Object.getOwnPropertyNames(_Process.prototype), ...Object.getOwnPropertyNames(EventEmitter.prototype)]) {
-      const value = this[prop];
-      if (typeof value === "function") {
-        this[prop] = value.bind(this);
-      }
-    }
-  }
-  // --- event emitter ---
-  emitWarning(warning, type, code) {
-    console.warn(`${code ? `[${code}] ` : ""}${type ? `${type}: ` : ""}${warning}`);
-  }
-  emit(...args) {
-    return super.emit(...args);
-  }
-  listeners(eventName) {
-    return super.listeners(eventName);
-  }
-  // --- stdio (lazy initializers) ---
-  #stdin;
-  #stdout;
-  #stderr;
-  get stdin() {
-    return this.#stdin ??= new ReadStream(0);
-  }
-  get stdout() {
-    return this.#stdout ??= new WriteStream(1);
-  }
-  get stderr() {
-    return this.#stderr ??= new WriteStream(2);
-  }
-  // --- cwd ---
-  #cwd = "/";
-  chdir(cwd2) {
-    this.#cwd = cwd2;
-  }
-  cwd() {
-    return this.#cwd;
-  }
-  // --- dummy props and getters ---
-  arch = "";
-  platform = "";
-  argv = [];
-  argv0 = "";
-  execArgv = [];
-  execPath = "";
-  title = "";
-  pid = 200;
-  ppid = 100;
-  get version() {
-    return `v${NODE_VERSION}`;
-  }
-  get versions() {
-    return { node: NODE_VERSION };
-  }
-  get allowedNodeEnvironmentFlags() {
-    return /* @__PURE__ */ new Set();
-  }
-  get sourceMapsEnabled() {
-    return false;
-  }
-  get debugPort() {
-    return 0;
-  }
-  get throwDeprecation() {
-    return false;
-  }
-  get traceDeprecation() {
-    return false;
-  }
-  get features() {
-    return {};
-  }
-  get release() {
-    return {};
-  }
-  get connected() {
-    return false;
-  }
-  get config() {
-    return {};
-  }
-  get moduleLoadList() {
-    return [];
-  }
-  constrainedMemory() {
-    return 0;
-  }
-  availableMemory() {
-    return 0;
-  }
-  uptime() {
-    return 0;
-  }
-  resourceUsage() {
-    return {};
-  }
-  // --- noop methods ---
-  ref() {
-  }
-  unref() {
-  }
-  // --- unimplemented methods ---
-  umask() {
-    throw createNotImplementedError("process.umask");
-  }
-  getBuiltinModule() {
-    return void 0;
-  }
-  getActiveResourcesInfo() {
-    throw createNotImplementedError("process.getActiveResourcesInfo");
-  }
-  exit() {
-    throw createNotImplementedError("process.exit");
-  }
-  reallyExit() {
-    throw createNotImplementedError("process.reallyExit");
-  }
-  kill() {
-    throw createNotImplementedError("process.kill");
-  }
-  abort() {
-    throw createNotImplementedError("process.abort");
-  }
-  dlopen() {
-    throw createNotImplementedError("process.dlopen");
-  }
-  setSourceMapsEnabled() {
-    throw createNotImplementedError("process.setSourceMapsEnabled");
-  }
-  loadEnvFile() {
-    throw createNotImplementedError("process.loadEnvFile");
-  }
-  disconnect() {
-    throw createNotImplementedError("process.disconnect");
-  }
-  cpuUsage() {
-    throw createNotImplementedError("process.cpuUsage");
-  }
-  setUncaughtExceptionCaptureCallback() {
-    throw createNotImplementedError("process.setUncaughtExceptionCaptureCallback");
-  }
-  hasUncaughtExceptionCaptureCallback() {
-    throw createNotImplementedError("process.hasUncaughtExceptionCaptureCallback");
-  }
-  initgroups() {
-    throw createNotImplementedError("process.initgroups");
-  }
-  openStdin() {
-    throw createNotImplementedError("process.openStdin");
-  }
-  assert() {
-    throw createNotImplementedError("process.assert");
-  }
-  binding() {
-    throw createNotImplementedError("process.binding");
-  }
-  // --- attached interfaces ---
-  permission = { has: /* @__PURE__ */ notImplemented("process.permission.has") };
-  report = {
-    directory: "",
-    filename: "",
-    signal: "SIGUSR2",
-    compact: false,
-    reportOnFatalError: false,
-    reportOnSignal: false,
-    reportOnUncaughtException: false,
-    getReport: /* @__PURE__ */ notImplemented("process.report.getReport"),
-    writeReport: /* @__PURE__ */ notImplemented("process.report.writeReport")
-  };
-  finalization = {
-    register: /* @__PURE__ */ notImplemented("process.finalization.register"),
-    unregister: /* @__PURE__ */ notImplemented("process.finalization.unregister"),
-    registerBeforeExit: /* @__PURE__ */ notImplemented("process.finalization.registerBeforeExit")
-  };
-  memoryUsage = Object.assign(() => ({
-    arrayBuffers: 0,
-    rss: 0,
-    external: 0,
-    heapTotal: 0,
-    heapUsed: 0
-  }), { rss: /* @__PURE__ */ __name(() => 0, "rss") });
-  // --- undefined props ---
-  mainModule = void 0;
-  domain = void 0;
-  // optional
-  send = void 0;
-  exitCode = void 0;
-  channel = void 0;
-  getegid = void 0;
-  geteuid = void 0;
-  getgid = void 0;
-  getgroups = void 0;
-  getuid = void 0;
-  setegid = void 0;
-  seteuid = void 0;
-  setgid = void 0;
-  setgroups = void 0;
-  setuid = void 0;
-  // internals
-  _events = void 0;
-  _eventsCount = void 0;
-  _exiting = void 0;
-  _maxListeners = void 0;
-  _debugEnd = void 0;
-  _debugProcess = void 0;
-  _fatalException = void 0;
-  _getActiveHandles = void 0;
-  _getActiveRequests = void 0;
-  _kill = void 0;
-  _preload_modules = void 0;
-  _rawDebug = void 0;
-  _startProfilerIdleNotifier = void 0;
-  _stopProfilerIdleNotifier = void 0;
-  _tickCallback = void 0;
-  _disconnect = void 0;
-  _handleQueue = void 0;
-  _pendingMessage = void 0;
-  _channel = void 0;
-  _send = void 0;
-  _linkedBinding = void 0;
-};
-
-// node_modules/@cloudflare/unenv-preset/dist/runtime/node/process.mjs
-var globalProcess = globalThis["process"];
-var getBuiltinModule = globalProcess.getBuiltinModule;
-var workerdProcess = getBuiltinModule("node:process");
-var unenvProcess = new Process({
-  env: globalProcess.env,
-  hrtime,
-  // `nextTick` is available from workerd process v1
-  nextTick: workerdProcess.nextTick
-});
-var { exit, features, platform } = workerdProcess;
-var {
-  _channel,
-  _debugEnd,
-  _debugProcess,
-  _disconnect,
-  _events,
-  _eventsCount,
-  _exiting,
-  _fatalException,
-  _getActiveHandles,
-  _getActiveRequests,
-  _handleQueue,
-  _kill,
-  _linkedBinding,
-  _maxListeners,
-  _pendingMessage,
-  _preload_modules,
-  _rawDebug,
-  _send,
-  _startProfilerIdleNotifier,
-  _stopProfilerIdleNotifier,
-  _tickCallback,
-  abort,
-  addListener,
-  allowedNodeEnvironmentFlags,
-  arch,
-  argv,
-  argv0,
-  assert: assert2,
-  availableMemory,
-  binding,
-  channel,
-  chdir,
-  config,
-  connected,
-  constrainedMemory,
-  cpuUsage,
-  cwd,
-  debugPort,
-  disconnect,
-  dlopen,
-  domain,
-  emit,
-  emitWarning,
-  env,
-  eventNames,
-  execArgv,
-  execPath,
-  exitCode,
-  finalization,
-  getActiveResourcesInfo,
-  getegid,
-  geteuid,
-  getgid,
-  getgroups,
-  getMaxListeners,
-  getuid,
-  hasUncaughtExceptionCaptureCallback,
-  hrtime: hrtime3,
-  initgroups,
-  kill,
-  listenerCount,
-  listeners,
-  loadEnvFile,
-  mainModule,
-  memoryUsage,
-  moduleLoadList,
-  nextTick,
-  off,
-  on,
-  once,
-  openStdin,
-  permission,
-  pid,
-  ppid,
-  prependListener,
-  prependOnceListener,
-  rawListeners,
-  reallyExit,
-  ref,
-  release,
-  removeAllListeners,
-  removeListener,
-  report,
-  resourceUsage,
-  send,
-  setegid,
-  seteuid,
-  setgid,
-  setgroups,
-  setMaxListeners,
-  setSourceMapsEnabled,
-  setuid,
-  setUncaughtExceptionCaptureCallback,
-  sourceMapsEnabled,
-  stderr,
-  stdin,
-  stdout,
-  throwDeprecation,
-  title,
-  traceDeprecation,
-  umask,
-  unref,
-  uptime,
-  version,
-  versions
-} = unenvProcess;
-var _process = {
-  abort,
-  addListener,
-  allowedNodeEnvironmentFlags,
-  hasUncaughtExceptionCaptureCallback,
-  setUncaughtExceptionCaptureCallback,
-  loadEnvFile,
-  sourceMapsEnabled,
-  arch,
-  argv,
-  argv0,
-  chdir,
-  config,
-  connected,
-  constrainedMemory,
-  availableMemory,
-  cpuUsage,
-  cwd,
-  debugPort,
-  dlopen,
-  disconnect,
-  emit,
-  emitWarning,
-  env,
-  eventNames,
-  execArgv,
-  execPath,
-  exit,
-  finalization,
-  features,
-  getBuiltinModule,
-  getActiveResourcesInfo,
-  getMaxListeners,
-  hrtime: hrtime3,
-  kill,
-  listeners,
-  listenerCount,
-  memoryUsage,
-  nextTick,
-  on,
-  off,
-  once,
-  pid,
-  platform,
-  ppid,
-  prependListener,
-  prependOnceListener,
-  rawListeners,
-  release,
-  removeAllListeners,
-  removeListener,
-  report,
-  resourceUsage,
-  setMaxListeners,
-  setSourceMapsEnabled,
-  stderr,
-  stdin,
-  stdout,
-  title,
-  throwDeprecation,
-  traceDeprecation,
-  umask,
-  uptime,
-  version,
-  versions,
-  // @ts-expect-error old API
-  domain,
-  initgroups,
-  moduleLoadList,
-  reallyExit,
-  openStdin,
-  assert: assert2,
-  binding,
-  send,
-  exitCode,
-  channel,
-  getegid,
-  geteuid,
-  getgid,
-  getgroups,
-  getuid,
-  setegid,
-  seteuid,
-  setgid,
-  setgroups,
-  setuid,
-  permission,
-  mainModule,
-  _events,
-  _eventsCount,
-  _exiting,
-  _maxListeners,
-  _debugEnd,
-  _debugProcess,
-  _fatalException,
-  _getActiveHandles,
-  _getActiveRequests,
-  _kill,
-  _preload_modules,
-  _rawDebug,
-  _startProfilerIdleNotifier,
-  _stopProfilerIdleNotifier,
-  _tickCallback,
-  _disconnect,
-  _handleQueue,
-  _pendingMessage,
-  _channel,
-  _send,
-  _linkedBinding
-};
-var process_default = _process;
-
-// node_modules/wrangler/_virtual_unenv_global_polyfill-@cloudflare-unenv-preset-node-process
-globalThis.process = process_default;
-
 // config/keywords.ts
 var PRIMARY_KEYWORDS = [
   "radar",
@@ -1035,8 +108,8 @@ var RETRY_BASE_DELAY_MS = 1e3;
 var SOURCE_DELAY_MS = 2e3;
 
 // src/utils/helpers.ts
-function normalizeTitle(title2) {
-  return title2.toLowerCase().replace(/[^\w\s]/g, " ").replace(/\s+/g, " ").trim();
+function normalizeTitle(title) {
+  return title.toLowerCase().replace(/[^\w\s]/g, " ").replace(/\s+/g, " ").trim();
 }
 __name(normalizeTitle, "normalizeTitle");
 function generatePaperId(paper) {
@@ -1045,11 +118,11 @@ function generatePaperId(paper) {
   return `title:${normalizeTitle(paper.title)}`;
 }
 __name(generatePaperId, "generatePaperId");
-async function batchIsPaperSent(env2, paperIds) {
+async function batchIsPaperSent(env, paperIds) {
   const results = /* @__PURE__ */ new Map();
   if (paperIds.length === 0) return results;
   const kvResults = await Promise.all(
-    paperIds.map((id) => env2.PAPER_KV.get(`${KV_KEY_PREFIX}${id}`))
+    paperIds.map((id) => env.PAPER_KV.get(`${KV_KEY_PREFIX}${id}`))
   );
   paperIds.forEach((id, i) => {
     results.set(id, kvResults[i] !== null);
@@ -1057,12 +130,12 @@ async function batchIsPaperSent(env2, paperIds) {
   return results;
 }
 __name(batchIsPaperSent, "batchIsPaperSent");
-async function batchMarkPaperSent(env2, paperIds) {
+async function batchMarkPaperSent(env, paperIds) {
   if (paperIds.length === 0) return;
   const ttlSeconds = KV_TTL_DAYS * 24 * 60 * 60;
   const now = Date.now().toString();
   await Promise.all(
-    paperIds.map((id) => env2.PAPER_KV.put(`${KV_KEY_PREFIX}${id}`, now, { expirationTtl: ttlSeconds }))
+    paperIds.map((id) => env.PAPER_KV.put(`${KV_KEY_PREFIX}${id}`, now, { expirationTtl: ttlSeconds }))
   );
 }
 __name(batchMarkPaperSent, "batchMarkPaperSent");
@@ -1114,9 +187,9 @@ function cleanAbstract(text) {
 __name(cleanAbstract, "cleanAbstract");
 function formatPaperMessage(paper) {
   const lines = [];
-  const title2 = escapeHtml(paper.title);
+  const title = escapeHtml(paper.title);
   const url = escapeHtml(paper.url);
-  lines.push(`<b><a href="${url}">${title2}</a></b>`);
+  lines.push(`<b><a href="${url}">${title}</a></b>`);
   const sourceParts = [];
   const journal = paper.journal || paper.source;
   if (journal) sourceParts.push(escapeHtml(journal));
@@ -1152,8 +225,8 @@ function constantTimeEqual(a, b) {
 }
 __name(constantTimeEqual, "constantTimeEqual");
 var MIN_SECRET_LENGTH = 16;
-function verifyRunToken(request, env2) {
-  const expected = typeof env2?.RUN_TOKEN === "string" ? env2.RUN_TOKEN : "";
+function verifyRunToken(request, env) {
+  const expected = typeof env?.RUN_TOKEN === "string" ? env.RUN_TOKEN : "";
   if (expected.length < MIN_SECRET_LENGTH) return false;
   const provided = request.headers.get("X-Run-Token") || "";
   return constantTimeEqual(provided, expected);
@@ -1167,25 +240,25 @@ async function deriveWebhookSecret(botToken) {
   return [...new Uint8Array(mac)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 __name(deriveWebhookSecret, "deriveWebhookSecret");
-async function expectedWebhookSecret(env2) {
-  const explicit = typeof env2?.TELEGRAM_WEBHOOK_SECRET === "string" ? env2.TELEGRAM_WEBHOOK_SECRET : "";
+async function expectedWebhookSecret(env) {
+  const explicit = typeof env?.TELEGRAM_WEBHOOK_SECRET === "string" ? env.TELEGRAM_WEBHOOK_SECRET : "";
   if (explicit.length >= MIN_SECRET_LENGTH) return explicit;
-  const token = typeof env2?.TELEGRAM_BOT_TOKEN === "string" ? env2.TELEGRAM_BOT_TOKEN : "";
+  const token = typeof env?.TELEGRAM_BOT_TOKEN === "string" ? env.TELEGRAM_BOT_TOKEN : "";
   if (!token) return "";
   return deriveWebhookSecret(token);
 }
 __name(expectedWebhookSecret, "expectedWebhookSecret");
-async function verifyWebhookRequest(request, env2) {
-  const expected = await expectedWebhookSecret(env2);
+async function verifyWebhookRequest(request, env) {
+  const expected = await expectedWebhookSecret(env);
   if (expected.length < MIN_SECRET_LENGTH) return false;
   const provided = request.headers.get("X-Telegram-Bot-Api-Secret-Token") || "";
   return constantTimeEqual(provided, expected);
 }
 __name(verifyWebhookRequest, "verifyWebhookRequest");
-async function checkCooldown(env2, userId, cooldownSeconds = COOLDOWN_SECONDS, scope = "") {
+async function checkCooldown(env, userId, cooldownSeconds = COOLDOWN_SECONDS, scope = "") {
   const key = `${COOLDOWN_PREFIX}${scope}${userId}`;
   const now = Date.now();
-  const lastUsedStr = await env2.PAPER_KV.get(key);
+  const lastUsedStr = await env.PAPER_KV.get(key);
   if (lastUsedStr) {
     const lastUsed = parseInt(lastUsedStr, 10);
     const elapsed = (now - lastUsed) / 1e3;
@@ -1193,25 +266,25 @@ async function checkCooldown(env2, userId, cooldownSeconds = COOLDOWN_SECONDS, s
       return { allowed: false, retryAfter: Math.ceil(cooldownSeconds - elapsed) };
     }
   }
-  await env2.PAPER_KV.put(key, now.toString(), { expirationTtl: cooldownSeconds + 60 });
+  await env.PAPER_KV.put(key, now.toString(), { expirationTtl: cooldownSeconds + 60 });
   return { allowed: true };
 }
 __name(checkCooldown, "checkCooldown");
-async function saveLastRun(env2, data) {
-  await env2.PAPER_KV.put(LAST_RUN_KEY, JSON.stringify(data), { expirationTtl: 86400 * 2 });
+async function saveLastRun(env, data) {
+  await env.PAPER_KV.put(LAST_RUN_KEY, JSON.stringify(data), { expirationTtl: 86400 * 2 });
 }
 __name(saveLastRun, "saveLastRun");
-async function getLastRun(env2) {
-  const data = await env2.PAPER_KV.get(LAST_RUN_KEY, "json");
+async function getLastRun(env) {
+  const data = await env.PAPER_KV.get(LAST_RUN_KEY, "json");
   return data;
 }
 __name(getLastRun, "getLastRun");
-async function saveLastRunStatus(env2, status) {
-  await env2.PAPER_KV.put(LAST_RUN_STATUS_KEY, JSON.stringify(status), { expirationTtl: 86400 * 2 });
+async function saveLastRunStatus(env, status) {
+  await env.PAPER_KV.put(LAST_RUN_STATUS_KEY, JSON.stringify(status), { expirationTtl: 86400 * 2 });
 }
 __name(saveLastRunStatus, "saveLastRunStatus");
-async function getLastRunStatus(env2) {
-  const data = await env2.PAPER_KV.get(LAST_RUN_STATUS_KEY, "json");
+async function getLastRunStatus(env) {
+  const data = await env.PAPER_KV.get(LAST_RUN_STATUS_KEY, "json");
   return data || [];
 }
 __name(getLastRunStatus, "getLastRunStatus");
@@ -1262,10 +335,10 @@ var Logger = class {
     }
   }
 };
-function createLogger(env2) {
-  const level = env2.LOG_LEVEL || "info";
+function createLogger(env) {
+  const level = env.LOG_LEVEL || "info";
   const logger = new Logger(level);
-  logger.env = env2 || {};
+  logger.env = env || {};
   return logger;
 }
 __name(createLogger, "createLogger");
@@ -1329,7 +402,7 @@ function extractXmlContent(xml, tag) {
 }
 __name(extractXmlContent, "extractXmlContent");
 function parseArxivEntry(entryXml) {
-  const title2 = extractXmlContent(entryXml, "title");
+  const title = extractXmlContent(entryXml, "title");
   const summary = extractXmlContent(entryXml, "summary");
   const published = extractXmlContent(entryXml, "published");
   const id = extractXmlContent(entryXml, "id");
@@ -1337,7 +410,7 @@ function parseArxivEntry(entryXml) {
   const primaryCategory = extractXmlContent(entryXml, "arxiv:primary_category");
   const categoryMatch = entryXml.match(/<arxiv:primary_category[^>]*term=["']([^"']+)["']/i);
   const category = categoryMatch ? categoryMatch[1] : void 0;
-  if (!title2 || !summary || !published || !id) {
+  if (!title || !summary || !published || !id) {
     return null;
   }
   if (!summary.trim()) {
@@ -1372,7 +445,7 @@ function parseArxivEntry(entryXml) {
   const journalName = journalRef || (primaryCategory ? `arXiv: ${primaryCategory}` : "arXiv");
   const journalUrl = journalRef ? void 0 : `https://arxiv.org/abs/${arxivId}`;
   const paperData = {
-    title: title2,
+    title,
     source: journalName,
     url,
     abstract: summary,
@@ -1381,7 +454,7 @@ function parseArxivEntry(entryXml) {
   };
   return {
     id: generatePaperId(paperData),
-    title: title2.replace(/\s+/g, " ").trim(),
+    title: title.replace(/\s+/g, " ").trim(),
     source: journalName,
     url,
     abstract: summary.replace(/\s+/g, " ").trim(),
@@ -1772,8 +845,8 @@ function bestIeeeDate(rec) {
 }
 __name(bestIeeeDate, "bestIeeeDate");
 function parseIeeeRecord(rec) {
-  const title2 = Array.isArray(rec.title) ? rec.title[0] : rec.title || rec["document-title"] || "";
-  if (!title2 || !title2.trim()) return null;
+  const title = Array.isArray(rec.title) ? rec.title[0] : rec.title || rec["document-title"] || "";
+  if (!title || !title.trim()) return null;
   const abstractRaw = Array.isArray(rec.abstract) ? rec.abstract.join(" ") : rec.abstract || rec["abstract-text"] || "";
   const abstract = cleanIeeeAbstract(abstractRaw);
   if (!abstract) return null;
@@ -1782,10 +855,10 @@ function parseIeeeRecord(rec) {
   const doi = typeof doiRaw === "string" ? doiRaw : doiRaw?.id || doiRaw?.display;
   const docNumber = rec["document-number"];
   const venue = rec["publication-venue"] || "IEEE";
-  const url = docNumber ? `https://ieeexplore.ieee.org/document/${docNumber}` : doi ? `https://doi.org/${doi}` : `https://ieeexplore.ieee.org/search?queryText=${encodeURIComponent(title2)}`;
+  const url = docNumber ? `https://ieeexplore.ieee.org/document/${docNumber}` : doi ? `https://doi.org/${doi}` : `https://ieeexplore.ieee.org/search?queryText=${encodeURIComponent(title)}`;
   const authors = rec.authors ? rec.authors.map((a) => a.display_name || `${a.given_name || ""} ${a.surname || ""}`.trim()).filter(Boolean) : [];
   const paperData = {
-    title: title2,
+    title,
     source: venue,
     url,
     abstract,
@@ -1794,7 +867,7 @@ function parseIeeeRecord(rec) {
   };
   return {
     id: generatePaperId(paperData),
-    title: title2,
+    title,
     source: venue,
     url,
     abstract,
@@ -2154,18 +1227,18 @@ function sectionCounts(t) {
   }));
 }
 __name(sectionCounts, "sectionCounts");
-async function loadTaxonomy(env2) {
-  const stored = await env2.PAPER_KV.get(TAXONOMY_KEY);
+async function loadTaxonomy(env) {
+  const stored = await env.PAPER_KV.get(TAXONOMY_KEY);
   if (stored && stored.trim()) return parseTaxonomy(stored);
   const seed = defaultTaxonomy();
-  await env2.PAPER_KV.put(TAXONOMY_KEY, seed.raw);
+  await env.PAPER_KV.put(TAXONOMY_KEY, seed.raw);
   return seed;
 }
 __name(loadTaxonomy, "loadTaxonomy");
-async function saveTaxonomy(env2, t) {
+async function saveTaxonomy(env, t) {
   const raw = serializeTaxonomy(t);
   const next = { ...parseTaxonomy(raw), raw, updatedAt: (/* @__PURE__ */ new Date()).toISOString() };
-  await env2.PAPER_KV.put(TAXONOMY_KEY, raw);
+  await env.PAPER_KV.put(TAXONOMY_KEY, raw);
   return next;
 }
 __name(saveTaxonomy, "saveTaxonomy");
@@ -2235,14 +1308,14 @@ function diffTaxonomy(before, after) {
       if (!current.has(term)) removed.push({ section: name, term });
     }
   }
-  const count3 = /* @__PURE__ */ __name((tax) => Object.values(tax.sections).reduce((sum, section) => sum + section.terms.length, 0), "count");
+  const count = /* @__PURE__ */ __name((tax) => Object.values(tax.sections).reduce((sum, section) => sum + section.terms.length, 0), "count");
   return {
     added,
     removed,
     sectionsAdded,
     sectionsRemoved,
-    termCount: count3(after),
-    previousTermCount: count3(before)
+    termCount: count(after),
+    previousTermCount: count(before)
   };
 }
 __name(diffTaxonomy, "diffTaxonomy");
@@ -2718,8 +1791,8 @@ function buildFetchPlan(taxonomy, field, state = null, maxChunks = MAX_QUERY_CHU
   };
 }
 __name(buildFetchPlan, "buildFetchPlan");
-async function loadQueryState(env2) {
-  const raw = await env2.PAPER_KV.get(QUERY_STATE_KEY);
+async function loadQueryState(env) {
+  const raw = await env.PAPER_KV.get(QUERY_STATE_KEY);
   if (!raw) return null;
   try {
     const s = JSON.parse(raw);
@@ -2729,8 +1802,8 @@ async function loadQueryState(env2) {
   return null;
 }
 __name(loadQueryState, "loadQueryState");
-async function saveQueryState(env2, state) {
-  await env2.PAPER_KV.put(QUERY_STATE_KEY, JSON.stringify(state));
+async function saveQueryState(env, state) {
+  await env.PAPER_KV.put(QUERY_STATE_KEY, JSON.stringify(state));
 }
 __name(saveQueryState, "saveQueryState");
 function describeCoverage(plan) {
@@ -2748,8 +1821,8 @@ var SCHEDULE_GUARD_KEY = "schedule:last_local_date";
 var CLAIM_TTL_SECONDS = 3600;
 var DEFAULT_UTC_OFFSET_MINUTES = 0;
 var DEFAULT_HOUR = 6;
-async function loadSettings(env2) {
-  const raw = await env2.PAPER_KV.get(SETTINGS_KEY);
+async function loadSettings(env) {
+  const raw = await env.PAPER_KV.get(SETTINGS_KEY);
   if (!raw) return {};
   try {
     const parsed = JSON.parse(raw);
@@ -2759,35 +1832,35 @@ async function loadSettings(env2) {
   }
 }
 __name(loadSettings, "loadSettings");
-async function saveSettings(env2, settings) {
+async function saveSettings(env, settings) {
   const next = { ...settings, updatedAt: (/* @__PURE__ */ new Date()).toISOString() };
-  await env2.PAPER_KV.put(SETTINGS_KEY, JSON.stringify(next));
+  await env.PAPER_KV.put(SETTINGS_KEY, JSON.stringify(next));
   return next;
 }
 __name(saveSettings, "saveSettings");
-async function updateSettings(env2, patch) {
-  const current = await loadSettings(env2);
+async function updateSettings(env, patch) {
+  const current = await loadSettings(env);
   const next = { ...current, ...patch };
   for (const key of Object.keys(patch)) {
     if (patch[key] === void 0) delete next[key];
   }
-  return saveSettings(env2, next);
+  return saveSettings(env, next);
 }
 __name(updateSettings, "updateSettings");
 function parseAuthorizedUserIds(raw) {
   return String(raw || "").split(",").map((s) => s.trim()).filter((s) => /^\d+$/.test(s)).map(Number);
 }
 __name(parseAuthorizedUserIds, "parseAuthorizedUserIds");
-function envOwnerId(env2) {
-  const raw = String(env2.OWNER_ID ?? "").trim();
+function envOwnerId(env) {
+  const raw = String(env.OWNER_ID ?? "").trim();
   if (!/^\d{1,16}$/.test(raw)) return void 0;
   const id = Number(raw);
   return Number.isSafeInteger(id) && id > 0 ? id : void 0;
 }
 __name(envOwnerId, "envOwnerId");
-function operatorIds(env2, ownerId) {
-  const ids = parseAuthorizedUserIds(env2.AUTHORIZED_USER_IDS);
-  const locked = envOwnerId(env2);
+function operatorIds(env, ownerId) {
+  const ids = parseAuthorizedUserIds(env.AUTHORIZED_USER_IDS);
+  const locked = envOwnerId(env);
   const owner = locked ?? ownerId;
   if (typeof owner === "number" && Number.isSafeInteger(owner) && owner > 0) {
     const at = ids.indexOf(owner);
@@ -2797,8 +1870,8 @@ function operatorIds(env2, ownerId) {
   return ids;
 }
 __name(operatorIds, "operatorIds");
-function hasOwner(env2, settings) {
-  return operatorIds(env2, settings.ownerId).length > 0;
+function hasOwner(env, settings) {
+  return operatorIds(env, settings.ownerId).length > 0;
 }
 __name(hasOwner, "hasOwner");
 function constantTimeEqual2(a, b) {
@@ -2816,8 +1889,8 @@ function randomClaimCode() {
   return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 __name(randomClaimCode, "randomClaimCode");
-async function getOrCreateClaimCode(env2, now = Date.now()) {
-  const raw = await env2.PAPER_KV.get(CLAIM_KEY);
+async function getOrCreateClaimCode(env, now = Date.now()) {
+  const raw = await env.PAPER_KV.get(CLAIM_KEY);
   if (raw) {
     try {
       const record2 = JSON.parse(raw);
@@ -2826,15 +1899,15 @@ async function getOrCreateClaimCode(env2, now = Date.now()) {
     }
   }
   const record = { code: randomClaimCode(), expiresAt: now + CLAIM_TTL_SECONDS * 1e3 };
-  await env2.PAPER_KV.put(CLAIM_KEY, JSON.stringify(record), { expirationTtl: CLAIM_TTL_SECONDS });
+  await env.PAPER_KV.put(CLAIM_KEY, JSON.stringify(record), { expirationTtl: CLAIM_TTL_SECONDS });
   return record;
 }
 __name(getOrCreateClaimCode, "getOrCreateClaimCode");
-async function redeemClaim(env2, userId, code, now = Date.now()) {
-  const settings = await loadSettings(env2);
-  if (hasOwner(env2, settings)) return { ok: false, reason: "already_owned" };
+async function redeemClaim(env, userId, code, now = Date.now()) {
+  const settings = await loadSettings(env);
+  if (hasOwner(env, settings)) return { ok: false, reason: "already_owned" };
   if (!Number.isSafeInteger(userId) || userId <= 0) return { ok: false, reason: "invalid" };
-  const raw = await env2.PAPER_KV.get(CLAIM_KEY);
+  const raw = await env.PAPER_KV.get(CLAIM_KEY);
   if (!raw) return { ok: false, reason: "invalid" };
   let record;
   try {
@@ -2844,46 +1917,46 @@ async function redeemClaim(env2, userId, code, now = Date.now()) {
   }
   if (!record.code || !constantTimeEqual2(String(code || ""), record.code)) return { ok: false, reason: "invalid" };
   if (record.expiresAt <= now) {
-    await env2.PAPER_KV.delete(CLAIM_KEY);
+    await env.PAPER_KV.delete(CLAIM_KEY);
     return { ok: false, reason: "expired" };
   }
-  await env2.PAPER_KV.delete(CLAIM_KEY);
-  const saved = await saveSettings(env2, { ...settings, ownerId: userId, onboarded: false });
+  await env.PAPER_KV.delete(CLAIM_KEY);
+  const saved = await saveSettings(env, { ...settings, ownerId: userId, onboarded: false });
   return { ok: true, settings: saved };
 }
 __name(redeemClaim, "redeemClaim");
-function legacyChannel(env2) {
-  const value = String(env2.TELEGRAM_CHANNEL_ID || "").trim();
+function legacyChannel(env) {
+  const value = String(env.TELEGRAM_CHANNEL_ID || "").trim();
   return /^-100\d+$/.test(value) || /^@\w{4,}$/.test(value) ? value : null;
 }
 __name(legacyChannel, "legacyChannel");
-function resolveDeliveryTarget(settings, env2) {
-  const ownerChat = operatorIds(env2, settings.ownerId)[0];
-  const channel2 = settings.channelId ?? legacyChannel(env2);
+function resolveDeliveryTarget(settings, env) {
+  const ownerChat = operatorIds(env, settings.ownerId)[0];
+  const channel = settings.channelId ?? legacyChannel(env);
   if (settings.delivery === "chat") {
     return ownerChat !== void 0 ? { chatId: ownerChat, kind: "chat" } : null;
   }
   if (settings.delivery === "channel") {
-    if (channel2 !== null && channel2 !== void 0) return { chatId: channel2, kind: "channel" };
+    if (channel !== null && channel !== void 0) return { chatId: channel, kind: "channel" };
     return ownerChat !== void 0 ? { chatId: ownerChat, kind: "chat", fallback: true } : null;
   }
-  if (channel2 !== null && channel2 !== void 0) return { chatId: channel2, kind: "channel" };
+  if (channel !== null && channel !== void 0) return { chatId: channel, kind: "channel" };
   return ownerChat !== void 0 ? { chatId: ownerChat, kind: "chat" } : null;
 }
 __name(resolveDeliveryTarget, "resolveDeliveryTarget");
-function decideChannelEvent(update, settings, env2) {
+function decideChannelEvent(update, settings, env) {
   const chat = update?.chat;
   const status = update?.new_chat_member?.status;
   const fromId = update?.from?.id;
   if (!chat || chat.type !== "channel" || typeof chat.id !== "number") return { action: "ignore", reason: "not a channel" };
-  const title2 = String(chat.title || "your channel");
+  const title = String(chat.title || "your channel");
   if ((status === "left" || status === "kicked") && settings.channelId === chat.id) {
-    return { action: "removed", channelId: chat.id, title: title2 };
+    return { action: "removed", channelId: chat.id, title };
   }
   if (status !== "administrator") return { action: "ignore", reason: `status ${status}` };
-  if (!operatorIds(env2, settings.ownerId).includes(fromId)) return { action: "ignore", reason: "not added by the owner" };
+  if (!operatorIds(env, settings.ownerId).includes(fromId)) return { action: "ignore", reason: "not added by the owner" };
   const canPost = update?.new_chat_member?.can_post_messages !== false;
-  return { action: "saved", channelId: chat.id, title: title2, canPost };
+  return { action: "saved", channelId: chat.id, title, canPost };
 }
 __name(decideChannelEvent, "decideChannelEvent");
 var MIN_UTC_OFFSET = -12 * 60;
@@ -2985,9 +2058,9 @@ async function sendTelegramMessage(token, chatId, text, logger, replyMarkup) {
   }
 }
 __name(sendTelegramMessage, "sendTelegramMessage");
-async function answerCallbackQuery(env2, callbackId, text, logger) {
+async function answerCallbackQuery(env, callbackId, text, logger) {
   try {
-    await fetch(`${TELEGRAM_API_BASE}${env2.TELEGRAM_BOT_TOKEN}/answerCallbackQuery`, {
+    await fetch(`${TELEGRAM_API_BASE}${env.TELEGRAM_BOT_TOKEN}/answerCallbackQuery`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ callback_query_id: callbackId, text })
@@ -2997,7 +2070,7 @@ async function answerCallbackQuery(env2, callbackId, text, logger) {
   }
 }
 __name(answerCallbackQuery, "answerCallbackQuery");
-async function editMessage(env2, chatId, messageId, html, keyboard, logger) {
+async function editMessage(env, chatId, messageId, html, keyboard, logger) {
   try {
     const body = {
       chat_id: chatId,
@@ -3007,7 +2080,7 @@ async function editMessage(env2, chatId, messageId, html, keyboard, logger) {
       link_preview_options: { is_disabled: true }
     };
     if (keyboard) body.reply_markup = keyboard;
-    const response = await fetch(`${TELEGRAM_API_BASE}${env2.TELEGRAM_BOT_TOKEN}/editMessageText`, {
+    const response = await fetch(`${TELEGRAM_API_BASE}${env.TELEGRAM_BOT_TOKEN}/editMessageText`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body)
@@ -3038,13 +2111,13 @@ function shortCode(input) {
   return hash.toString(36).padStart(6, "0").slice(-6);
 }
 __name(shortCode, "shortCode");
-async function saveReviewList(env2, entries) {
+async function saveReviewList(env, entries) {
   const payload = { updatedAt: (/* @__PURE__ */ new Date()).toISOString(), entries: entries.slice(0, REVIEW_LIST_CAP) };
-  await env2.PAPER_KV.put(REVIEW_KEY, JSON.stringify(payload), { expirationTtl: 86400 * 7 });
+  await env.PAPER_KV.put(REVIEW_KEY, JSON.stringify(payload), { expirationTtl: 86400 * 7 });
 }
 __name(saveReviewList, "saveReviewList");
-async function getReviewList(env2) {
-  const raw = await env2.PAPER_KV.get(REVIEW_KEY);
+async function getReviewList(env) {
+  const raw = await env.PAPER_KV.get(REVIEW_KEY);
   if (!raw) return { entries: [] };
   try {
     const parsed = JSON.parse(raw);
@@ -3054,18 +2127,18 @@ async function getReviewList(env2) {
   }
 }
 __name(getReviewList, "getReviewList");
-async function saveRunLog(env2, log3) {
-  await env2.PAPER_KV.put(RUN_LOG_PREFIX + log3.date, JSON.stringify(log3), {
+async function saveRunLog(env, log) {
+  await env.PAPER_KV.put(RUN_LOG_PREFIX + log.date, JSON.stringify(log), {
     expirationTtl: 86400 * RUN_LOG_TTL_DAYS
   });
 }
 __name(saveRunLog, "saveRunLog");
-async function getRunLogs(env2, days = 14) {
-  const listed = await env2.PAPER_KV.list({ prefix: RUN_LOG_PREFIX, limit: 200 });
+async function getRunLogs(env, days = 14) {
+  const listed = await env.PAPER_KV.list({ prefix: RUN_LOG_PREFIX, limit: 200 });
   const names = (listed.keys || []).map((k) => k.name).sort().reverse().slice(0, days);
   const logs = [];
   for (const name of names) {
-    const raw = await env2.PAPER_KV.get(name);
+    const raw = await env.PAPER_KV.get(name);
     if (!raw) continue;
     try {
       logs.push(JSON.parse(raw));
@@ -3075,17 +2148,17 @@ async function getRunLogs(env2, days = 14) {
   return logs;
 }
 __name(getRunLogs, "getRunLogs");
-async function saveFeedbackMap(env2, tag, records) {
+async function saveFeedbackMap(env, tag, records) {
   if (records.length === 0) return;
   const map = {};
   for (const record of records) map[record.code] = record;
-  await env2.PAPER_KV.put(FEEDBACK_MAP_PREFIX + tag, JSON.stringify(map), {
+  await env.PAPER_KV.put(FEEDBACK_MAP_PREFIX + tag, JSON.stringify(map), {
     expirationTtl: 86400 * RUN_LOG_TTL_DAYS
   });
 }
 __name(saveFeedbackMap, "saveFeedbackMap");
-async function getFeedbackRecord(env2, tag, code) {
-  const raw = await env2.PAPER_KV.get(FEEDBACK_MAP_PREFIX + tag);
+async function getFeedbackRecord(env, tag, code) {
+  const raw = await env.PAPER_KV.get(FEEDBACK_MAP_PREFIX + tag);
   if (!raw) return null;
   try {
     const map = JSON.parse(raw);
@@ -3099,8 +2172,8 @@ function emptySummary() {
   return { total: { up: 0, down: 0 }, byDecision: {}, byGroup: {}, recent: [] };
 }
 __name(emptySummary, "emptySummary");
-async function getFeedbackSummary(env2) {
-  const raw = await env2.PAPER_KV.get(FEEDBACK_AGG_KEY);
+async function getFeedbackSummary(env) {
+  const raw = await env.PAPER_KV.get(FEEDBACK_AGG_KEY);
   if (!raw) return emptySummary();
   try {
     const parsed = JSON.parse(raw);
@@ -3121,7 +2194,7 @@ function bump(map, key, vote) {
   map[key][vote] += 1;
 }
 __name(bump, "bump");
-async function recordFeedback(env2, tag, code, vote, record) {
+async function recordFeedback(env, tag, code, vote, record) {
   const at = (/* @__PURE__ */ new Date()).toISOString();
   const voteRecord = {
     vote,
@@ -3132,18 +2205,18 @@ async function recordFeedback(env2, tag, code, vote, record) {
     matchedGroups: record.matchedGroups || [],
     at
   };
-  await env2.PAPER_KV.put(
+  await env.PAPER_KV.put(
     "fb:" + tag + ":" + code + ":" + Date.now().toString(36),
     JSON.stringify(voteRecord),
     { expirationTtl: 86400 * RUN_LOG_TTL_DAYS }
   );
-  const summary = await getFeedbackSummary(env2);
+  const summary = await getFeedbackSummary(env);
   summary.total[vote] += 1;
   bump(summary.byDecision, record.decision || "unknown", vote);
-  for (const group3 of record.matchedGroups || []) bump(summary.byGroup, group3, vote);
+  for (const group of record.matchedGroups || []) bump(summary.byGroup, group, vote);
   summary.recent = [voteRecord, ...summary.recent].slice(0, FEEDBACK_RECENT_CAP);
   summary.updatedAt = at;
-  await env2.PAPER_KV.put(FEEDBACK_AGG_KEY, JSON.stringify(summary), {
+  await env.PAPER_KV.put(FEEDBACK_AGG_KEY, JSON.stringify(summary), {
     expirationTtl: 86400 * RUN_LOG_TTL_DAYS
   });
   return summary;
@@ -3212,14 +2285,14 @@ function compileTerms(section) {
 __name(compileTerms, "compileTerms");
 function compileTaxonomy(taxonomy, categoryPolicy = RF_CATEGORY_POLICY) {
   const groups = [];
-  const context2 = [];
+  const context = [];
   let hardTitle = [];
   let softAbstract = [];
   let excludedTitles = [];
   for (const section of Object.values(taxonomy.sections)) {
     switch (section.role) {
       case "context":
-        context2.push(...compileTerms(section));
+        context.push(...compileTerms(section));
         break;
       case "hard_title":
         hardTitle = hardTitle.concat(compileTerms(section));
@@ -3238,7 +2311,7 @@ function compileTaxonomy(taxonomy, categoryPolicy = RF_CATEGORY_POLICY) {
   }
   return {
     groups,
-    context: context2,
+    context,
     hardTitle,
     softAbstract,
     excludedTitles,
@@ -3247,59 +2320,59 @@ function compileTaxonomy(taxonomy, categoryPolicy = RF_CATEGORY_POLICY) {
   };
 }
 __name(compileTaxonomy, "compileTaxonomy");
-function bestFieldWeight(term, title2, abstract, venue) {
+function bestFieldWeight(term, title, abstract, venue) {
   let weight = 0;
-  if (phraseMatch(term.text, title2)) weight = Math.max(weight, FIELD_WEIGHT_TITLE);
+  if (phraseMatch(term.text, title)) weight = Math.max(weight, FIELD_WEIGHT_TITLE);
   if (phraseMatch(term.text, abstract)) weight = Math.max(weight, FIELD_WEIGHT_ABSTRACT);
   if (phraseMatch(term.text, venue)) weight = Math.max(weight, FIELD_WEIGHT_VENUE);
   return weight;
 }
 __name(bestFieldWeight, "bestFieldWeight");
 function scorePaper(paper, compiled) {
-  const title2 = normalizeText(paper.title);
+  const title = normalizeText(paper.title);
   const abstract = normalizeText(paper.abstract);
   const venue = normalizeText(paper.journal || paper.source);
   for (const term of compiled.hardTitle) {
-    if (phraseMatch(term.text, title2)) {
+    if (phraseMatch(term.text, title)) {
       return reject(paper, 0, [], "hard negative in title: " + term.raw);
     }
   }
   for (const term of compiled.excludedTitles) {
-    if (title2.includes(term.text)) {
+    if (title.includes(term.text)) {
       return reject(paper, 0, [], "excluded title: " + term.raw);
     }
   }
-  const rfContext = compiled.context.some((term) => phraseMatch(term.text, title2)) || compiled.context.some((term) => phraseMatch(term.text, abstract)) || compiled.context.some((term) => phraseMatch(term.text, venue));
+  const rfContext = compiled.context.some((term) => phraseMatch(term.text, title)) || compiled.context.some((term) => phraseMatch(term.text, abstract)) || compiled.context.some((term) => phraseMatch(term.text, venue));
   const groupScores = [];
   let anchorFound = false;
   let coreInTitleOrAbstract = false;
   let conditionalMatched = false;
   let keywordHit = false;
-  for (const group3 of compiled.groups) {
-    const isWeak = group3.role === "weak_anchor";
+  for (const group of compiled.groups) {
+    const isWeak = group.role === "weak_anchor";
     if (isWeak && !rfContext) continue;
     const matched = [];
     let best = 0;
-    for (const term of group3.terms) {
-      const weight = bestFieldWeight(term, title2, abstract, venue);
+    for (const term of group.terms) {
+      const weight = bestFieldWeight(term, title, abstract, venue);
       if (weight > 0) {
         matched.push(term.raw);
         best = Math.max(best, weight);
-        if (isCoreSection(group3.name) && weight >= FIELD_WEIGHT_ABSTRACT) {
+        if (isCoreSection(group.name) && weight >= FIELD_WEIGHT_ABSTRACT) {
           coreInTitleOrAbstract = true;
         }
       }
     }
     if (best === 0) continue;
-    if (group3.role === "conditional") {
+    if (group.role === "conditional") {
       conditionalMatched = true;
     } else {
-      if (group3.role === "keyword" && best >= FIELD_WEIGHT_ABSTRACT) keywordHit = true;
+      if (group.role === "keyword" && best >= FIELD_WEIGHT_ABSTRACT) keywordHit = true;
       anchorFound = true;
     }
     const bonus = matched.length >= 2 ? DISTINCT_TERM_BONUS : 0;
     groupScores.push({
-      name: group3.name,
+      name: group.name,
       score: Math.min(best + bonus, MAX_GROUP_SCORE),
       matched
     });
@@ -3312,7 +2385,7 @@ function scorePaper(paper, compiled) {
       conditionalMatched ? "only conditional topics matched, no specific anchor" : "no specific anchor matched"
     );
   }
-  let total = groupScores.reduce((sum, group3) => sum + group3.score, 0);
+  let total = groupScores.reduce((sum, group) => sum + group.score, 0);
   if (coreInTitleOrAbstract) total += CORE_BONUS;
   if (keywordHit) total = Math.max(total, KEYWORD_FLOOR);
   const softHits = compiled.softAbstract.filter((term) => phraseMatch(term.text, abstract));
@@ -3320,7 +2393,7 @@ function scorePaper(paper, compiled) {
     total -= Math.min(SOFT_PENALTY_PER_TERM * softHits.length, SOFT_PENALTY_CAP);
   }
   total = Math.round(total * 10) / 10;
-  const matchedGroups = groupScores.map((group3) => group3.name.replace(/^include\./, ""));
+  const matchedGroups = groupScores.map((group) => group.name.replace(/^include\./, ""));
   const category = (paper.category || "").toLowerCase();
   const gate = compiled.priorityArxiv && compiled.conditionalArxiv;
   const isArxiv = !!gate && paper.source.toLowerCase().includes("arxiv") && !!category;
@@ -3476,12 +2549,609 @@ function buildReviewCard(paper, index, total, body) {
 }
 __name(buildReviewCard, "buildReviewCard");
 
+// package.json
+var package_default = {
+  name: "paperboy",
+  version: "1.3.0",
+  description: "Self-hosted Telegram paper digest: fetches new papers, filters them with an editable relevance taxonomy, sends the relevant ones to your chat or channel. Runs on Cloudflare Workers (free plan).",
+  main: "src/index.ts",
+  scripts: {
+    dev: "wrangler dev --test-scheduled",
+    deploy: "wrangler deploy",
+    "deploy:dry": "wrangler deploy --dry-run",
+    tail: "wrangler tail",
+    "kv:create": "wrangler kv namespace create PAPER_KV",
+    "kv:create:preview": "wrangler kv namespace create PAPER_KV --preview",
+    "secret:bot": "wrangler secret put TELEGRAM_BOT_TOKEN",
+    test: "vitest run --passWithNoTests",
+    typecheck: "tsc --noEmit",
+    "release:bundle": "node scripts/release-bundle.mjs"
+  },
+  keywords: [
+    "cloudflare-workers",
+    "telegram-bot",
+    "arxiv",
+    "crossref",
+    "semantic-scholar",
+    "research-papers",
+    "paper-digest"
+  ],
+  author: "mmd-kad",
+  license: "MIT",
+  private: true,
+  devDependencies: {
+    "@cloudflare/workers-types": "^5.20261103.1",
+    typescript: "^5.6.0",
+    vitest: "^2.1.0",
+    wrangler: "^4.157.0"
+  },
+  engines: {
+    node: ">=18"
+  },
+  cloudflare: {
+    bindings: {
+      PAPER_KV: {
+        description: "Storage for the bot's settings, topic list, run history and votes. Created automatically."
+      },
+      TELEGRAM_BOT_TOKEN: {
+        description: "Your bot token from @BotFather (Telegram \u2192 @BotFather \u2192 /newbot). Looks like 123456789:AA\u2026"
+      },
+      OWNER_ID: {
+        description: "Optional. Your Telegram numeric user ID (send /start to @userinfobot to get it). If set, only you can use the bot and no claim step is needed. Leave it as none to claim the bot on the /setup page instead."
+      },
+      LOG_LEVEL: {
+        description: "Log detail: debug, info, warn or error. Leave as info."
+      }
+    }
+  }
+};
+
+// src/version.ts
+var VERSION = package_default.version;
+
+// src/services/update.ts
+var UPDATE_NOTIFIED_KEY = "update:notified";
+var UPDATE_PENDING_KEY = "update:pending";
+var GITHUB_KEY = "secret:github_connection";
+var REPO_CHOICES_KEY = "update:repo_choices";
+var DEFAULT_UPSTREAM_REPO = "mmd-kad/Paper-Boy";
+var DEFAULT_UPSTREAM_BRANCH = "main";
+var MANIFEST_PATH = "update/manifest.json";
+var VERSION_PATH = "update/version.json";
+var BUNDLE_PATH = "update/bundle.json";
+var PENDING_HINT_AFTER_MS = 2 * 3600 * 1e3;
+var PENDING_GIVE_UP_MS = 3 * 86400 * 1e3;
+var GITHUB_API = "https://api.github.com";
+var GITHUB_RAW = "https://raw.githubusercontent.com";
+var USER_AGENT = "paperboy-updater (+https://github.com/mmd-kad/Paper-Boy)";
+var REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+var BRANCH_RE = /^[A-Za-z0-9_./-]+$/;
+function parseVersion(v) {
+  const m = String(v || "").trim().match(/^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/);
+  if (!m) return null;
+  return { nums: [Number(m[1]), Number(m[2]), Number(m[3])], pre: m[4] || "" };
+}
+__name(parseVersion, "parseVersion");
+function compareVersions(a, b) {
+  const x = parseVersion(a);
+  const y = parseVersion(b);
+  if (!x || !y) return 0;
+  for (let i = 0; i < 3; i++) if (x.nums[i] !== y.nums[i]) return x.nums[i] > y.nums[i] ? 1 : -1;
+  if (x.pre === y.pre) return 0;
+  if (!x.pre) return 1;
+  if (!y.pre) return -1;
+  return x.pre > y.pre ? 1 : -1;
+}
+__name(compareVersions, "compareVersions");
+function isNewer(remote, local = VERSION) {
+  return compareVersions(remote, local) > 0;
+}
+__name(isNewer, "isNewer");
+var WORKER_PATH = "update/worker.js";
+function parseVersionInfo(raw) {
+  const v = raw;
+  if (!v || typeof v !== "object") return null;
+  if (!parseVersion(v.version)) return null;
+  if (typeof v.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(v.sha256)) return null;
+  if (v.bundle !== BUNDLE_PATH) return null;
+  return {
+    version: v.version,
+    released: typeof v.released === "string" ? v.released : void 0,
+    notes: Array.isArray(v.notes) ? v.notes.filter((n) => typeof n === "string").slice(0, 15) : [],
+    bundle: v.bundle,
+    sha256: v.sha256,
+    wrangler_changes: Array.isArray(v.wrangler_changes) ? v.wrangler_changes.filter((n) => typeof n === "string").slice(0, 10) : void 0,
+    ...v.worker === WORKER_PATH && typeof v.worker_sha256 === "string" && /^[0-9a-f]{64}$/.test(v.worker_sha256) ? {
+      worker: v.worker,
+      worker_sha256: v.worker_sha256,
+      main_module: typeof v.main_module === "string" && /^[A-Za-z0-9_.-]{1,64}$/.test(v.main_module) ? v.main_module : "worker.js",
+      compatibility_date: typeof v.compatibility_date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v.compatibility_date) ? v.compatibility_date : void 0,
+      compatibility_flags: Array.isArray(v.compatibility_flags) ? v.compatibility_flags.filter((f) => typeof f === "string" && /^[a-z0-9_]{1,64}$/.test(f)).slice(0, 20) : void 0
+    } : {}
+  };
+}
+__name(parseVersionInfo, "parseVersionInfo");
+function upstreamOf(env) {
+  const repo = String(env.UPSTREAM_REPO || "").trim();
+  const branch = String(env.UPSTREAM_BRANCH || "").trim();
+  return {
+    repo: REPO_RE.test(repo) ? repo : DEFAULT_UPSTREAM_REPO,
+    branch: BRANCH_RE.test(branch) ? branch : DEFAULT_UPSTREAM_BRANCH
+  };
+}
+__name(upstreamOf, "upstreamOf");
+async function fetchLatestVersion(env, ref) {
+  const { repo, branch } = upstreamOf(env);
+  try {
+    const res = await fetch(`${GITHUB_RAW}/${repo}/${ref || branch}/${VERSION_PATH}`, {
+      headers: { "User-Agent": USER_AGENT, "Cache-Control": "no-cache" }
+    });
+    if (!res.ok) return null;
+    return parseVersionInfo(await res.json());
+  } catch {
+    return null;
+  }
+}
+__name(fetchLatestVersion, "fetchLatestVersion");
+function toHex(buf) {
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+__name(toHex, "toHex");
+async function sha256Hex(bytes) {
+  return toHex(await crypto.subtle.digest("SHA-256", bytes));
+}
+__name(sha256Hex, "sha256Hex");
+async function gitBlobSha(text) {
+  const body = new TextEncoder().encode(text);
+  const header = new TextEncoder().encode(`blob ${body.length}\0`);
+  const all = new Uint8Array(header.length + body.length);
+  all.set(header, 0);
+  all.set(body, header.length);
+  return toHex(await crypto.subtle.digest("SHA-1", all));
+}
+__name(gitBlobSha, "gitBlobSha");
+function looksLikeGitHubToken(text) {
+  return /^(github_pat_[A-Za-z0-9_]{20,255}|gh[pousr]_[A-Za-z0-9]{20,255})$/.test(String(text || "").trim());
+}
+__name(looksLikeGitHubToken, "looksLikeGitHubToken");
+function redactSecrets(text) {
+  return String(text || "").replace(/(github_pat_|gh[pousr]_)[A-Za-z0-9_]{8,}/g, "$1[redacted]").replace(/[A-Za-z0-9_-]{36,}/g, "[redacted]");
+}
+__name(redactSecrets, "redactSecrets");
+async function loadConnection(env) {
+  const envToken = String(env.GITHUB_TOKEN || "").trim();
+  const envRepo = String(env.GITHUB_REPO || "").trim();
+  if (envToken && REPO_RE.test(envRepo)) return { token: envToken, repo: envRepo, source: "env" };
+  const raw = await env.PAPER_KV.get(GITHUB_KEY);
+  if (!raw) return null;
+  try {
+    const c = JSON.parse(raw);
+    if (typeof c.token === "string" && c.token && typeof c.repo === "string" && REPO_RE.test(c.repo)) {
+      return { token: c.token, repo: c.repo, source: "kv", connectedAt: c.connectedAt };
+    }
+  } catch {
+  }
+  return null;
+}
+__name(loadConnection, "loadConnection");
+async function saveConnection(env, token, repo) {
+  await env.PAPER_KV.put(GITHUB_KEY, JSON.stringify({ token, repo, connectedAt: (/* @__PURE__ */ new Date()).toISOString() }));
+}
+__name(saveConnection, "saveConnection");
+async function deleteConnection(env) {
+  await env.PAPER_KV.delete(GITHUB_KEY);
+  await env.PAPER_KV.delete(REPO_CHOICES_KEY);
+}
+__name(deleteConnection, "deleteConnection");
+async function gh(token, method, path, body, accept = "application/vnd.github+json") {
+  const res = await fetch(`${GITHUB_API}${path}`, {
+    method,
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: accept,
+      "X-GitHub-Api-Version": "2022-11-28",
+      "User-Agent": USER_AGENT,
+      ...body !== void 0 ? { "Content-Type": "application/json" } : {}
+    },
+    body: body !== void 0 ? JSON.stringify(body) : void 0
+  });
+  const text = await res.text();
+  let data = text;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+  }
+  const rateLimited = res.status === 429 || res.status === 403 && (res.headers.get("x-ratelimit-remaining") === "0" || /rate limit/i.test(String(data?.message || "")));
+  return { status: res.status, data, rateLimited };
+}
+__name(gh, "gh");
+async function discoverRepos(token) {
+  const list = await gh(token, "GET", "/user/repos?per_page=100&sort=updated&affiliation=owner,collaborator");
+  if (list.status === 401) return { ok: false, code: "bad_token" };
+  if (list.rateLimited) return { ok: false, code: "rate_limited" };
+  if (list.status !== 200 || !Array.isArray(list.data)) return { ok: false, code: "error", detail: `GitHub said ${list.status}` };
+  const names = list.data.map((r) => String(r.full_name || "")).filter((n) => REPO_RE.test(n));
+  const likely = /* @__PURE__ */ __name((n) => /paper.?(sift|boy)/i.test(n) ? 0 : 1, "likely");
+  const candidates = [...names].sort((a, b) => likely(a) - likely(b)).slice(0, 6);
+  const found = [];
+  for (const repo of candidates) {
+    const pkg = await gh(token, "GET", `/repos/${repo}/contents/package.json`, void 0, "application/vnd.github.raw+json");
+    if (pkg.rateLimited) break;
+    if (pkg.status !== 200) continue;
+    const parsed = typeof pkg.data === "string" ? safeJson(pkg.data) : pkg.data;
+    if (parsed && (parsed.name === "paperboy" || parsed.name === "papersift")) found.push(repo);
+  }
+  return found.length ? { ok: true, repos: found } : { ok: false, code: "none_found" };
+}
+__name(discoverRepos, "discoverRepos");
+function safeJson(text) {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+__name(safeJson, "safeJson");
+async function checkWriteAccess(token, repo) {
+  const r = await gh(token, "POST", `/repos/${repo}/git/blobs`, { content: "paperboy write check", encoding: "utf-8" });
+  if (r.status === 201) return "ok";
+  if (r.status === 401) return "bad_token";
+  if (r.rateLimited) return "rate_limited";
+  return "no_write";
+}
+__name(checkWriteAccess, "checkWriteAccess");
+function isProtectedPath(path) {
+  return path === "wrangler.toml" || path === "wrangler.jsonc" || path === "wrangler.json" || path.startsWith(".dev.vars") || path.startsWith(".github/") || path.startsWith(".git/") || path.includes("..") || path.startsWith("/");
+}
+__name(isProtectedPath, "isProtectedPath");
+function planUpdate(args) {
+  const existing = new Map(args.tree.filter((e) => e.type === "blob").map((e) => [e.path, e]));
+  const entries = [];
+  const changed = [];
+  const added = [];
+  const deleted = [];
+  const newPaths = Object.keys(args.files).filter((p) => !isProtectedPath(p) && !p.startsWith("update/")).sort();
+  for (const path of newPaths) {
+    const current = existing.get(path);
+    if (current && current.sha === args.blobShas[path]) continue;
+    const mode = current?.mode === "100755" ? "100755" : "100644";
+    entries.push({ path, mode, type: "blob", content: args.files[path] });
+    (current ? changed : added).push(path);
+  }
+  const keep = new Set(newPaths);
+  for (const path of args.previousManifest) {
+    if (typeof path !== "string" || isProtectedPath(path) || path.startsWith("update/")) continue;
+    if (keep.has(path) || !existing.has(path)) continue;
+    entries.push({ path, mode: existing.get(path).mode || "100644", type: "blob", sha: null });
+    deleted.push(path);
+  }
+  if (entries.length > 0) {
+    entries.push({ path: MANIFEST_PATH, mode: "100644", type: "blob", content: JSON.stringify(newPaths, null, 2) + "\n" });
+    entries.push({ path: VERSION_PATH, mode: "100644", type: "blob", content: args.versionText });
+    if (existing.has(BUNDLE_PATH)) entries.push({ path: BUNDLE_PATH, mode: "100644", type: "blob", sha: null });
+  }
+  return { entries, changed, added, deleted };
+}
+__name(planUpdate, "planUpdate");
+function ghFailure(r, what, notFound = "not_found") {
+  if (r.status === 401) return { ok: false, code: "bad_token" };
+  if (r.rateLimited) return { ok: false, code: "rate_limited" };
+  if (r.status === 404) return { ok: false, code: notFound, detail: what };
+  if (r.status === 403) return { ok: false, code: "no_access", detail: what };
+  if (r.status === 409 || r.status === 422) return { ok: false, code: "conflict", detail: `${what}: ${r.data?.message || r.status}` };
+  return { ok: false, code: "error", detail: `${what}: GitHub said ${r.status}` };
+}
+__name(ghFailure, "ghFailure");
+async function applyUpdate(env, conn) {
+  const { repo: upstream, branch: upstreamBranch } = upstreamOf(env);
+  const token = conn.token;
+  const head = await gh(token, "GET", `/repos/${upstream}/commits/${encodeURIComponent(upstreamBranch)}`);
+  if (head.status !== 200 || typeof head.data?.sha !== "string") {
+    const f = ghFailure(head, "upstream commit");
+    return f.ok === false && (f.code === "bad_token" || f.code === "rate_limited") ? f : { ok: false, code: "upstream", detail: "could not read the Paperboy release" };
+  }
+  const pinned = head.data.sha;
+  const info = await fetchLatestVersion(env, pinned);
+  if (!info) return { ok: false, code: "upstream", detail: "no valid update/version.json in the release" };
+  if (!isNewer(info.version)) return { ok: false, code: "up_to_date" };
+  let bundleBytes;
+  try {
+    const res = await fetch(`${GITHUB_RAW}/${upstream}/${pinned}/${BUNDLE_PATH}`, { headers: { "User-Agent": USER_AGENT } });
+    if (!res.ok) return { ok: false, code: "upstream", detail: `bundle download failed (${res.status})` };
+    bundleBytes = new Uint8Array(await res.arrayBuffer());
+  } catch (e) {
+    return { ok: false, code: "upstream", detail: "bundle download failed" };
+  }
+  if (await sha256Hex(bundleBytes) !== info.sha256) return { ok: false, code: "hash_mismatch" };
+  const bundle = safeJson(new TextDecoder().decode(bundleBytes));
+  if (!bundle || bundle.version !== info.version || !bundle.files || typeof bundle.files !== "object") {
+    return { ok: false, code: "upstream", detail: "bundle does not match version.json" };
+  }
+  const files = {};
+  for (const [path, content] of Object.entries(bundle.files)) if (typeof content === "string") files[path] = content;
+  const repoInfo = await gh(token, "GET", `/repos/${conn.repo}`);
+  if (repoInfo.status !== 200) return ghFailure(repoInfo, "your repository");
+  const branch = String(repoInfo.data?.default_branch || "main");
+  const ref = await gh(token, "GET", `/repos/${conn.repo}/git/ref/heads/${encodeURIComponent(branch)}`);
+  if (ref.status !== 200) return ghFailure(ref, "your branch");
+  const parent = String(ref.data?.object?.sha || "");
+  const commit = await gh(token, "GET", `/repos/${conn.repo}/git/commits/${parent}`);
+  if (commit.status !== 200) return ghFailure(commit, "your latest commit");
+  const baseTree = String(commit.data?.tree?.sha || "");
+  const tree = await gh(token, "GET", `/repos/${conn.repo}/git/trees/${baseTree}?recursive=1`);
+  if (tree.status !== 200) return ghFailure(tree, "your files");
+  if (tree.data?.truncated) return { ok: false, code: "error", detail: "your repository is too large to update automatically" };
+  const entries = Array.isArray(tree.data?.tree) ? tree.data.tree : [];
+  let previousManifest = [];
+  const manifestEntry = entries.find((e) => e.path === MANIFEST_PATH && e.type === "blob");
+  if (manifestEntry?.sha) {
+    const blob = await gh(token, "GET", `/repos/${conn.repo}/git/blobs/${manifestEntry.sha}`);
+    if (blob.status === 200 && typeof blob.data?.content === "string") {
+      const parsed = safeJson(atob(blob.data.content.replace(/\s+/g, "")));
+      if (Array.isArray(parsed)) previousManifest = parsed.filter((p) => typeof p === "string");
+    }
+  }
+  const blobShas = {};
+  for (const [path, content] of Object.entries(files)) blobShas[path] = await gitBlobSha(content);
+  const versionText2 = JSON.stringify(info, null, 2) + "\n";
+  const plan = planUpdate({ files, blobShas, tree: entries, previousManifest, versionText: versionText2 });
+  if (plan.entries.length === 0) return { ok: false, code: "up_to_date" };
+  const newTree = await gh(token, "POST", `/repos/${conn.repo}/git/trees`, { base_tree: baseTree, tree: plan.entries });
+  if (newTree.status !== 201) return ghFailure(newTree, "writing files", "no_access");
+  const newCommit = await gh(token, "POST", `/repos/${conn.repo}/git/commits`, {
+    message: `Update Paperboy to v${info.version}`,
+    tree: newTree.data.sha,
+    parents: [parent]
+  });
+  if (newCommit.status !== 201) return ghFailure(newCommit, "creating the commit", "no_access");
+  const moved = await gh(token, "PATCH", `/repos/${conn.repo}/git/refs/heads/${encodeURIComponent(branch)}`, {
+    sha: newCommit.data.sha,
+    force: false
+  });
+  if (moved.status !== 200) return ghFailure(moved, "updating your branch", "no_access");
+  return {
+    ok: true,
+    version: info.version,
+    commit: String(newCommit.data.sha),
+    changed: plan.changed.length,
+    added: plan.added.length,
+    deleted: plan.deleted.length,
+    wranglerChanges: info.wrangler_changes || []
+  };
+}
+__name(applyUpdate, "applyUpdate");
+async function setPendingUpdate(env, p) {
+  await env.PAPER_KV.put(UPDATE_PENDING_KEY, JSON.stringify(p), { expirationTtl: 7 * 86400 });
+}
+__name(setPendingUpdate, "setPendingUpdate");
+function decidePending(p, running, now) {
+  if (!p) return { kind: "none" };
+  if (compareVersions(running, p.target) >= 0) return { kind: "confirm", pending: p };
+  if (now - p.requestedAt > PENDING_GIVE_UP_MS) return { kind: "expire", pending: p };
+  if (!p.hinted && now - p.requestedAt > PENDING_HINT_AFTER_MS) return { kind: "hint", pending: p };
+  return { kind: "none" };
+}
+__name(decidePending, "decidePending");
+async function loadPending(env) {
+  const raw = await env.PAPER_KV.get(UPDATE_PENDING_KEY);
+  if (!raw) return null;
+  const p = safeJson(raw);
+  return p && typeof p.target === "string" && typeof p.chatId === "number" ? p : null;
+}
+__name(loadPending, "loadPending");
+async function shouldNotify(env, info) {
+  if (!info || !isNewer(info.version)) return false;
+  return await env.PAPER_KV.get(UPDATE_NOTIFIED_KEY) !== info.version;
+}
+__name(shouldNotify, "shouldNotify");
+async function markNotified(env, version) {
+  await env.PAPER_KV.put(UPDATE_NOTIFIED_KEY, version, { expirationTtl: 180 * 86400 });
+}
+__name(markNotified, "markNotified");
+function tokenCreationUrl() {
+  const description = "Lets your Paperboy bot update its own code. Under Repository access choose Only select repositories and pick your Paperboy repository.";
+  return `https://github.com/settings/personal-access-tokens/new?name=Paperboy+updates&description=${encodeURIComponent(description)}&expires_in=366&contents=write`;
+}
+__name(tokenCreationUrl, "tokenCreationUrl");
+
+// src/services/cf_update.ts
+var CF_KEY = "secret:cloudflare_connection";
+var CF_CHOICES_KEY = "update:cf_choices";
+var CF_API = "https://api.cloudflare.com/client/v4";
+var GITHUB_RAW2 = "https://raw.githubusercontent.com";
+var USER_AGENT2 = "paperboy-updater (+https://github.com/mmd-kad/Paper-Boy)";
+var ACCOUNT_RE = /^[0-9a-f]{32}$/;
+var SCRIPT_RE = /^[a-z0-9][a-z0-9_-]{0,62}$/;
+function looksLikeCloudflareToken(text) {
+  return /^[A-Za-z0-9_-]{30,120}$/.test(String(text || "").trim());
+}
+__name(looksLikeCloudflareToken, "looksLikeCloudflareToken");
+function cloudflareTokenUrl(kind = "update") {
+  const keys = [{ key: "workers_scripts", type: "edit" }];
+  if (kind === "install") keys.push({ key: "workers_kv_storage", type: "edit" });
+  keys.push({ key: "account_settings", type: "read" });
+  const perms = encodeURIComponent(JSON.stringify(keys));
+  return `https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=${perms}&accountId=%2A&zoneId=all&name=${encodeURIComponent("Paperboy")}`;
+}
+__name(cloudflareTokenUrl, "cloudflareTokenUrl");
+function scriptNameFromOrigin(origin) {
+  try {
+    const host = new URL(String(origin || "")).hostname.toLowerCase();
+    const parts = host.split(".");
+    if (parts.length === 4 && parts[2] === "workers" && parts[3] === "dev" && SCRIPT_RE.test(parts[0])) return parts[0];
+  } catch {
+  }
+  return null;
+}
+__name(scriptNameFromOrigin, "scriptNameFromOrigin");
+async function loadCfConnection(env) {
+  const t = String(env.CF_API_TOKEN || "").trim();
+  const a = String(env.CF_ACCOUNT_ID || "").trim();
+  const s = String(env.CF_SCRIPT_NAME || "").trim();
+  if (t && ACCOUNT_RE.test(a) && SCRIPT_RE.test(s)) return { token: t, accountId: a, scriptName: s, source: "env" };
+  const raw = await env.PAPER_KV.get(CF_KEY);
+  if (!raw) return null;
+  try {
+    const c = JSON.parse(raw);
+    if (typeof c.token === "string" && c.token && ACCOUNT_RE.test(c.accountId) && SCRIPT_RE.test(c.scriptName)) {
+      return { token: c.token, accountId: c.accountId, scriptName: c.scriptName, source: "kv" };
+    }
+  } catch {
+  }
+  return null;
+}
+__name(loadCfConnection, "loadCfConnection");
+async function saveCfConnection(env, c) {
+  await env.PAPER_KV.put(CF_KEY, JSON.stringify({ ...c, connectedAt: (/* @__PURE__ */ new Date()).toISOString() }));
+}
+__name(saveCfConnection, "saveCfConnection");
+async function deleteCfConnection(env) {
+  await env.PAPER_KV.delete(CF_KEY);
+  await env.PAPER_KV.delete(CF_CHOICES_KEY);
+}
+__name(deleteCfConnection, "deleteCfConnection");
+async function cf(token, method, path, body, contentType) {
+  const headers = { Authorization: `Bearer ${token}`, "User-Agent": USER_AGENT2 };
+  if (contentType) headers["Content-Type"] = contentType;
+  try {
+    const res = await fetch(`${CF_API}${path}`, { method, headers, body: body ?? void 0 });
+    let data = null;
+    try {
+      data = await res.json();
+    } catch {
+      data = null;
+    }
+    return { status: res.status, data };
+  } catch {
+    return { status: 0, data: null };
+  }
+}
+__name(cf, "cf");
+function failure(r) {
+  if (r.status === 401) return "bad_token";
+  if (r.status === 403) return "no_access";
+  if (r.status === 404) return "not_found";
+  if (r.status === 429) return "rate_limited";
+  return "error";
+}
+__name(failure, "failure");
+async function discoverCfTarget(token, origin) {
+  const accounts = await cf(token, "GET", "/accounts?per_page=50");
+  if (accounts.status !== 200 || !Array.isArray(accounts.data?.result)) return { ok: false, code: failure(accounts) };
+  const list = accounts.data.result.filter((a) => typeof a?.id === "string" && ACCOUNT_RE.test(a.id)).slice(0, 5);
+  if (list.length === 0) return { ok: false, code: "none_found" };
+  const guess = scriptNameFromOrigin(origin);
+  const found = [];
+  for (const a of list) {
+    if (guess) {
+      const s = await cf(token, "GET", `/accounts/${a.id}/workers/scripts/${guess}/settings`);
+      if (s.status === 200 && hasPaperKv(s.data?.result)) {
+        found.push({ accountId: a.id, scriptName: guess, label: `${guess} (${String(a.name || a.id).slice(0, 30)})` });
+        continue;
+      }
+      if (s.status === 401) return { ok: false, code: "bad_token" };
+    }
+    const scripts = await cf(token, "GET", `/accounts/${a.id}/workers/scripts`);
+    if (scripts.status === 200 && Array.isArray(scripts.data?.result)) {
+      for (const sc of scripts.data.result.slice(0, 10)) {
+        const name = String(sc?.id || "");
+        if (SCRIPT_RE.test(name) && name !== guess) found.push({ accountId: a.id, scriptName: name, label: `${name} (${String(a.name || a.id).slice(0, 30)})` });
+      }
+    }
+  }
+  const exact = found.filter((f) => f.scriptName === guess);
+  if (exact.length === 1) return { ok: true, accountId: exact[0].accountId, scriptName: exact[0].scriptName };
+  if (found.length === 0) return { ok: false, code: "none_found" };
+  return { ok: true, choose: found.slice(0, 8) };
+}
+__name(discoverCfTarget, "discoverCfTarget");
+function hasPaperKv(settings) {
+  return Array.isArray(settings?.bindings) && settings.bindings.some((b) => b?.name === "PAPER_KV");
+}
+__name(hasPaperKv, "hasPaperKv");
+function buildUploadMetadata(info, currentSettings) {
+  const bindings = (Array.isArray(currentSettings?.bindings) ? currentSettings.bindings : []).filter((b) => typeof b?.name === "string" && b.name).map((b) => ({ type: "inherit", name: b.name, version_id: "latest" }));
+  const meta = {
+    main_module: info.main_module || "worker.js",
+    bindings,
+    compatibility_date: info.compatibility_date || currentSettings?.compatibility_date,
+    compatibility_flags: info.compatibility_flags ?? currentSettings?.compatibility_flags ?? [],
+    annotations: { "workers/message": `Paperboy ${info.version} (in-bot update)` }
+  };
+  for (const k of ["observability", "placement"]) {
+    const v = currentSettings?.[k];
+    if (v && typeof v === "object" && Object.keys(v).length) meta[k] = v;
+  }
+  if (Array.isArray(currentSettings?.tail_consumers) && currentSettings.tail_consumers.length) meta.tail_consumers = currentSettings.tail_consumers;
+  if (typeof currentSettings?.logpush === "boolean") meta.logpush = currentSettings.logpush;
+  return meta;
+}
+__name(buildUploadMetadata, "buildUploadMetadata");
+async function applyCloudflareUpdate(env, conn) {
+  const info = await fetchLatestVersion(env);
+  if (!info) return { ok: false, code: "upstream", detail: "no valid update/version.json" };
+  if (!isNewer(info.version)) return { ok: false, code: "up_to_date" };
+  if (info.worker !== WORKER_PATH || !info.worker_sha256) return { ok: false, code: "upstream", detail: "this release has no prebuilt worker" };
+  const dl = await downloadWorker(env, info);
+  if (!dl.ok) return dl;
+  const bytes = dl.bytes;
+  const base = `/accounts/${conn.accountId}/workers/scripts/${conn.scriptName}`;
+  const settings = await cf(conn.token, "GET", `${base}/settings`);
+  if (settings.status !== 200) return { ok: false, code: failure(settings) };
+  if (!hasPaperKv(settings.data?.result)) return { ok: false, code: "not_this_bot" };
+  const before = await cf(conn.token, "GET", `${base}/schedules`);
+  const crons = before.status === 200 && Array.isArray(before.data?.result?.schedules) ? before.data.result.schedules.filter((s) => typeof s?.cron === "string").map((s) => ({ cron: s.cron })) : [];
+  const form = new FormData();
+  const meta = buildUploadMetadata(info, settings.data.result);
+  form.append("metadata", new Blob([JSON.stringify(meta)], { type: "application/json" }));
+  const mainModule = String(meta.main_module);
+  form.append(mainModule, new File([bytes], mainModule, { type: "application/javascript+module" }));
+  const put = await cf(conn.token, "PUT", base, form);
+  if (put.status !== 200 || put.data?.success === false) {
+    const code = failure(put);
+    const msg = Array.isArray(put.data?.errors) && put.data.errors[0]?.message ? String(put.data.errors[0].message).slice(0, 160) : void 0;
+    return { ok: false, code, detail: msg };
+  }
+  let restoredCrons = false;
+  if (crons.length) {
+    const after = await cf(conn.token, "GET", `${base}/schedules`);
+    const now = after.status === 200 && Array.isArray(after.data?.result?.schedules) ? after.data.result.schedules : null;
+    if (now !== null && now.length === 0) {
+      await cf(conn.token, "PUT", `${base}/schedules`, JSON.stringify(crons), "application/json");
+      restoredCrons = true;
+    }
+  }
+  return { ok: true, version: info.version, restoredCrons };
+}
+__name(applyCloudflareUpdate, "applyCloudflareUpdate");
+async function downloadWorker(env, info) {
+  if (info.worker !== WORKER_PATH || !info.worker_sha256) return { ok: false, code: "upstream", detail: "this release has no prebuilt worker" };
+  const { repo, branch } = upstreamOf(env);
+  let bytes;
+  try {
+    const res = await fetch(`${GITHUB_RAW2}/${repo}/${branch}/${WORKER_PATH}`, { headers: { "User-Agent": USER_AGENT2, "Cache-Control": "no-cache" } });
+    if (!res.ok) return { ok: false, code: "upstream", detail: `worker download failed (${res.status})` };
+    bytes = new Uint8Array(await res.arrayBuffer());
+  } catch {
+    return { ok: false, code: "upstream", detail: "worker download failed" };
+  }
+  if (await sha256Hex(bytes) !== info.worker_sha256) return { ok: false, code: "hash_mismatch" };
+  return { ok: true, bytes };
+}
+__name(downloadWorker, "downloadWorker");
+function manualWorkerUrl(env) {
+  const { repo, branch } = upstreamOf(env);
+  return `https://github.com/${repo}/blob/${branch}/${WORKER_PATH}`;
+}
+__name(manualWorkerUrl, "manualWorkerUrl");
+
 // src/handlers/settings_ui.ts
 function nextOnboardingStep(settings) {
   if (!settings.field) return "field";
   if (!settings.delivery) return "delivery";
   if (typeof settings.utcOffsetMinutes !== "number") return "offset";
   if (typeof settings.hour !== "number") return "hour";
+  if (!settings.updatesAsked) return "updates";
   return "done";
 }
 __name(nextOnboardingStep, "nextOnboardingStep");
@@ -3620,6 +3290,18 @@ function settingsMenu(settings, target, note = "") {
   };
 }
 __name(settingsMenu, "settingsMenu");
+function updatesStepScreen() {
+  return {
+    text: "<b>Optional \xB7 One-tap updates</b>\nSend me a Cloudflare API token once, and every future update is a single tap. No GitHub needed.\n\n1. Tap <b>Create token on Cloudflare</b> (log in if asked). Everything is pre-filled.\n2. Scroll down, tap <b>Continue to summary</b>, then <b>Create Token</b>.\n3. Copy the token and paste it here. I delete your message right away.\n\n<i>The token can only edit your Workers. Skip this and I'll just tell you when there's a new version; you can turn it on later in /settings \u2192 Updates.</i>",
+    keyboard: {
+      inline_keyboard: [
+        [{ text: "Create token on Cloudflare", url: cloudflareTokenUrl("update") }],
+        [{ text: "Skip", callback_data: "s|upd|skip" }]
+      ]
+    }
+  };
+}
+__name(updatesStepScreen, "updatesStepScreen");
 function doneScreen(settings, target, blank) {
   const summary = `\u2705 <b>All set!</b>
 <b>Field:</b> ${escapeHtml(fieldLabel(settings.field))}
@@ -3646,597 +3328,12 @@ Change any of this with /settings. /help lists every command.`;
 __name(doneScreen, "doneScreen");
 var NO_TOPICS_MESSAGE = "\u{1F4ED} <b>No topics yet.</b>\nChoose a field with /settings, or /export the topic file, fill it in and send it back as a .txt.";
 
-// package.json
-var package_default = {
-  name: "paperboy",
-  version: "1.2.0",
-  description: "Self-hosted Telegram paper digest: fetches new papers, filters them with an editable relevance taxonomy, sends the relevant ones to your chat or channel. Runs on Cloudflare Workers (free plan).",
-  main: "src/index.ts",
-  scripts: {
-    dev: "wrangler dev --test-scheduled",
-    deploy: "wrangler deploy",
-    "deploy:dry": "wrangler deploy --dry-run",
-    tail: "wrangler tail",
-    "kv:create": "wrangler kv namespace create PAPER_KV",
-    "kv:create:preview": "wrangler kv namespace create PAPER_KV --preview",
-    "secret:bot": "wrangler secret put TELEGRAM_BOT_TOKEN",
-    test: "vitest run --passWithNoTests",
-    typecheck: "tsc --noEmit",
-    "release:bundle": "node scripts/release-bundle.mjs"
-  },
-  keywords: [
-    "cloudflare-workers",
-    "telegram-bot",
-    "arxiv",
-    "crossref",
-    "semantic-scholar",
-    "research-papers",
-    "paper-digest"
-  ],
-  author: "mmd-kad",
-  license: "MIT",
-  private: true,
-  devDependencies: {
-    "@cloudflare/workers-types": "^5.20261103.1",
-    typescript: "^5.6.0",
-    vitest: "^2.1.0",
-    wrangler: "^4.157.0"
-  },
-  engines: {
-    node: ">=18"
-  },
-  cloudflare: {
-    bindings: {
-      PAPER_KV: {
-        description: "Storage for the bot's settings, topic list, run history and votes. Created automatically."
-      },
-      TELEGRAM_BOT_TOKEN: {
-        description: "Your bot token from @BotFather (Telegram \u2192 @BotFather \u2192 /newbot). Looks like 123456789:AA\u2026"
-      },
-      OWNER_ID: {
-        description: "Optional. Your Telegram numeric user ID (send /start to @userinfobot to get it). If set, only you can use the bot and no claim step is needed. Leave it as none to claim the bot on the /setup page instead."
-      },
-      LOG_LEVEL: {
-        description: "Log detail: debug, info, warn or error. Leave as info."
-      }
-    }
-  }
-};
-
-// src/version.ts
-var VERSION = package_default.version;
-
-// src/services/update.ts
-var UPDATE_NOTIFIED_KEY = "update:notified";
-var UPDATE_PENDING_KEY = "update:pending";
-var GITHUB_KEY = "secret:github_connection";
-var REPO_CHOICES_KEY = "update:repo_choices";
-var DEFAULT_UPSTREAM_REPO = "mmd-kad/Paper-Boy";
-var DEFAULT_UPSTREAM_BRANCH = "main";
-var MANIFEST_PATH = "update/manifest.json";
-var VERSION_PATH = "update/version.json";
-var BUNDLE_PATH = "update/bundle.json";
-var PENDING_HINT_AFTER_MS = 2 * 3600 * 1e3;
-var PENDING_GIVE_UP_MS = 3 * 86400 * 1e3;
-var GITHUB_API = "https://api.github.com";
-var GITHUB_RAW = "https://raw.githubusercontent.com";
-var USER_AGENT = "paperboy-updater (+https://github.com/mmd-kad/Paper-Boy)";
-var REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
-var BRANCH_RE = /^[A-Za-z0-9_./-]+$/;
-function parseVersion(v) {
-  const m = String(v || "").trim().match(/^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/);
-  if (!m) return null;
-  return { nums: [Number(m[1]), Number(m[2]), Number(m[3])], pre: m[4] || "" };
-}
-__name(parseVersion, "parseVersion");
-function compareVersions(a, b) {
-  const x = parseVersion(a);
-  const y = parseVersion(b);
-  if (!x || !y) return 0;
-  for (let i = 0; i < 3; i++) if (x.nums[i] !== y.nums[i]) return x.nums[i] > y.nums[i] ? 1 : -1;
-  if (x.pre === y.pre) return 0;
-  if (!x.pre) return 1;
-  if (!y.pre) return -1;
-  return x.pre > y.pre ? 1 : -1;
-}
-__name(compareVersions, "compareVersions");
-function isNewer(remote, local = VERSION) {
-  return compareVersions(remote, local) > 0;
-}
-__name(isNewer, "isNewer");
-var WORKER_PATH = "update/worker.js";
-function parseVersionInfo(raw) {
-  const v = raw;
-  if (!v || typeof v !== "object") return null;
-  if (!parseVersion(v.version)) return null;
-  if (typeof v.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(v.sha256)) return null;
-  if (v.bundle !== BUNDLE_PATH) return null;
-  return {
-    version: v.version,
-    released: typeof v.released === "string" ? v.released : void 0,
-    notes: Array.isArray(v.notes) ? v.notes.filter((n) => typeof n === "string").slice(0, 15) : [],
-    bundle: v.bundle,
-    sha256: v.sha256,
-    wrangler_changes: Array.isArray(v.wrangler_changes) ? v.wrangler_changes.filter((n) => typeof n === "string").slice(0, 10) : void 0,
-    ...v.worker === WORKER_PATH && typeof v.worker_sha256 === "string" && /^[0-9a-f]{64}$/.test(v.worker_sha256) ? {
-      worker: v.worker,
-      worker_sha256: v.worker_sha256,
-      main_module: typeof v.main_module === "string" && /^[A-Za-z0-9_.-]{1,64}$/.test(v.main_module) ? v.main_module : "worker.js",
-      compatibility_date: typeof v.compatibility_date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v.compatibility_date) ? v.compatibility_date : void 0,
-      compatibility_flags: Array.isArray(v.compatibility_flags) ? v.compatibility_flags.filter((f) => typeof f === "string" && /^[a-z0-9_]{1,64}$/.test(f)).slice(0, 20) : void 0
-    } : {}
-  };
-}
-__name(parseVersionInfo, "parseVersionInfo");
-function upstreamOf(env2) {
-  const repo = String(env2.UPSTREAM_REPO || "").trim();
-  const branch = String(env2.UPSTREAM_BRANCH || "").trim();
-  return {
-    repo: REPO_RE.test(repo) ? repo : DEFAULT_UPSTREAM_REPO,
-    branch: BRANCH_RE.test(branch) ? branch : DEFAULT_UPSTREAM_BRANCH
-  };
-}
-__name(upstreamOf, "upstreamOf");
-async function fetchLatestVersion(env2, ref2) {
-  const { repo, branch } = upstreamOf(env2);
-  try {
-    const res = await fetch(`${GITHUB_RAW}/${repo}/${ref2 || branch}/${VERSION_PATH}`, {
-      headers: { "User-Agent": USER_AGENT, "Cache-Control": "no-cache" }
-    });
-    if (!res.ok) return null;
-    return parseVersionInfo(await res.json());
-  } catch {
-    return null;
-  }
-}
-__name(fetchLatestVersion, "fetchLatestVersion");
-function toHex(buf) {
-  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
-__name(toHex, "toHex");
-async function sha256Hex(bytes) {
-  return toHex(await crypto.subtle.digest("SHA-256", bytes));
-}
-__name(sha256Hex, "sha256Hex");
-async function gitBlobSha(text) {
-  const body = new TextEncoder().encode(text);
-  const header = new TextEncoder().encode(`blob ${body.length}\0`);
-  const all = new Uint8Array(header.length + body.length);
-  all.set(header, 0);
-  all.set(body, header.length);
-  return toHex(await crypto.subtle.digest("SHA-1", all));
-}
-__name(gitBlobSha, "gitBlobSha");
-function looksLikeGitHubToken(text) {
-  return /^(github_pat_[A-Za-z0-9_]{20,255}|gh[pousr]_[A-Za-z0-9]{20,255})$/.test(String(text || "").trim());
-}
-__name(looksLikeGitHubToken, "looksLikeGitHubToken");
-function redactSecrets(text) {
-  return String(text || "").replace(/(github_pat_|gh[pousr]_)[A-Za-z0-9_]{8,}/g, "$1[redacted]").replace(/[A-Za-z0-9_-]{36,}/g, "[redacted]");
-}
-__name(redactSecrets, "redactSecrets");
-async function loadConnection(env2) {
-  const envToken = String(env2.GITHUB_TOKEN || "").trim();
-  const envRepo = String(env2.GITHUB_REPO || "").trim();
-  if (envToken && REPO_RE.test(envRepo)) return { token: envToken, repo: envRepo, source: "env" };
-  const raw = await env2.PAPER_KV.get(GITHUB_KEY);
-  if (!raw) return null;
-  try {
-    const c = JSON.parse(raw);
-    if (typeof c.token === "string" && c.token && typeof c.repo === "string" && REPO_RE.test(c.repo)) {
-      return { token: c.token, repo: c.repo, source: "kv", connectedAt: c.connectedAt };
-    }
-  } catch {
-  }
-  return null;
-}
-__name(loadConnection, "loadConnection");
-async function saveConnection(env2, token, repo) {
-  await env2.PAPER_KV.put(GITHUB_KEY, JSON.stringify({ token, repo, connectedAt: (/* @__PURE__ */ new Date()).toISOString() }));
-}
-__name(saveConnection, "saveConnection");
-async function deleteConnection(env2) {
-  await env2.PAPER_KV.delete(GITHUB_KEY);
-  await env2.PAPER_KV.delete(REPO_CHOICES_KEY);
-}
-__name(deleteConnection, "deleteConnection");
-async function gh(token, method, path, body, accept = "application/vnd.github+json") {
-  const res = await fetch(`${GITHUB_API}${path}`, {
-    method,
-    headers: {
-      Authorization: `Bearer ${token}`,
-      Accept: accept,
-      "X-GitHub-Api-Version": "2022-11-28",
-      "User-Agent": USER_AGENT,
-      ...body !== void 0 ? { "Content-Type": "application/json" } : {}
-    },
-    body: body !== void 0 ? JSON.stringify(body) : void 0
-  });
-  const text = await res.text();
-  let data = text;
-  try {
-    data = text ? JSON.parse(text) : null;
-  } catch {
-  }
-  const rateLimited = res.status === 429 || res.status === 403 && (res.headers.get("x-ratelimit-remaining") === "0" || /rate limit/i.test(String(data?.message || "")));
-  return { status: res.status, data, rateLimited };
-}
-__name(gh, "gh");
-async function discoverRepos(token) {
-  const list = await gh(token, "GET", "/user/repos?per_page=100&sort=updated&affiliation=owner,collaborator");
-  if (list.status === 401) return { ok: false, code: "bad_token" };
-  if (list.rateLimited) return { ok: false, code: "rate_limited" };
-  if (list.status !== 200 || !Array.isArray(list.data)) return { ok: false, code: "error", detail: `GitHub said ${list.status}` };
-  const names = list.data.map((r) => String(r.full_name || "")).filter((n) => REPO_RE.test(n));
-  const likely = /* @__PURE__ */ __name((n) => /paper.?(sift|boy)/i.test(n) ? 0 : 1, "likely");
-  const candidates = [...names].sort((a, b) => likely(a) - likely(b)).slice(0, 6);
-  const found = [];
-  for (const repo of candidates) {
-    const pkg = await gh(token, "GET", `/repos/${repo}/contents/package.json`, void 0, "application/vnd.github.raw+json");
-    if (pkg.rateLimited) break;
-    if (pkg.status !== 200) continue;
-    const parsed = typeof pkg.data === "string" ? safeJson(pkg.data) : pkg.data;
-    if (parsed && (parsed.name === "paperboy" || parsed.name === "papersift")) found.push(repo);
-  }
-  return found.length ? { ok: true, repos: found } : { ok: false, code: "none_found" };
-}
-__name(discoverRepos, "discoverRepos");
-function safeJson(text) {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return null;
-  }
-}
-__name(safeJson, "safeJson");
-async function checkWriteAccess(token, repo) {
-  const r = await gh(token, "POST", `/repos/${repo}/git/blobs`, { content: "paperboy write check", encoding: "utf-8" });
-  if (r.status === 201) return "ok";
-  if (r.status === 401) return "bad_token";
-  if (r.rateLimited) return "rate_limited";
-  return "no_write";
-}
-__name(checkWriteAccess, "checkWriteAccess");
-function isProtectedPath(path) {
-  return path === "wrangler.toml" || path === "wrangler.jsonc" || path === "wrangler.json" || path.startsWith(".dev.vars") || path.startsWith(".github/") || path.startsWith(".git/") || path.includes("..") || path.startsWith("/");
-}
-__name(isProtectedPath, "isProtectedPath");
-function planUpdate(args) {
-  const existing = new Map(args.tree.filter((e) => e.type === "blob").map((e) => [e.path, e]));
-  const entries = [];
-  const changed = [];
-  const added = [];
-  const deleted = [];
-  const newPaths = Object.keys(args.files).filter((p) => !isProtectedPath(p) && !p.startsWith("update/")).sort();
-  for (const path of newPaths) {
-    const current = existing.get(path);
-    if (current && current.sha === args.blobShas[path]) continue;
-    const mode = current?.mode === "100755" ? "100755" : "100644";
-    entries.push({ path, mode, type: "blob", content: args.files[path] });
-    (current ? changed : added).push(path);
-  }
-  const keep = new Set(newPaths);
-  for (const path of args.previousManifest) {
-    if (typeof path !== "string" || isProtectedPath(path) || path.startsWith("update/")) continue;
-    if (keep.has(path) || !existing.has(path)) continue;
-    entries.push({ path, mode: existing.get(path).mode || "100644", type: "blob", sha: null });
-    deleted.push(path);
-  }
-  if (entries.length > 0) {
-    entries.push({ path: MANIFEST_PATH, mode: "100644", type: "blob", content: JSON.stringify(newPaths, null, 2) + "\n" });
-    entries.push({ path: VERSION_PATH, mode: "100644", type: "blob", content: args.versionText });
-    if (existing.has(BUNDLE_PATH)) entries.push({ path: BUNDLE_PATH, mode: "100644", type: "blob", sha: null });
-  }
-  return { entries, changed, added, deleted };
-}
-__name(planUpdate, "planUpdate");
-function ghFailure(r, what, notFound = "not_found") {
-  if (r.status === 401) return { ok: false, code: "bad_token" };
-  if (r.rateLimited) return { ok: false, code: "rate_limited" };
-  if (r.status === 404) return { ok: false, code: notFound, detail: what };
-  if (r.status === 403) return { ok: false, code: "no_access", detail: what };
-  if (r.status === 409 || r.status === 422) return { ok: false, code: "conflict", detail: `${what}: ${r.data?.message || r.status}` };
-  return { ok: false, code: "error", detail: `${what}: GitHub said ${r.status}` };
-}
-__name(ghFailure, "ghFailure");
-async function applyUpdate(env2, conn) {
-  const { repo: upstream, branch: upstreamBranch } = upstreamOf(env2);
-  const token = conn.token;
-  const head = await gh(token, "GET", `/repos/${upstream}/commits/${encodeURIComponent(upstreamBranch)}`);
-  if (head.status !== 200 || typeof head.data?.sha !== "string") {
-    const f = ghFailure(head, "upstream commit");
-    return f.ok === false && (f.code === "bad_token" || f.code === "rate_limited") ? f : { ok: false, code: "upstream", detail: "could not read the Paperboy release" };
-  }
-  const pinned = head.data.sha;
-  const info3 = await fetchLatestVersion(env2, pinned);
-  if (!info3) return { ok: false, code: "upstream", detail: "no valid update/version.json in the release" };
-  if (!isNewer(info3.version)) return { ok: false, code: "up_to_date" };
-  let bundleBytes;
-  try {
-    const res = await fetch(`${GITHUB_RAW}/${upstream}/${pinned}/${BUNDLE_PATH}`, { headers: { "User-Agent": USER_AGENT } });
-    if (!res.ok) return { ok: false, code: "upstream", detail: `bundle download failed (${res.status})` };
-    bundleBytes = new Uint8Array(await res.arrayBuffer());
-  } catch (e) {
-    return { ok: false, code: "upstream", detail: "bundle download failed" };
-  }
-  if (await sha256Hex(bundleBytes) !== info3.sha256) return { ok: false, code: "hash_mismatch" };
-  const bundle = safeJson(new TextDecoder().decode(bundleBytes));
-  if (!bundle || bundle.version !== info3.version || !bundle.files || typeof bundle.files !== "object") {
-    return { ok: false, code: "upstream", detail: "bundle does not match version.json" };
-  }
-  const files = {};
-  for (const [path, content] of Object.entries(bundle.files)) if (typeof content === "string") files[path] = content;
-  const repoInfo = await gh(token, "GET", `/repos/${conn.repo}`);
-  if (repoInfo.status !== 200) return ghFailure(repoInfo, "your repository");
-  const branch = String(repoInfo.data?.default_branch || "main");
-  const ref2 = await gh(token, "GET", `/repos/${conn.repo}/git/ref/heads/${encodeURIComponent(branch)}`);
-  if (ref2.status !== 200) return ghFailure(ref2, "your branch");
-  const parent = String(ref2.data?.object?.sha || "");
-  const commit = await gh(token, "GET", `/repos/${conn.repo}/git/commits/${parent}`);
-  if (commit.status !== 200) return ghFailure(commit, "your latest commit");
-  const baseTree = String(commit.data?.tree?.sha || "");
-  const tree = await gh(token, "GET", `/repos/${conn.repo}/git/trees/${baseTree}?recursive=1`);
-  if (tree.status !== 200) return ghFailure(tree, "your files");
-  if (tree.data?.truncated) return { ok: false, code: "error", detail: "your repository is too large to update automatically" };
-  const entries = Array.isArray(tree.data?.tree) ? tree.data.tree : [];
-  let previousManifest = [];
-  const manifestEntry = entries.find((e) => e.path === MANIFEST_PATH && e.type === "blob");
-  if (manifestEntry?.sha) {
-    const blob = await gh(token, "GET", `/repos/${conn.repo}/git/blobs/${manifestEntry.sha}`);
-    if (blob.status === 200 && typeof blob.data?.content === "string") {
-      const parsed = safeJson(atob(blob.data.content.replace(/\s+/g, "")));
-      if (Array.isArray(parsed)) previousManifest = parsed.filter((p) => typeof p === "string");
-    }
-  }
-  const blobShas = {};
-  for (const [path, content] of Object.entries(files)) blobShas[path] = await gitBlobSha(content);
-  const versionText2 = JSON.stringify(info3, null, 2) + "\n";
-  const plan = planUpdate({ files, blobShas, tree: entries, previousManifest, versionText: versionText2 });
-  if (plan.entries.length === 0) return { ok: false, code: "up_to_date" };
-  const newTree = await gh(token, "POST", `/repos/${conn.repo}/git/trees`, { base_tree: baseTree, tree: plan.entries });
-  if (newTree.status !== 201) return ghFailure(newTree, "writing files", "no_access");
-  const newCommit = await gh(token, "POST", `/repos/${conn.repo}/git/commits`, {
-    message: `Update Paperboy to v${info3.version}`,
-    tree: newTree.data.sha,
-    parents: [parent]
-  });
-  if (newCommit.status !== 201) return ghFailure(newCommit, "creating the commit", "no_access");
-  const moved = await gh(token, "PATCH", `/repos/${conn.repo}/git/refs/heads/${encodeURIComponent(branch)}`, {
-    sha: newCommit.data.sha,
-    force: false
-  });
-  if (moved.status !== 200) return ghFailure(moved, "updating your branch", "no_access");
-  return {
-    ok: true,
-    version: info3.version,
-    commit: String(newCommit.data.sha),
-    changed: plan.changed.length,
-    added: plan.added.length,
-    deleted: plan.deleted.length,
-    wranglerChanges: info3.wrangler_changes || []
-  };
-}
-__name(applyUpdate, "applyUpdate");
-async function setPendingUpdate(env2, p) {
-  await env2.PAPER_KV.put(UPDATE_PENDING_KEY, JSON.stringify(p), { expirationTtl: 7 * 86400 });
-}
-__name(setPendingUpdate, "setPendingUpdate");
-function decidePending(p, running, now) {
-  if (!p) return { kind: "none" };
-  if (compareVersions(running, p.target) >= 0) return { kind: "confirm", pending: p };
-  if (now - p.requestedAt > PENDING_GIVE_UP_MS) return { kind: "expire", pending: p };
-  if (!p.hinted && now - p.requestedAt > PENDING_HINT_AFTER_MS) return { kind: "hint", pending: p };
-  return { kind: "none" };
-}
-__name(decidePending, "decidePending");
-async function loadPending(env2) {
-  const raw = await env2.PAPER_KV.get(UPDATE_PENDING_KEY);
-  if (!raw) return null;
-  const p = safeJson(raw);
-  return p && typeof p.target === "string" && typeof p.chatId === "number" ? p : null;
-}
-__name(loadPending, "loadPending");
-async function shouldNotify(env2, info3) {
-  if (!info3 || !isNewer(info3.version)) return false;
-  return await env2.PAPER_KV.get(UPDATE_NOTIFIED_KEY) !== info3.version;
-}
-__name(shouldNotify, "shouldNotify");
-async function markNotified(env2, version2) {
-  await env2.PAPER_KV.put(UPDATE_NOTIFIED_KEY, version2, { expirationTtl: 180 * 86400 });
-}
-__name(markNotified, "markNotified");
-function tokenCreationUrl() {
-  const description = "Lets your Paperboy bot update its own code. Under Repository access choose Only select repositories and pick your Paperboy repository.";
-  return `https://github.com/settings/personal-access-tokens/new?name=Paperboy+updates&description=${encodeURIComponent(description)}&expires_in=366&contents=write`;
-}
-__name(tokenCreationUrl, "tokenCreationUrl");
-
-// src/services/cf_update.ts
-var CF_KEY = "secret:cloudflare_connection";
-var CF_CHOICES_KEY = "update:cf_choices";
-var CF_API = "https://api.cloudflare.com/client/v4";
-var GITHUB_RAW2 = "https://raw.githubusercontent.com";
-var USER_AGENT2 = "paperboy-updater (+https://github.com/mmd-kad/Paper-Boy)";
-var ACCOUNT_RE = /^[0-9a-f]{32}$/;
-var SCRIPT_RE = /^[a-z0-9][a-z0-9_-]{0,62}$/;
-function looksLikeCloudflareToken(text) {
-  return /^[A-Za-z0-9_-]{30,120}$/.test(String(text || "").trim());
-}
-__name(looksLikeCloudflareToken, "looksLikeCloudflareToken");
-function cloudflareTokenUrl() {
-  const perms = encodeURIComponent(JSON.stringify([{ key: "workers_scripts", type: "edit" }]));
-  return `https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=${perms}&accountId=%2A&zoneId=all&name=${encodeURIComponent("Paperboy updates")}`;
-}
-__name(cloudflareTokenUrl, "cloudflareTokenUrl");
-function scriptNameFromOrigin(origin) {
-  try {
-    const host = new URL(String(origin || "")).hostname.toLowerCase();
-    const parts = host.split(".");
-    if (parts.length === 4 && parts[2] === "workers" && parts[3] === "dev" && SCRIPT_RE.test(parts[0])) return parts[0];
-  } catch {
-  }
-  return null;
-}
-__name(scriptNameFromOrigin, "scriptNameFromOrigin");
-async function loadCfConnection(env2) {
-  const t = String(env2.CF_API_TOKEN || "").trim();
-  const a = String(env2.CF_ACCOUNT_ID || "").trim();
-  const s = String(env2.CF_SCRIPT_NAME || "").trim();
-  if (t && ACCOUNT_RE.test(a) && SCRIPT_RE.test(s)) return { token: t, accountId: a, scriptName: s, source: "env" };
-  const raw = await env2.PAPER_KV.get(CF_KEY);
-  if (!raw) return null;
-  try {
-    const c = JSON.parse(raw);
-    if (typeof c.token === "string" && c.token && ACCOUNT_RE.test(c.accountId) && SCRIPT_RE.test(c.scriptName)) {
-      return { token: c.token, accountId: c.accountId, scriptName: c.scriptName, source: "kv" };
-    }
-  } catch {
-  }
-  return null;
-}
-__name(loadCfConnection, "loadCfConnection");
-async function saveCfConnection(env2, c) {
-  await env2.PAPER_KV.put(CF_KEY, JSON.stringify({ ...c, connectedAt: (/* @__PURE__ */ new Date()).toISOString() }));
-}
-__name(saveCfConnection, "saveCfConnection");
-async function deleteCfConnection(env2) {
-  await env2.PAPER_KV.delete(CF_KEY);
-  await env2.PAPER_KV.delete(CF_CHOICES_KEY);
-}
-__name(deleteCfConnection, "deleteCfConnection");
-async function cf(token, method, path, body, contentType) {
-  const headers = { Authorization: `Bearer ${token}`, "User-Agent": USER_AGENT2 };
-  if (contentType) headers["Content-Type"] = contentType;
-  try {
-    const res = await fetch(`${CF_API}${path}`, { method, headers, body: body ?? void 0 });
-    let data = null;
-    try {
-      data = await res.json();
-    } catch {
-      data = null;
-    }
-    return { status: res.status, data };
-  } catch {
-    return { status: 0, data: null };
-  }
-}
-__name(cf, "cf");
-function failure(r) {
-  if (r.status === 401) return "bad_token";
-  if (r.status === 403) return "no_access";
-  if (r.status === 404) return "not_found";
-  if (r.status === 429) return "rate_limited";
-  return "error";
-}
-__name(failure, "failure");
-async function discoverCfTarget(token, origin) {
-  const accounts = await cf(token, "GET", "/accounts?per_page=50");
-  if (accounts.status !== 200 || !Array.isArray(accounts.data?.result)) return { ok: false, code: failure(accounts) };
-  const list = accounts.data.result.filter((a) => typeof a?.id === "string" && ACCOUNT_RE.test(a.id)).slice(0, 5);
-  if (list.length === 0) return { ok: false, code: "none_found" };
-  const guess = scriptNameFromOrigin(origin);
-  const found = [];
-  for (const a of list) {
-    if (guess) {
-      const s = await cf(token, "GET", `/accounts/${a.id}/workers/scripts/${guess}/settings`);
-      if (s.status === 200 && hasPaperKv(s.data?.result)) {
-        found.push({ accountId: a.id, scriptName: guess, label: `${guess} (${String(a.name || a.id).slice(0, 30)})` });
-        continue;
-      }
-      if (s.status === 401) return { ok: false, code: "bad_token" };
-    }
-    const scripts = await cf(token, "GET", `/accounts/${a.id}/workers/scripts`);
-    if (scripts.status === 200 && Array.isArray(scripts.data?.result)) {
-      for (const sc of scripts.data.result.slice(0, 10)) {
-        const name = String(sc?.id || "");
-        if (SCRIPT_RE.test(name) && name !== guess) found.push({ accountId: a.id, scriptName: name, label: `${name} (${String(a.name || a.id).slice(0, 30)})` });
-      }
-    }
-  }
-  const exact = found.filter((f) => f.scriptName === guess);
-  if (exact.length === 1) return { ok: true, accountId: exact[0].accountId, scriptName: exact[0].scriptName };
-  if (found.length === 0) return { ok: false, code: "none_found" };
-  return { ok: true, choose: found.slice(0, 8) };
-}
-__name(discoverCfTarget, "discoverCfTarget");
-function hasPaperKv(settings) {
-  return Array.isArray(settings?.bindings) && settings.bindings.some((b) => b?.name === "PAPER_KV");
-}
-__name(hasPaperKv, "hasPaperKv");
-function buildUploadMetadata(info3, currentSettings) {
-  const bindings = (Array.isArray(currentSettings?.bindings) ? currentSettings.bindings : []).filter((b) => typeof b?.name === "string" && b.name).map((b) => ({ type: "inherit", name: b.name, version_id: "latest" }));
-  const meta = {
-    main_module: info3.main_module || "worker.js",
-    bindings,
-    compatibility_date: info3.compatibility_date || currentSettings?.compatibility_date,
-    compatibility_flags: info3.compatibility_flags ?? currentSettings?.compatibility_flags ?? [],
-    annotations: { "workers/message": `Paperboy ${info3.version} (in-bot update)` }
-  };
-  for (const k of ["observability", "placement"]) {
-    const v = currentSettings?.[k];
-    if (v && typeof v === "object" && Object.keys(v).length) meta[k] = v;
-  }
-  if (Array.isArray(currentSettings?.tail_consumers) && currentSettings.tail_consumers.length) meta.tail_consumers = currentSettings.tail_consumers;
-  if (typeof currentSettings?.logpush === "boolean") meta.logpush = currentSettings.logpush;
-  return meta;
-}
-__name(buildUploadMetadata, "buildUploadMetadata");
-async function applyCloudflareUpdate(env2, conn) {
-  const { repo, branch } = upstreamOf(env2);
-  const info3 = await fetchLatestVersion(env2);
-  if (!info3) return { ok: false, code: "upstream", detail: "no valid update/version.json" };
-  if (!isNewer(info3.version)) return { ok: false, code: "up_to_date" };
-  if (info3.worker !== WORKER_PATH || !info3.worker_sha256) return { ok: false, code: "upstream", detail: "this release has no prebuilt worker" };
-  let bytes;
-  try {
-    const res = await fetch(`${GITHUB_RAW2}/${repo}/${branch}/${WORKER_PATH}`, { headers: { "User-Agent": USER_AGENT2, "Cache-Control": "no-cache" } });
-    if (!res.ok) return { ok: false, code: "upstream", detail: `worker download failed (${res.status})` };
-    bytes = new Uint8Array(await res.arrayBuffer());
-  } catch {
-    return { ok: false, code: "upstream", detail: "worker download failed" };
-  }
-  if (await sha256Hex(bytes) !== info3.worker_sha256) return { ok: false, code: "hash_mismatch" };
-  const base = `/accounts/${conn.accountId}/workers/scripts/${conn.scriptName}`;
-  const settings = await cf(conn.token, "GET", `${base}/settings`);
-  if (settings.status !== 200) return { ok: false, code: failure(settings) };
-  if (!hasPaperKv(settings.data?.result)) return { ok: false, code: "not_this_bot" };
-  const before = await cf(conn.token, "GET", `${base}/schedules`);
-  const crons = before.status === 200 && Array.isArray(before.data?.result?.schedules) ? before.data.result.schedules.filter((s) => typeof s?.cron === "string").map((s) => ({ cron: s.cron })) : [];
-  const form = new FormData();
-  const meta = buildUploadMetadata(info3, settings.data.result);
-  form.append("metadata", new Blob([JSON.stringify(meta)], { type: "application/json" }));
-  const mainModule2 = String(meta.main_module);
-  form.append(mainModule2, new File([bytes], mainModule2, { type: "application/javascript+module" }));
-  const put = await cf(conn.token, "PUT", base, form);
-  if (put.status !== 200 || put.data?.success === false) {
-    const code = failure(put);
-    const msg = Array.isArray(put.data?.errors) && put.data.errors[0]?.message ? String(put.data.errors[0].message).slice(0, 160) : void 0;
-    return { ok: false, code, detail: msg };
-  }
-  let restoredCrons = false;
-  if (crons.length) {
-    const after = await cf(conn.token, "GET", `${base}/schedules`);
-    const now = after.status === 200 && Array.isArray(after.data?.result?.schedules) ? after.data.result.schedules : null;
-    if (now !== null && now.length === 0) {
-      await cf(conn.token, "PUT", `${base}/schedules`, JSON.stringify(crons), "application/json");
-      restoredCrons = true;
-    }
-  }
-  return { ok: true, version: info3.version, restoredCrons };
-}
-__name(applyCloudflareUpdate, "applyCloudflareUpdate");
-function manualWorkerUrl(env2) {
-  const { repo, branch } = upstreamOf(env2);
-  return `https://github.com/${repo}/blob/${branch}/${WORKER_PATH}`;
-}
-__name(manualWorkerUrl, "manualWorkerUrl");
-
 // src/handlers/update_ui.ts
-function updateAvailableScreen(info3, method = "github") {
-  let text = `\u{1F195} <b>${BOT_NAME} ${escapeHtml(info3.version)} is available</b> (you have ${escapeHtml(VERSION)})`;
-  if (info3.notes.length) text += "\n\n" + info3.notes.map((n) => "\u2022 " + escapeHtml(n)).join("\n");
-  if (info3.wrangler_changes?.length) {
-    text += "\n\n<b>One manual step after updating</b> (Cloudflare dashboard \u2192 your Worker \u2192 Settings):\n" + info3.wrangler_changes.map((n) => "\u2022 " + escapeHtml(n)).join("\n");
+function updateAvailableScreen(info, method = "github") {
+  let text = `\u{1F195} <b>${BOT_NAME} ${escapeHtml(info.version)} is available</b> (you have ${escapeHtml(VERSION)})`;
+  if (info.notes.length) text += "\n\n" + info.notes.map((n) => "\u2022 " + escapeHtml(n)).join("\n");
+  if (info.wrangler_changes?.length) {
+    text += "\n\n<b>One manual step after updating</b> (Cloudflare dashboard \u2192 your Worker \u2192 Settings):\n" + info.wrangler_changes.map((n) => "\u2022 " + escapeHtml(n)).join("\n");
   }
   if (method === "notify") {
     return {
@@ -4261,11 +3358,11 @@ function updateAvailableScreen(info3, method = "github") {
   };
 }
 __name(updateAvailableScreen, "updateAvailableScreen");
-async function effectiveUpdateMethod(env2, settings) {
-  const s = settings ?? await loadSettings(env2);
+async function effectiveUpdateMethod(env, settings) {
+  const s = settings ?? await loadSettings(env);
   if (s.updateMethod) return s.updateMethod;
-  if (await loadCfConnection(env2)) return "cloudflare";
-  if (await loadConnection(env2)) return "github";
+  if (await loadCfConnection(env)) return "cloudflare";
+  if (await loadConnection(env)) return "github";
   return "notify";
 }
 __name(effectiveUpdateMethod, "effectiveUpdateMethod");
@@ -4297,7 +3394,7 @@ Now: <b>${escapeHtml(methodLabel(current))}</b>`,
 __name(methodScreen, "methodScreen");
 function cloudflareConnectScreen() {
   return {
-    text: "<b>Create a Cloudflare key once so I can update myself</b>\n\n1. Tap <b>Create key on Cloudflare</b> (you may need to log in). The permission <b>Workers Scripts: Edit</b> and the name are already filled in.\n2. Scroll down, tap <b>Continue to summary</b>, then <b>Create Token</b>.\n3. Copy the token and paste it here. That's the only time: after this, every update is one tap.\n\nIf the page opens empty: <b>Create Token \u2192 Edit Cloudflare Workers</b> template also works.\n\nThe key can edit your Workers, nothing else. I delete your message right away and keep the key only in your own Cloudflare storage. Revoke it any time on that same Cloudflare page, or tap Disconnect in /settings.",
+    text: "<b>Create a Cloudflare key once so I can update myself</b>\n\n1. Tap <b>Create key on Cloudflare</b> (you may need to log in). The permissions (<b>Workers Scripts: Edit</b>, <b>Account Settings: Read</b>) and the name are already filled in.\n2. Scroll down, tap <b>Continue to summary</b>, then <b>Create Token</b>.\n3. Copy the token and paste it here. That's the only time: after this, every update is one tap.\n\nIf the page opens empty: <b>Create Token \u2192 Edit Cloudflare Workers</b> template also works.\n\nThe key can edit your Workers, nothing else. I delete your message right away and keep the key only in your own Cloudflare storage. Revoke it any time on that same Cloudflare page, or tap Disconnect in /settings.",
     keyboard: {
       inline_keyboard: [
         [{ text: "Create key on Cloudflare", url: cloudflareTokenUrl() }],
@@ -4307,11 +3404,11 @@ function cloudflareConnectScreen() {
   };
 }
 __name(cloudflareConnectScreen, "cloudflareConnectScreen");
-function manualStepsText(env2) {
+function manualStepsText(env) {
   return `<b>Updating by hand</b>
 
 <b>No terminal (works for everyone):</b>
-1. Open <a href="${manualWorkerUrl(env2)}">update/worker.js</a> and tap <b>Copy raw file</b>.
+1. Open <a href="${manualWorkerUrl(env)}">update/worker.js</a> and tap <b>Copy raw file</b>.
 2. Cloudflare dashboard \u2192 <b>Workers &amp; Pages</b> \u2192 your bot's Worker \u2192 <b>Edit code</b>.
 3. Select everything in the editor, paste, and tap <b>Deploy</b>.
 Your settings, keys and stored topics stay; they live outside the code.
@@ -4322,8 +3419,8 @@ Your settings, keys and stored topics stay; they live outside the code.
 <i>If you deployed with the Deploy button, Cloudflare also rebuilds from your GitHub copy whenever it changes, and that copy still has the older code. That's harmless unless you push to it; then pull the new version into it first.</i>`;
 }
 __name(manualStepsText, "manualStepsText");
-function versionText(env2) {
-  const { repo, branch } = upstreamOf(env2);
+function versionText(env) {
+  const { repo, branch } = upstreamOf(env);
   return `${BOT_NAME} <b>${escapeHtml(VERSION)}</b>
 Updates come from github.com/${escapeHtml(repo)} (${escapeHtml(branch)}).
 Use /update to check for a newer version.`;
@@ -4341,54 +3438,54 @@ function connectScreen() {
   };
 }
 __name(connectScreen, "connectScreen");
-async function send2(env2, chatId, text, logger, keyboard) {
-  await sendTelegramMessage(env2.TELEGRAM_BOT_TOKEN, chatId, text, logger, keyboard);
+async function send(env, chatId, text, logger, keyboard) {
+  await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, text, logger, keyboard);
 }
-__name(send2, "send");
-async function showUpdateCheck(env2, chatId, logger, edit) {
-  const info3 = await fetchLatestVersion(env2);
+__name(send, "send");
+async function showUpdateCheck(env, chatId, logger, edit) {
+  const info = await fetchLatestVersion(env);
   let screen;
-  if (!info3) {
+  if (!info) {
     screen = { text: "I couldn't reach the update server just now. Try /update again in a few minutes." };
-  } else if (!isNewer(info3.version)) {
+  } else if (!isNewer(info.version)) {
     screen = { text: `\u2705 You're on the latest version (<b>${escapeHtml(VERSION)}</b>).` };
   } else {
-    screen = updateAvailableScreen(info3, await effectiveUpdateMethod(env2));
-    await markNotified(env2, info3.version);
+    screen = updateAvailableScreen(info, await effectiveUpdateMethod(env));
+    await markNotified(env, info.version);
   }
-  if (edit) await editMessage(env2, chatId, edit.messageId, screen.text, screen.keyboard, logger);
-  else await send2(env2, chatId, screen.text, logger, screen.keyboard);
+  if (edit) await editMessage(env, chatId, edit.messageId, screen.text, screen.keyboard, logger);
+  else await send(env, chatId, screen.text, logger, screen.keyboard);
 }
 __name(showUpdateCheck, "showUpdateCheck");
-async function notifyIfUpdateAvailable(env2, chatId, logger) {
+async function notifyIfUpdateAvailable(env, chatId, logger) {
   if (!chatId) return;
-  const info3 = await fetchLatestVersion(env2);
-  if (!await shouldNotify(env2, info3)) return;
-  const screen = updateAvailableScreen(info3, await effectiveUpdateMethod(env2));
-  await send2(env2, chatId, screen.text, logger, screen.keyboard);
-  await markNotified(env2, info3.version);
-  logger.info(`update notice sent for ${info3.version}`);
+  const info = await fetchLatestVersion(env);
+  if (!await shouldNotify(env, info)) return;
+  const screen = updateAvailableScreen(info, await effectiveUpdateMethod(env));
+  await send(env, chatId, screen.text, logger, screen.keyboard);
+  await markNotified(env, info.version);
+  logger.info(`update notice sent for ${info.version}`);
 }
 __name(notifyIfUpdateAvailable, "notifyIfUpdateAvailable");
-async function checkPendingUpdate(env2, logger, now = Date.now()) {
-  const pending = await loadPending(env2);
+async function checkPendingUpdate(env, logger, now = Date.now()) {
+  const pending = await loadPending(env);
   const action = decidePending(pending, VERSION, now);
   if (action.kind === "none") return;
   if (action.kind === "confirm") {
-    await env2.PAPER_KV.delete(UPDATE_PENDING_KEY);
-    await send2(env2, action.pending.chatId, `\u2705 ${BOT_NAME} is now running <b>${escapeHtml(VERSION)}</b>.`, logger);
+    await env.PAPER_KV.delete(UPDATE_PENDING_KEY);
+    await send(env, action.pending.chatId, `\u2705 ${BOT_NAME} is now running <b>${escapeHtml(VERSION)}</b>.`, logger);
   } else if (action.kind === "hint" && action.pending.method === "cloudflare") {
-    await setPendingUpdate(env2, { ...action.pending, hinted: true });
-    await send2(
-      env2,
+    await setPendingUpdate(env, { ...action.pending, hinted: true });
+    await send(
+      env,
       action.pending.chatId,
       `I uploaded version ${escapeHtml(action.pending.target)}, but I'm still running ${escapeHtml(VERSION)}. Something may have redeployed the old code (for example a build from your GitHub copy). Tap /update to try again, or see the manual steps there.`,
       logger
     );
   } else if (action.kind === "hint") {
-    await setPendingUpdate(env2, { ...action.pending, hinted: true });
-    await send2(
-      env2,
+    await setPendingUpdate(env, { ...action.pending, hinted: true });
+    await send(
+      env,
       action.pending.chatId,
       `I'm still running ${escapeHtml(VERSION)}, although version ${escapeHtml(action.pending.target)} was written to your GitHub repository.
 
@@ -4397,43 +3494,43 @@ If you set me up from a terminal, your Worker isn't linked to GitHub: run <code>
       logger
     );
   } else {
-    await env2.PAPER_KV.delete(UPDATE_PENDING_KEY);
+    await env.PAPER_KV.delete(UPDATE_PENDING_KEY);
   }
 }
 __name(checkPendingUpdate, "checkPendingUpdate");
-async function runUpdate(env2, chatId, logger) {
-  const method = await effectiveUpdateMethod(env2);
-  if (method === "cloudflare") return runCloudflareUpdate(env2, chatId, logger);
+async function runUpdate(env, chatId, logger) {
+  const method = await effectiveUpdateMethod(env);
+  if (method === "cloudflare") return runCloudflareUpdate(env, chatId, logger);
   if (method === "notify") {
-    await send2(env2, chatId, manualStepsText(env2), logger, {
+    await send(env, chatId, manualStepsText(env), logger, {
       inline_keyboard: [[{ text: "\u26A1 Set up one-tap updates", callback_data: "u|m" }]]
     });
     return;
   }
-  const conn = await loadConnection(env2);
+  const conn = await loadConnection(env);
   if (!conn) {
-    await updateSettings(env2, { awaiting: "github_token" });
+    await updateSettings(env, { awaiting: "github_token" });
     const s = connectScreen();
-    await send2(env2, chatId, s.text, logger, s.keyboard);
+    await send(env, chatId, s.text, logger, s.keyboard);
     return;
   }
-  await send2(env2, chatId, "\u23F3 Updating\u2026 this takes a few seconds.", logger);
+  await send(env, chatId, "\u23F3 Updating\u2026 this takes a few seconds.", logger);
   let result;
   try {
-    result = await applyUpdate(env2, conn);
+    result = await applyUpdate(env, conn);
   } catch (e) {
     logger.error(`update failed: ${redactSecrets(String(e))}`);
     result = { ok: false, code: "error", detail: "unexpected error" };
   }
   if (result.ok) {
-    await setPendingUpdate(env2, { target: result.version, from: VERSION, requestedAt: Date.now(), chatId });
+    await setPendingUpdate(env, { target: result.version, from: VERSION, requestedAt: Date.now(), chatId });
     let text = `\u2705 <b>Updated to ${escapeHtml(result.version)}</b> in your GitHub repository (${result.changed} changed, ${result.added} new, ${result.deleted} removed).
 
 Cloudflare is rebuilding your bot; it takes a minute or two. I'll tell you when the new version is running.`;
     if (result.wranglerChanges.length) {
       text += "\n\n<b>One manual step:</b>\n" + result.wranglerChanges.map((n) => "\u2022 " + escapeHtml(n)).join("\n");
     }
-    await send2(env2, chatId, text, logger);
+    await send(env, chatId, text, logger);
     logger.info(`update committed: ${VERSION} -> ${result.version}`);
     return;
   }
@@ -4449,33 +3546,33 @@ Cloudflare is rebuilding your bot; it takes a minute or two. I'll tell you when 
     error: "Something went wrong while updating. Nothing was changed."
   };
   if (result.code === "bad_token" || result.code === "not_found") {
-    if (conn.source === "kv") await deleteConnection(env2);
+    if (conn.source === "kv") await deleteConnection(env);
   }
   const extra = result.code === "error" && result.detail ? ` (${escapeHtml(result.detail)})` : "";
-  await send2(env2, chatId, (messages[result.code] || messages.error) + extra, logger);
+  await send(env, chatId, (messages[result.code] || messages.error) + extra, logger);
   logger.warn(`update not applied: ${result.code}`);
 }
 __name(runUpdate, "runUpdate");
-async function runCloudflareUpdate(env2, chatId, logger) {
-  const conn = await loadCfConnection(env2);
+async function runCloudflareUpdate(env, chatId, logger) {
+  const conn = await loadCfConnection(env);
   if (!conn) {
-    await updateSettings(env2, { awaiting: "cloudflare_token" });
+    await updateSettings(env, { awaiting: "cloudflare_token" });
     const s = cloudflareConnectScreen();
-    await send2(env2, chatId, s.text, logger, s.keyboard);
+    await send(env, chatId, s.text, logger, s.keyboard);
     return;
   }
-  await send2(env2, chatId, "\u23F3 Updating\u2026 this takes a few seconds.", logger);
+  await send(env, chatId, "\u23F3 Updating\u2026 this takes a few seconds.", logger);
   let result;
   try {
-    result = await applyCloudflareUpdate(env2, conn);
+    result = await applyCloudflareUpdate(env, conn);
   } catch (e) {
     logger.error(`cloudflare update failed: ${redactSecrets(String(e))}`);
     result = { ok: false, code: "error", detail: "unexpected error" };
   }
   if (result.ok) {
-    await setPendingUpdate(env2, { method: "cloudflare", target: result.version, from: VERSION, requestedAt: Date.now(), chatId });
-    await send2(
-      env2,
+    await setPendingUpdate(env, { method: "cloudflare", target: result.version, from: VERSION, requestedAt: Date.now(), chatId });
+    await send(
+      env,
       chatId,
       `\u2705 <b>Version ${escapeHtml(result.version)} is installed.</b> It takes effect within a few seconds; I'll confirm on my next message.` + (result.restoredCrons ? "\n<i>I also put your schedule back.</i>" : ""),
       logger
@@ -4495,24 +3592,24 @@ async function runCloudflareUpdate(env2, chatId, logger) {
     error: "Something went wrong while updating. Nothing was changed."
   };
   if ((result.code === "bad_token" || result.code === "not_found" || result.code === "not_this_bot") && conn.source === "kv") {
-    await deleteCfConnection(env2);
+    await deleteCfConnection(env);
   }
   const extra = result.code === "error" && result.detail ? ` (${escapeHtml(result.detail)})` : "";
-  await send2(env2, chatId, (messages[result.code] || messages.error) + extra, logger);
+  await send(env, chatId, (messages[result.code] || messages.error) + extra, logger);
   logger.warn(`cloudflare update not applied: ${result.code}`);
 }
 __name(runCloudflareUpdate, "runCloudflareUpdate");
-async function handleCloudflareTokenMessage(env2, message, logger) {
+async function handleCloudflareTokenMessage(env, message, logger) {
   const chatId = message.chat.id;
   const token = String(message.text || "").trim();
-  await callTelegram(env2.TELEGRAM_BOT_TOKEN, "deleteMessage", { chat_id: chatId, message_id: message.message_id });
+  await callTelegram(env.TELEGRAM_BOT_TOKEN, "deleteMessage", { chat_id: chatId, message_id: message.message_id });
   if (!looksLikeCloudflareToken(token)) {
-    await send2(env2, chatId, "That doesn't look like a Cloudflare API token. Paste it again, or tap Cancel.", logger, {
+    await send(env, chatId, "That doesn't look like a Cloudflare API token. Paste it again, or tap Cancel.", logger, {
       inline_keyboard: [[{ text: "Cancel", callback_data: "u|cancel" }]]
     });
     return;
   }
-  const found = await discoverCfTarget(token, await env2.PAPER_KV.get(ORIGIN_KEY));
+  const found = await discoverCfTarget(token, await env.PAPER_KV.get(ORIGIN_KEY));
   if (!found.ok) {
     const why = {
       bad_token: "Cloudflare didn't accept that key. Copy it again (it's shown only once; create a new one if needed).",
@@ -4522,12 +3619,12 @@ async function handleCloudflareTokenMessage(env2, message, logger) {
       not_found: "That key can't see this bot's Worker. Paste a key for the right account.",
       error: "I couldn't talk to Cloudflare just now. Try again in a few minutes."
     };
-    await send2(env2, chatId, why[found.code] || why.error, logger);
+    await send(env, chatId, why[found.code] || why.error, logger);
     return;
   }
   if ("choose" in found) {
-    await env2.PAPER_KV.put(CF_CHOICES_KEY, JSON.stringify({ token, choices: found.choose }), { expirationTtl: 600 });
-    await send2(env2, chatId, "Which Worker is this bot?", logger, {
+    await env.PAPER_KV.put(CF_CHOICES_KEY, JSON.stringify({ token, choices: found.choose }), { expirationTtl: 600 });
+    await send(env, chatId, "Which Worker is this bot?", logger, {
       inline_keyboard: [
         ...found.choose.map((c, i) => [{ text: c.label, callback_data: `u|cfw|${i}` }]),
         [{ text: "Cancel", callback_data: "u|cancel" }]
@@ -4535,25 +3632,25 @@ async function handleCloudflareTokenMessage(env2, message, logger) {
     });
     return;
   }
-  await finishCfConnect(env2, chatId, token, found.accountId, found.scriptName, logger);
+  await finishCfConnect(env, chatId, token, found.accountId, found.scriptName, logger);
 }
 __name(handleCloudflareTokenMessage, "handleCloudflareTokenMessage");
-async function finishCfConnect(env2, chatId, token, accountId, scriptName, logger) {
-  await saveCfConnection(env2, { token, accountId, scriptName });
-  await env2.PAPER_KV.delete(CF_CHOICES_KEY);
-  await updateSettings(env2, { awaiting: void 0, updateMethod: "cloudflare" });
-  await send2(env2, chatId, `\u{1F511} Connected to your Worker <b>${escapeHtml(scriptName)}</b>. Updates are now one tap.`, logger);
+async function finishCfConnect(env, chatId, token, accountId, scriptName, logger) {
+  await saveCfConnection(env, { token, accountId, scriptName });
+  await env.PAPER_KV.delete(CF_CHOICES_KEY);
+  await updateSettings(env, { awaiting: void 0, updateMethod: "cloudflare" });
+  await send(env, chatId, `\u{1F511} Connected to your Worker <b>${escapeHtml(scriptName)}</b>. Updates are now one tap.`, logger);
   logger.info("Cloudflare connected for updates");
-  const info3 = await fetchLatestVersion(env2);
-  if (info3 && isNewer(info3.version)) await runCloudflareUpdate(env2, chatId, logger);
+  const info = await fetchLatestVersion(env);
+  if (info && isNewer(info.version)) await runCloudflareUpdate(env, chatId, logger);
 }
 __name(finishCfConnect, "finishCfConnect");
-async function handleTokenMessage(env2, message, logger) {
+async function handleTokenMessage(env, message, logger) {
   const chatId = message.chat.id;
   const token = String(message.text || "").trim();
-  await callTelegram(env2.TELEGRAM_BOT_TOKEN, "deleteMessage", { chat_id: chatId, message_id: message.message_id });
+  await callTelegram(env.TELEGRAM_BOT_TOKEN, "deleteMessage", { chat_id: chatId, message_id: message.message_id });
   if (!looksLikeGitHubToken(token)) {
-    await send2(env2, chatId, "That doesn't look like a GitHub token (they start with <code>github_pat_</code>). Paste it again, or tap Cancel.", logger);
+    await send(env, chatId, "That doesn't look like a GitHub token (they start with <code>github_pat_</code>). Paste it again, or tap Cancel.", logger);
     return;
   }
   const found = await discoverRepos(token);
@@ -4564,12 +3661,12 @@ async function handleTokenMessage(env2, message, logger) {
       none_found: "That token can't see a Paperboy repository. When creating it, choose <b>Only select repositories</b> and pick the repository Cloudflare created for your bot.",
       error: "I couldn't talk to GitHub just now. Try again in a few minutes."
     };
-    await send2(env2, chatId, why[found.code] || why.error, logger);
+    await send(env, chatId, why[found.code] || why.error, logger);
     return;
   }
   if (found.repos.length > 1) {
-    await env2.PAPER_KV.put(REPO_CHOICES_KEY, JSON.stringify({ token, repos: found.repos }), { expirationTtl: 600 });
-    await send2(env2, chatId, "Which repository is this bot's code?", logger, {
+    await env.PAPER_KV.put(REPO_CHOICES_KEY, JSON.stringify({ token, repos: found.repos }), { expirationTtl: 600 });
+    await send(env, chatId, "Which repository is this bot's code?", logger, {
       inline_keyboard: [
         ...found.repos.map((r, i) => [{ text: r, callback_data: `u|repo|${i}` }]),
         [{ text: "Cancel", callback_data: "u|cancel" }]
@@ -4577,78 +3674,78 @@ async function handleTokenMessage(env2, message, logger) {
     });
     return;
   }
-  await finishConnect(env2, chatId, token, found.repos[0], logger);
+  await finishConnect(env, chatId, token, found.repos[0], logger);
 }
 __name(handleTokenMessage, "handleTokenMessage");
-async function finishConnect(env2, chatId, token, repo, logger) {
+async function finishConnect(env, chatId, token, repo, logger) {
   const write = await checkWriteAccess(token, repo);
   if (write !== "ok") {
     const why = write === "bad_token" ? "GitHub didn't accept that token." : write === "rate_limited" ? "GitHub is rate limiting requests right now. Try again in an hour." : `The token can read <b>${escapeHtml(repo)}</b> but can't write to it. Create one with <b>Contents: Read and write</b> and paste it again.`;
-    await send2(env2, chatId, why, logger);
+    await send(env, chatId, why, logger);
     return;
   }
-  await saveConnection(env2, token, repo);
-  await env2.PAPER_KV.delete(REPO_CHOICES_KEY);
-  await updateSettings(env2, { awaiting: void 0, updateMethod: "github" });
-  await send2(env2, chatId, `\u{1F517} Connected to <b>${escapeHtml(repo)}</b>.`, logger);
+  await saveConnection(env, token, repo);
+  await env.PAPER_KV.delete(REPO_CHOICES_KEY);
+  await updateSettings(env, { awaiting: void 0, updateMethod: "github" });
+  await send(env, chatId, `\u{1F517} Connected to <b>${escapeHtml(repo)}</b>.`, logger);
   logger.info("GitHub connected for updates");
-  await runUpdate(env2, chatId, logger);
+  await runUpdate(env, chatId, logger);
 }
 __name(finishConnect, "finishConnect");
-async function handleUpdateCallback(env2, query, parts, settings, logger) {
+async function handleUpdateCallback(env, query, parts, settings, logger) {
   const chatId = query.message?.chat?.id;
   const messageId = query.message?.message_id;
   const action = parts[1];
   if (!chatId) {
-    await answerCallbackQuery(env2, query.id, "That message is too old.", logger);
+    await answerCallbackQuery(env, query.id, "That message is too old.", logger);
     return new Response("OK");
   }
   if (action === "check") {
-    await answerCallbackQuery(env2, query.id, "Checking\u2026", logger);
-    await showUpdateCheck(env2, chatId, logger, messageId ? { messageId } : void 0);
+    await answerCallbackQuery(env, query.id, "Checking\u2026", logger);
+    await showUpdateCheck(env, chatId, logger, messageId ? { messageId } : void 0);
   } else if (action === "go") {
-    await answerCallbackQuery(env2, query.id, "", logger);
-    if (messageId) await callTelegram(env2.TELEGRAM_BOT_TOKEN, "editMessageReplyMarkup", { chat_id: chatId, message_id: messageId, reply_markup: { inline_keyboard: [] } });
-    await runUpdate(env2, chatId, logger);
+    await answerCallbackQuery(env, query.id, "", logger);
+    if (messageId) await callTelegram(env.TELEGRAM_BOT_TOKEN, "editMessageReplyMarkup", { chat_id: chatId, message_id: messageId, reply_markup: { inline_keyboard: [] } });
+    await runUpdate(env, chatId, logger);
   } else if (action === "later") {
-    await answerCallbackQuery(env2, query.id, "OK \u2014 /update any time.", logger);
-    if (messageId) await callTelegram(env2.TELEGRAM_BOT_TOKEN, "editMessageReplyMarkup", { chat_id: chatId, message_id: messageId, reply_markup: { inline_keyboard: [] } });
+    await answerCallbackQuery(env, query.id, "OK \u2014 /update any time.", logger);
+    if (messageId) await callTelegram(env.TELEGRAM_BOT_TOKEN, "editMessageReplyMarkup", { chat_id: chatId, message_id: messageId, reply_markup: { inline_keyboard: [] } });
   } else if (action === "m" && !parts[2]) {
-    await answerCallbackQuery(env2, query.id, "", logger);
-    const s = methodScreen(await effectiveUpdateMethod(env2, settings));
-    await send2(env2, chatId, s.text, logger, s.keyboard);
+    await answerCallbackQuery(env, query.id, "", logger);
+    const s = methodScreen(await effectiveUpdateMethod(env, settings));
+    await send(env, chatId, s.text, logger, s.keyboard);
   } else if (action === "m") {
     const m = parts[2];
-    await answerCallbackQuery(env2, query.id, "", logger);
+    await answerCallbackQuery(env, query.id, "", logger);
     if (m === "cloudflare") {
-      if (await loadCfConnection(env2)) {
-        await updateSettings(env2, { updateMethod: "cloudflare", awaiting: void 0 });
-        await send2(env2, chatId, "\u2705 Updates: one tap with your Cloudflare key.", logger);
+      if (await loadCfConnection(env)) {
+        await updateSettings(env, { updateMethod: "cloudflare", awaiting: void 0 });
+        await send(env, chatId, "\u2705 Updates: one tap with your Cloudflare key.", logger);
       } else {
-        await updateSettings(env2, { awaiting: "cloudflare_token" });
+        await updateSettings(env, { awaiting: "cloudflare_token" });
         const s = cloudflareConnectScreen();
-        await send2(env2, chatId, s.text, logger, s.keyboard);
+        await send(env, chatId, s.text, logger, s.keyboard);
       }
     } else if (m === "github") {
-      if (await loadConnection(env2)) {
-        await updateSettings(env2, { updateMethod: "github", awaiting: void 0 });
-        await send2(env2, chatId, "\u2705 Updates: one tap through your GitHub copy.", logger);
+      if (await loadConnection(env)) {
+        await updateSettings(env, { updateMethod: "github", awaiting: void 0 });
+        await send(env, chatId, "\u2705 Updates: one tap through your GitHub copy.", logger);
       } else {
-        await updateSettings(env2, { awaiting: "github_token" });
+        await updateSettings(env, { awaiting: "github_token" });
         const s = connectScreen();
-        await send2(env2, chatId, s.text, logger, s.keyboard);
+        await send(env, chatId, s.text, logger, s.keyboard);
       }
     } else if (m === "notify") {
-      await updateSettings(env2, { updateMethod: "notify", awaiting: void 0 });
-      await send2(env2, chatId, "\u2705 Updates: I'll just tell you when there's a new version.\n\n" + manualStepsText(env2), logger);
+      await updateSettings(env, { updateMethod: "notify", awaiting: void 0 });
+      await send(env, chatId, "\u2705 Updates: I'll just tell you when there's a new version.\n\n" + manualStepsText(env), logger);
     } else {
-      await send2(env2, chatId, "Unknown choice.", logger);
+      await send(env, chatId, "Unknown choice.", logger);
     }
   } else if (action === "manual") {
-    await answerCallbackQuery(env2, query.id, "", logger);
-    await send2(env2, chatId, manualStepsText(env2), logger);
+    await answerCallbackQuery(env, query.id, "", logger);
+    await send(env, chatId, manualStepsText(env), logger);
   } else if (action === "cfw") {
-    const raw = await env2.PAPER_KV.get(CF_CHOICES_KEY);
+    const raw = await env.PAPER_KV.get(CF_CHOICES_KEY);
     let choice = null;
     try {
       choice = raw ? JSON.parse(raw) : null;
@@ -4656,60 +3753,60 @@ async function handleUpdateCallback(env2, query, parts, settings, logger) {
       choice = null;
     }
     const pick = choice?.choices?.[Number(parts[2])];
-    await answerCallbackQuery(env2, query.id, pick ? "" : "Too late \u2014 paste the key again.", logger);
-    if (pick && typeof choice.token === "string") await finishCfConnect(env2, chatId, choice.token, pick.accountId, pick.scriptName, logger);
+    await answerCallbackQuery(env, query.id, pick ? "" : "Too late \u2014 paste the key again.", logger);
+    if (pick && typeof choice.token === "string") await finishCfConnect(env, chatId, choice.token, pick.accountId, pick.scriptName, logger);
   } else if (action === "cfdisconnect") {
-    const conn = await loadCfConnection(env2);
-    await deleteCfConnection(env2);
-    if (settings.updateMethod === "cloudflare") await updateSettings(env2, { updateMethod: "notify" });
-    await answerCallbackQuery(env2, query.id, "Disconnected", logger);
-    await send2(
-      env2,
+    const conn = await loadCfConnection(env);
+    await deleteCfConnection(env);
+    if (settings.updateMethod === "cloudflare") await updateSettings(env, { updateMethod: "notify" });
+    await answerCallbackQuery(env, query.id, "Disconnected", logger);
+    await send(
+      env,
       chatId,
       conn?.source === "env" ? "The key comes from the CF_API_TOKEN secret; remove it in the Cloudflare dashboard to disconnect fully." : "Cloudflare key deleted from storage. Also revoke it on Cloudflare: My Profile \u2192 API Tokens \u2192 Paperboy updates \u2192 Delete.",
       logger
     );
   } else if (action === "cancel") {
-    await env2.PAPER_KV.delete(REPO_CHOICES_KEY);
-    await env2.PAPER_KV.delete(CF_CHOICES_KEY);
-    if (settings.awaiting === "github_token" || settings.awaiting === "cloudflare_token") await updateSettings(env2, { awaiting: void 0 });
-    await answerCallbackQuery(env2, query.id, "Cancelled", logger);
-    if (messageId) await editMessage(env2, chatId, messageId, "Cancelled. Use /update when you want to try again.", void 0, logger);
+    await env.PAPER_KV.delete(REPO_CHOICES_KEY);
+    await env.PAPER_KV.delete(CF_CHOICES_KEY);
+    if (settings.awaiting === "github_token" || settings.awaiting === "cloudflare_token") await updateSettings(env, { awaiting: void 0 });
+    await answerCallbackQuery(env, query.id, "Cancelled", logger);
+    if (messageId) await editMessage(env, chatId, messageId, "Cancelled. Use /update when you want to try again.", void 0, logger);
   } else if (action === "repo") {
-    const raw = await env2.PAPER_KV.get(REPO_CHOICES_KEY);
+    const raw = await env.PAPER_KV.get(REPO_CHOICES_KEY);
     const choice = raw ? JSON.parse(raw) : null;
     const repo = choice?.repos?.[Number(parts[2])];
-    await answerCallbackQuery(env2, query.id, repo ? "" : "Too late \u2014 paste the token again.", logger);
-    if (repo && typeof choice.token === "string") await finishConnect(env2, chatId, choice.token, repo, logger);
+    await answerCallbackQuery(env, query.id, repo ? "" : "Too late \u2014 paste the token again.", logger);
+    if (repo && typeof choice.token === "string") await finishConnect(env, chatId, choice.token, repo, logger);
   } else if (action === "disconnect") {
-    const conn = await loadConnection(env2);
-    await deleteConnection(env2);
-    if (settings.updateMethod === "github") await updateSettings(env2, { updateMethod: "notify" });
-    await answerCallbackQuery(env2, query.id, "Disconnected", logger);
+    const conn = await loadConnection(env);
+    await deleteConnection(env);
+    if (settings.updateMethod === "github") await updateSettings(env, { updateMethod: "notify" });
+    await answerCallbackQuery(env, query.id, "Disconnected", logger);
     const note = conn?.source === "env" ? "The token comes from the GITHUB_TOKEN secret; remove it in the Cloudflare dashboard to disconnect fully." : "GitHub disconnected. I deleted the token from storage; you can also delete it on GitHub (Settings \u2192 Developer settings \u2192 Personal access tokens).";
-    await send2(env2, chatId, note, logger);
+    await send(env, chatId, note, logger);
   } else {
-    await answerCallbackQuery(env2, query.id, "Unknown action.", logger);
+    await answerCallbackQuery(env, query.id, "Unknown action.", logger);
   }
   return new Response("OK");
 }
 __name(handleUpdateCallback, "handleUpdateCallback");
-async function updateMenuRows(env2) {
-  const method = await effectiveUpdateMethod(env2);
+async function updateMenuRows(env) {
+  const method = await effectiveUpdateMethod(env);
   const rows = [
     [{ text: "\u2B06\uFE0F Check for updates", callback_data: "u|check" }],
     [{ text: `Updates: ${methodLabel(method)}`, callback_data: "u|m" }]
   ];
-  if (await loadCfConnection(env2)) rows.push([{ text: "Disconnect Cloudflare key", callback_data: "u|cfdisconnect" }]);
-  if (await loadConnection(env2)) rows.push([{ text: "Disconnect GitHub", callback_data: "u|disconnect" }]);
+  if (await loadCfConnection(env)) rows.push([{ text: "Disconnect Cloudflare key", callback_data: "u|cfdisconnect" }]);
+  if (await loadConnection(env)) rows.push([{ text: "Disconnect GitHub", callback_data: "u|disconnect" }]);
   return rows;
 }
 __name(updateMenuRows, "updateMenuRows");
 
 // src/handlers/telegram.ts
 var warnedNoOperators = false;
-function isAuthorizedUser(env2, userId, logger, ownerId) {
-  const ids = operatorIds(env2, ownerId);
+function isAuthorizedUser(env, userId, logger, ownerId) {
+  const ids = operatorIds(env, ownerId);
   if (ids.length === 0) {
     if (!warnedNoOperators) {
       logger?.warn("No owner yet: open /setup on the Worker and claim the bot. Every command is ignored until then.");
@@ -4763,12 +3860,12 @@ function botCommandList() {
   return BOT_COMMANDS.map((c) => ({ command: c.command, description: c.description }));
 }
 __name(botCommandList, "botCommandList");
-async function getDeliveryTarget(env2) {
-  return resolveDeliveryTarget(await loadSettings(env2), env2);
+async function getDeliveryTarget(env) {
+  return resolveDeliveryTarget(await loadSettings(env), env);
 }
 __name(getDeliveryTarget, "getDeliveryTarget");
-async function sendPaperToChats(env2, paper, logger, target) {
-  const destination = target === void 0 ? await getDeliveryTarget(env2) : target;
+async function sendPaperToChats(env, paper, logger, target) {
+  const destination = target === void 0 ? await getDeliveryTarget(env) : target;
   if (!destination) {
     logger.warn("No delivery target: the bot has no owner yet (open /setup) and no channel is configured");
     return { sent: 0, failed: 1 };
@@ -4786,7 +3883,7 @@ async function sendPaperToChats(env2, paper, logger, target) {
     ]]
   };
   try {
-    const result = await sendTelegramMessage(env2.TELEGRAM_BOT_TOKEN, chatId, message, logger, keyboard);
+    const result = await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, message, logger, keyboard);
     if (result.ok) {
       sent++;
       logger.debug(`Sent paper "${paper.title}" to ${destination.kind} ${chatId}`);
@@ -4801,9 +3898,9 @@ async function sendPaperToChats(env2, paper, logger, target) {
   return { sent, failed };
 }
 __name(sendPaperToChats, "sendPaperToChats");
-async function markVote(env2, chatId, messageId, vote, logger) {
+async function markVote(env, chatId, messageId, vote, logger) {
   try {
-    await fetch(`${TELEGRAM_API_BASE}${env2.TELEGRAM_BOT_TOKEN}/editMessageReplyMarkup`, {
+    await fetch(`${TELEGRAM_API_BASE}${env.TELEGRAM_BOT_TOKEN}/editMessageReplyMarkup`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -4819,7 +3916,7 @@ async function markVote(env2, chatId, messageId, vote, logger) {
   }
 }
 __name(markVote, "markVote");
-async function sendChunked(env2, chatId, text, logger) {
+async function sendChunked(env, chatId, text, logger) {
   const LIMIT = 3800;
   const parts = [];
   let current = "";
@@ -4834,23 +3931,23 @@ async function sendChunked(env2, chatId, text, logger) {
   }
   if (current) parts.push(current);
   for (const part of parts) {
-    await sendTelegramMessage(env2.TELEGRAM_BOT_TOKEN, chatId, part, logger);
+    await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, part, logger);
     await sleep(400);
   }
 }
 __name(sendChunked, "sendChunked");
-async function downloadTelegramFile(env2, fileId, logger) {
+async function downloadTelegramFile(env, fileId, logger) {
   try {
     const infoResponse = await fetch(
-      `${TELEGRAM_API_BASE}${env2.TELEGRAM_BOT_TOKEN}/getFile?file_id=${encodeURIComponent(fileId)}`
+      `${TELEGRAM_API_BASE}${env.TELEGRAM_BOT_TOKEN}/getFile?file_id=${encodeURIComponent(fileId)}`
     );
-    const info3 = await infoResponse.json();
-    if (!info3.ok || !info3.result?.file_path) {
-      logger.error(`getFile failed: ${info3.description || "no file_path"}`);
+    const info = await infoResponse.json();
+    if (!info.ok || !info.result?.file_path) {
+      logger.error(`getFile failed: ${info.description || "no file_path"}`);
       return null;
     }
     const fileResponse = await fetch(
-      `https://api.telegram.org/file/bot${env2.TELEGRAM_BOT_TOKEN}/${info3.result.file_path}`
+      `https://api.telegram.org/file/bot${env.TELEGRAM_BOT_TOKEN}/${info.result.file_path}`
     );
     if (!fileResponse.ok) {
       logger.error(`download failed: HTTP ${fileResponse.status}`);
@@ -4863,13 +3960,13 @@ async function downloadTelegramFile(env2, fileId, logger) {
   }
 }
 __name(downloadTelegramFile, "downloadTelegramFile");
-async function sendDocument(env2, chatId, filename, content, caption, logger) {
+async function sendDocument(env, chatId, filename, content, caption, logger) {
   try {
     const form = new FormData();
     form.append("chat_id", String(chatId));
     form.append("caption", caption);
     form.append("document", new Blob([content], { type: "text/plain" }), filename);
-    const response = await fetch(`${TELEGRAM_API_BASE}${env2.TELEGRAM_BOT_TOKEN}/sendDocument`, {
+    const response = await fetch(`${TELEGRAM_API_BASE}${env.TELEGRAM_BOT_TOKEN}/sendDocument`, {
       method: "POST",
       body: form
     });
@@ -4880,28 +3977,28 @@ async function sendDocument(env2, chatId, filename, content, caption, logger) {
   }
 }
 __name(sendDocument, "sendDocument");
-async function renderReviewCard(env2, query, index, logger) {
-  const list = await getReviewList(env2);
+async function renderReviewCard(env, query, index, logger) {
+  const list = await getReviewList(env);
   const total = list.entries.length;
   if (total === 0) {
-    await answerCallbackQuery(env2, query.id, "The review queue is empty.", logger);
+    await answerCallbackQuery(env, query.id, "The review queue is empty.", logger);
     return new Response("OK");
   }
   const clamped = Math.max(0, Math.min(index, total - 1));
   const entry = list.entries[clamped];
   const card = buildReviewCard(entry, clamped, total, "");
   const body = formatPaperMessage(entry);
-  await editMessage(env2, query.message.chat.id, query.message.message_id, card.header + "\n\n" + body, card.keyboard, logger);
-  await answerCallbackQuery(env2, query.id, `${clamped + 1}/${total}`, logger);
+  await editMessage(env, query.message.chat.id, query.message.message_id, card.header + "\n\n" + body, card.keyboard, logger);
+  await answerCallbackQuery(env, query.id, `${clamped + 1}/${total}`, logger);
   return new Response("OK");
 }
 __name(renderReviewCard, "renderReviewCard");
-async function voteReviewCard(env2, query, approve, index, logger) {
-  const list = await getReviewList(env2);
+async function voteReviewCard(env, query, approve, index, logger) {
+  const list = await getReviewList(env);
   const total = list.entries.length;
   const entry = list.entries[index];
   if (!entry) {
-    await answerCallbackQuery(env2, query.id, "That card is no longer available.", logger);
+    await answerCallbackQuery(env, query.id, "That card is no longer available.", logger);
     return new Response("OK");
   }
   const chatId = query.message.chat.id;
@@ -4910,7 +4007,7 @@ async function voteReviewCard(env2, query, approve, index, logger) {
     logger.info(`review \u{1F44E} ${entry.score} | ${entry.title.slice(0, 70)}`);
     const keyboard2 = index < total - 1 ? { inline_keyboard: [[{ text: "\u25B6 Next card", callback_data: `rc|${index + 1}` }]] } : void 0;
     await editMessage(
-      env2,
+      env,
       chatId,
       messageId,
       `\u{1F44E} <b>Kept out</b>
@@ -4920,14 +4017,14 @@ Nothing in the taxonomy was changed \u2014 rejection never removes a term.`,
       keyboard2,
       logger
     );
-    await answerCallbackQuery(env2, query.id, "Recorded", logger);
+    await answerCallbackQuery(env, query.id, "Recorded", logger);
     return new Response("OK");
   }
-  const published = await sendPaperToChats(env2, entry, logger);
+  const published = await sendPaperToChats(env, entry, logger);
   if (published.sent > 0) {
-    await batchMarkPaperSent(env2, [entry.id]);
+    await batchMarkPaperSent(env, [entry.id]);
   }
-  const taxonomy = await loadTaxonomy(env2);
+  const taxonomy = await loadTaxonomy(env);
   const candidates = extractCandidateTerms(entry, taxonomy, 1);
   let editLine = "\n\n<i>No new phrase found to add \u2014 the existing terms already cover this wording.</i>";
   let undoTag = null;
@@ -4935,9 +4032,9 @@ Nothing in the taxonomy was changed \u2014 rejection never removes a term.`,
     const candidate = candidates[0];
     const result = addTerm(taxonomy, candidate.section, candidate.term);
     if (result.ok) {
-      await saveTaxonomy(env2, result.taxonomy);
+      await saveTaxonomy(env, result.taxonomy);
       undoTag = shortCode(candidate.section + "|" + candidate.term + "|" + Date.now());
-      await env2.PAPER_KV.put(
+      await env.PAPER_KV.put(
         "undo:" + undoTag,
         JSON.stringify({ action: "add", section: candidate.section, term: candidate.term }),
         { expirationTtl: 86400 * 7 }
@@ -4955,7 +4052,7 @@ Nothing in the taxonomy was changed \u2014 rejection never removes a term.`,
     ]
   };
   await editMessage(
-    env2,
+    env,
     chatId,
     messageId,
     `\u{1F44D} <b>${published.sent > 0 ? "Published" : "Could not publish"}</b>
@@ -4964,25 +4061,25 @@ Nothing in the taxonomy was changed \u2014 rejection never removes a term.`,
     logger
   );
   logger.info(`review \u{1F44D} sent ${entry.id} (${published.sent} target)`);
-  await answerCallbackQuery(env2, query.id, published.sent > 0 ? "Published" : "Send failed", logger);
+  await answerCallbackQuery(env, query.id, published.sent > 0 ? "Published" : "Send failed", logger);
   return new Response("OK");
 }
 __name(voteReviewCard, "voteReviewCard");
-async function undoEdit(env2, query, tag, logger) {
-  const rawRecord = await env2.PAPER_KV.get("undo:" + tag);
+async function undoEdit(env, query, tag, logger) {
+  const rawRecord = await env.PAPER_KV.get("undo:" + tag);
   if (!rawRecord) {
-    await answerCallbackQuery(env2, query.id, "Nothing to undo (already undone, or expired).", logger);
+    await answerCallbackQuery(env, query.id, "Nothing to undo (already undone, or expired).", logger);
     return new Response("OK");
   }
   const record = JSON.parse(rawRecord);
-  const taxonomy = await loadTaxonomy(env2);
+  const taxonomy = await loadTaxonomy(env);
   if (record.action === "add") {
     const result = removeTerm(taxonomy, record.section, record.term);
-    if (result.ok) await saveTaxonomy(env2, result.taxonomy);
+    if (result.ok) await saveTaxonomy(env, result.taxonomy);
   }
-  await env2.PAPER_KV.delete("undo:" + tag);
+  await env.PAPER_KV.delete("undo:" + tag);
   await editMessage(
-    env2,
+    env,
     query.message.chat.id,
     query.message.message_id,
     `\u21A9 <b>Undone</b>
@@ -4990,192 +4087,204 @@ Removed <b>${escapeHtml(record.term)}</b> from <b>${escapeHtml(record.section)}<
     void 0,
     logger
   );
-  await answerCallbackQuery(env2, query.id, "Undone", logger);
+  await answerCallbackQuery(env, query.id, "Undone", logger);
   return new Response("OK");
 }
 __name(undoEdit, "undoEdit");
-async function botUsername(env2) {
-  const me = await callTelegram(env2.TELEGRAM_BOT_TOKEN, "getMe");
+async function botUsername(env) {
+  const me = await callTelegram(env.TELEGRAM_BOT_TOKEN, "getMe");
   return me?.ok ? me.result?.username : void 0;
 }
 __name(botUsername, "botUsername");
-async function setupUrl(env2) {
-  const origin = await env2.PAPER_KV.get(ORIGIN_KEY);
+async function setupUrl(env) {
+  const origin = await env.PAPER_KV.get(ORIGIN_KEY);
   return origin ? `${origin}/setup` : "the /setup page of your Worker";
 }
 __name(setupUrl, "setupUrl");
-async function applyPreset(env2, presetId) {
-  await env2.PAPER_KV.put(TAXONOMY_KEY, PRESETS[presetId].text);
-  return updateSettings(env2, { field: presetId });
+async function applyPreset(env, presetId) {
+  await env.PAPER_KV.put(TAXONOMY_KEY, PRESETS[presetId].text);
+  return updateSettings(env, { field: presetId });
 }
 __name(applyPreset, "applyPreset");
-async function sendNextOnboardingScreen(env2, chatId, settings, logger, edit) {
+async function sendNextOnboardingScreen(env, chatId, settings, logger, edit) {
   const step = nextOnboardingStep(settings);
   let screen;
   if (step === "field") screen = fieldScreen(1);
   else if (step === "delivery") screen = deliveryScreen(2, settings.channelTitle);
   else if (step === "offset") {
     screen = offsetScreen(3);
-    if (settings.awaiting !== "offset") settings = await updateSettings(env2, { awaiting: "offset" });
+    if (settings.awaiting !== "offset") settings = await updateSettings(env, { awaiting: "offset" });
   } else if (step === "hour") screen = hourScreen(settings.utcOffsetMinutes ?? 0);
-  else {
-    settings = await updateSettings(env2, { onboarded: true, awaiting: void 0 });
-    const taxonomy = await loadTaxonomy(env2);
-    screen = doneScreen(settings, resolveDeliveryTarget(settings, env2), anchorTermCount(taxonomy) === 0);
+  else if (step === "updates" && await loadCfConnection(env)) {
+    settings = await updateSettings(env, { updatesAsked: true });
+    return sendNextOnboardingScreen(env, chatId, settings, logger, edit);
+  } else if (step === "updates") {
+    screen = updatesStepScreen();
+    if (settings.awaiting !== "cloudflare_token") settings = await updateSettings(env, { awaiting: "cloudflare_token" });
+  } else {
+    settings = await updateSettings(env, { onboarded: true, awaiting: void 0 });
+    const taxonomy = await loadTaxonomy(env);
+    screen = doneScreen(settings, resolveDeliveryTarget(settings, env), anchorTermCount(taxonomy) === 0);
   }
-  if (edit) await editMessage(env2, chatId, edit.messageId, screen.text, screen.keyboard, logger);
-  else await sendTelegramMessage(env2.TELEGRAM_BOT_TOKEN, chatId, screen.text, logger, screen.keyboard);
+  if (edit) await editMessage(env, chatId, edit.messageId, screen.text, screen.keyboard, logger);
+  else await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, screen.text, logger, screen.keyboard);
 }
 __name(sendNextOnboardingScreen, "sendNextOnboardingScreen");
-async function showSettingsMenu(env2, chatId, settings, logger, note = "", edit) {
-  const screen = settingsMenu(settings, resolveDeliveryTarget(settings, env2), note);
-  const owner = operatorIds(env2, settings.ownerId)[0];
+async function showSettingsMenu(env, chatId, settings, logger, note = "", edit) {
+  const screen = settingsMenu(settings, resolveDeliveryTarget(settings, env), note);
+  const owner = operatorIds(env, settings.ownerId)[0];
   if (owner !== void 0) {
-    screen.text += envOwnerId(env2) ? `
+    screen.text += envOwnerId(env) ? `
 <b>Owner:</b> <code>${owner}</code> (locked by OWNER_ID \u2713)` : `
 <b>Owner:</b> <code>${owner}</code>
 <i>Optional: set OWNER_ID = ${owner} (Cloudflare \u2192 your Worker \u2192 Settings \u2192 Variables and Secrets) to keep the bot locked to you even if storage is reset.</i>`;
   }
-  screen.keyboard.inline_keyboard.push(...await updateMenuRows(env2));
-  if (edit) await editMessage(env2, chatId, edit.messageId, screen.text, screen.keyboard, logger);
-  else await sendTelegramMessage(env2.TELEGRAM_BOT_TOKEN, chatId, screen.text, logger, screen.keyboard);
+  screen.keyboard.inline_keyboard.push(...await updateMenuRows(env));
+  if (edit) await editMessage(env, chatId, edit.messageId, screen.text, screen.keyboard, logger);
+  else await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, screen.text, logger, screen.keyboard);
 }
 __name(showSettingsMenu, "showSettingsMenu");
-async function afterSettingChange(env2, chatId, messageId, settings, note, logger) {
+async function afterSettingChange(env, chatId, messageId, settings, note, logger) {
   if (settings.onboarded === false) {
-    await sendNextOnboardingScreen(env2, chatId, settings, logger, { messageId });
+    await sendNextOnboardingScreen(env, chatId, settings, logger, { messageId });
   } else {
-    await showSettingsMenu(env2, chatId, settings, logger, note, { messageId });
+    await showSettingsMenu(env, chatId, settings, logger, note, { messageId });
   }
 }
 __name(afterSettingChange, "afterSettingChange");
-async function handleSettingsCallback(env2, query, parts, settings, logger, fetchAndSendPapers2) {
+async function handleSettingsCallback(env, query, parts, settings, logger, fetchAndSendPapers2) {
   const chatId = query.message?.chat?.id;
   const messageId = query.message?.message_id;
   const action = parts[1];
   const value = parts[2] || "";
   if (!chatId || !messageId) {
-    await answerCallbackQuery(env2, query.id, "That message is too old.", logger);
+    await answerCallbackQuery(env, query.id, "That message is too old.", logger);
     return new Response("OK");
   }
   if (action === "m") {
     if (value === "field") {
       const s = fieldScreen();
-      await editMessage(env2, chatId, messageId, s.text, s.keyboard, logger);
+      await editMessage(env, chatId, messageId, s.text, s.keyboard, logger);
     } else if (value === "delivery") {
       const s = deliveryScreen(void 0, settings.channelTitle);
-      await editMessage(env2, chatId, messageId, s.text, s.keyboard, logger);
+      await editMessage(env, chatId, messageId, s.text, s.keyboard, logger);
     } else if (value === "time") {
-      await updateSettings(env2, { awaiting: "offset" });
+      await updateSettings(env, { awaiting: "offset" });
       const s = offsetScreen();
-      await editMessage(env2, chatId, messageId, s.text, s.keyboard, logger);
+      await editMessage(env, chatId, messageId, s.text, s.keyboard, logger);
     } else {
-      if (settings.awaiting) settings = await updateSettings(env2, { awaiting: void 0 });
-      await showSettingsMenu(env2, chatId, settings, logger, "", { messageId });
+      if (settings.awaiting) settings = await updateSettings(env, { awaiting: void 0 });
+      await showSettingsMenu(env, chatId, settings, logger, "", { messageId });
     }
-    await answerCallbackQuery(env2, query.id, "", logger);
+    await answerCallbackQuery(env, query.id, "", logger);
     return new Response("OK");
   }
   if (action === "p" || action === "pc") {
     if (!isPresetId(value)) {
-      await answerCallbackQuery(env2, query.id, "Unknown preset.", logger);
+      await answerCallbackQuery(env, query.id, "Unknown preset.", logger);
       return new Response("OK");
     }
     if (action === "p" && settings.onboarded !== false) {
-      const taxonomy = await loadTaxonomy(env2);
+      const taxonomy = await loadTaxonomy(env);
       const terms = Object.values(taxonomy.sections).reduce((n, s2) => n + s2.terms.length, 0);
       const s = presetConfirmScreen(value, terms);
-      await editMessage(env2, chatId, messageId, s.text, s.keyboard, logger);
-      await answerCallbackQuery(env2, query.id, "", logger);
+      await editMessage(env, chatId, messageId, s.text, s.keyboard, logger);
+      await answerCallbackQuery(env, query.id, "", logger);
       return new Response("OK");
     }
-    const next = await applyPreset(env2, value);
+    const next = await applyPreset(env, value);
     logger.info(`field preset set to ${value}`);
-    await answerCallbackQuery(env2, query.id, `${PRESETS[value].name} selected`, logger);
-    await afterSettingChange(env2, chatId, messageId, next, `\u2705 Field set to <b>${escapeHtml(PRESETS[value].name)}</b>.`, logger);
+    await answerCallbackQuery(env, query.id, `${PRESETS[value].name} selected`, logger);
+    await afterSettingChange(env, chatId, messageId, next, `\u2705 Field set to <b>${escapeHtml(PRESETS[value].name)}</b>.`, logger);
     return new Response("OK");
   }
   if (action === "d") {
     if (value !== "chat" && value !== "channel") {
-      await answerCallbackQuery(env2, query.id, "Unknown option.", logger);
+      await answerCallbackQuery(env, query.id, "Unknown option.", logger);
       return new Response("OK");
     }
-    const next = await updateSettings(env2, { delivery: value });
-    await answerCallbackQuery(env2, query.id, value === "chat" ? "Papers will come here" : "Channel mode", logger);
+    const next = await updateSettings(env, { delivery: value });
+    await answerCallbackQuery(env, query.id, value === "chat" ? "Papers will come here" : "Channel mode", logger);
     if (value === "channel" && !next.channelId) {
-      await sendTelegramMessage(env2.TELEGRAM_BOT_TOKEN, chatId, channelInstructions(await botUsername(env2)), logger);
+      await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, channelInstructions(await botUsername(env)), logger);
     }
     const note = value === "chat" ? "\u2705 Papers will be sent to this chat." : next.channelId ? `\u2705 Papers will be posted to <b>${escapeHtml(next.channelTitle || "your channel")}</b>.` : "\u2705 Channel mode on \u2014 add me to your channel as an admin (see above).";
-    await afterSettingChange(env2, chatId, messageId, next, note, logger);
+    await afterSettingChange(env, chatId, messageId, next, note, logger);
     return new Response("OK");
   }
   if (action === "o") {
     const minutes = Number(value);
     if (!Number.isInteger(minutes) || parseUtcOffset(formatUtcOffset(minutes)) !== minutes) {
-      await answerCallbackQuery(env2, query.id, "Invalid offset.", logger);
+      await answerCallbackQuery(env, query.id, "Invalid offset.", logger);
       return new Response("OK");
     }
-    const next = await updateSettings(env2, { utcOffsetMinutes: minutes, awaiting: void 0 });
-    await answerCallbackQuery(env2, query.id, formatUtcOffset(minutes), logger);
+    const next = await updateSettings(env, { utcOffsetMinutes: minutes, awaiting: void 0 });
+    await answerCallbackQuery(env, query.id, formatUtcOffset(minutes), logger);
     const s = hourScreen(minutes);
-    await editMessage(env2, chatId, messageId, s.text, s.keyboard, logger);
+    await editMessage(env, chatId, messageId, s.text, s.keyboard, logger);
     void next;
     return new Response("OK");
   }
   if (action === "h") {
     const hour = Number(value);
     if (!Number.isInteger(hour) || hour < 0 || hour > 23) {
-      await answerCallbackQuery(env2, query.id, "Invalid hour.", logger);
+      await answerCallbackQuery(env, query.id, "Invalid hour.", logger);
       return new Response("OK");
     }
-    const next = await updateSettings(env2, { hour, awaiting: void 0 });
-    await answerCallbackQuery(env2, query.id, `${String(hour).padStart(2, "0")}:00`, logger);
-    await afterSettingChange(env2, chatId, messageId, next, `\u2705 Daily digest at <b>${String(hour).padStart(2, "0")}:00 ${escapeHtml(formatUtcOffset(next.utcOffsetMinutes ?? 0))}</b>.`, logger);
+    const next = await updateSettings(env, { hour, awaiting: void 0 });
+    await answerCallbackQuery(env, query.id, `${String(hour).padStart(2, "0")}:00`, logger);
+    await afterSettingChange(env, chatId, messageId, next, `\u2705 Daily digest at <b>${String(hour).padStart(2, "0")}:00 ${escapeHtml(formatUtcOffset(next.utcOffsetMinutes ?? 0))}</b>.`, logger);
+    return new Response("OK");
+  }
+  if (action === "upd") {
+    const next = await updateSettings(env, { updatesAsked: true, awaiting: void 0 });
+    await answerCallbackQuery(env, query.id, "Skipped", logger);
+    await afterSettingChange(env, chatId, messageId, next, "OK \u2014 I'll just tell you about new versions.", logger);
     return new Response("OK");
   }
   if (action === "scan") {
-    await answerCallbackQuery(env2, query.id, "Scanning\u2026", logger);
-    await runScan(env2, chatId, query.from.id, query.from?.username || "unknown", logger, fetchAndSendPapers2);
+    await answerCallbackQuery(env, query.id, "Scanning\u2026", logger);
+    await runScan(env, chatId, query.from.id, query.from?.username || "unknown", logger, fetchAndSendPapers2);
     return new Response("OK");
   }
-  await answerCallbackQuery(env2, query.id, "Unknown action.", logger);
+  await answerCallbackQuery(env, query.id, "Unknown action.", logger);
   return new Response("OK");
 }
 __name(handleSettingsCallback, "handleSettingsCallback");
-async function handleOffsetText(env2, chatId, text, settings, logger) {
+async function handleOffsetText(env, chatId, text, settings, logger) {
   const minutes = parseUtcOffset(text);
   if (minutes === null) {
     await sendTelegramMessage(
-      env2.TELEGRAM_BOT_TOKEN,
+      env.TELEGRAM_BOT_TOKEN,
       chatId,
       "I couldn't read that offset. Try something like <code>+3:30</code>, <code>-5</code> or <code>+5:45</code> (between -12 and +14).",
       logger
     );
     return;
   }
-  const next = await updateSettings(env2, { utcOffsetMinutes: minutes, awaiting: void 0 });
+  const next = await updateSettings(env, { utcOffsetMinutes: minutes, awaiting: void 0 });
   void settings;
   const s = hourScreen(minutes);
-  await sendTelegramMessage(env2.TELEGRAM_BOT_TOKEN, chatId, s.text, logger, s.keyboard);
+  await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, s.text, logger, s.keyboard);
   void next;
 }
 __name(handleOffsetText, "handleOffsetText");
-async function handleStart(env2, message, settings, logger) {
+async function handleStart(env, message, settings, logger) {
   const chatId = message.chat.id;
   const userId = message.from?.id;
   const payload = String(message.text || "").trim().split(/\s+/)[1] || "";
-  const authorized = isAuthorizedUser(env2, userId, logger, settings.ownerId);
-  const owned = hasOwner(env2, settings);
+  const authorized = isAuthorizedUser(env, userId, logger, settings.ownerId);
+  const owned = hasOwner(env, settings);
   if (owned && !authorized) {
     logger.debug(`ignored /start from user ${userId}`);
     return new Response("OK");
   }
   if (payload.startsWith("claim_") && !owned) {
-    const result = await redeemClaim(env2, userId, payload.slice("claim_".length));
+    const result = await redeemClaim(env, userId, payload.slice("claim_".length));
     if (result.ok) {
       logger.info(`bot claimed by user ${userId}`);
       await sendTelegramMessage(
-        env2.TELEGRAM_BOT_TOKEN,
+        env.TELEGRAM_BOT_TOKEN,
         chatId,
         `\u{1F44B} <b>Welcome to ${BOT_NAME}!</b>
 You are now the owner of this bot; it answers nobody else. Three quick questions and you're done.
@@ -5184,69 +4293,69 @@ Your Telegram ID: <code>${userId}</code>
 <i>Optional: to lock the bot to you even if its storage is ever reset, add <code>OWNER_ID</code> = this number in Cloudflare \u2192 your Worker \u2192 Settings \u2192 Variables and Secrets (type Secret).</i>`,
         logger
       );
-      await sendNextOnboardingScreen(env2, chatId, result.settings, logger);
+      await sendNextOnboardingScreen(env, chatId, result.settings, logger);
       return new Response("OK");
     }
     await sendTelegramMessage(
-      env2.TELEGRAM_BOT_TOKEN,
+      env.TELEGRAM_BOT_TOKEN,
       chatId,
-      `This setup link is invalid or has expired. Open ${escapeHtml(await setupUrl(env2))} for a fresh one.`,
+      `This setup link is invalid or has expired. Open ${escapeHtml(await setupUrl(env))} for a fresh one.`,
       logger
     );
     return new Response("OK");
   }
   if (authorized) {
-    if (settings.onboarded === void 0 && !settings.field && envOwnerId(env2) === userId) {
-      const next = await updateSettings(env2, { onboarded: false });
+    if (settings.onboarded === void 0 && !settings.field && envOwnerId(env) === userId) {
+      const next = await updateSettings(env, { onboarded: false });
       await sendTelegramMessage(
-        env2.TELEGRAM_BOT_TOKEN,
+        env.TELEGRAM_BOT_TOKEN,
         chatId,
         `\u{1F44B} <b>Welcome to ${BOT_NAME}!</b>
 This bot is locked to your Telegram ID, so it answers nobody else. Three quick questions and you're done.`,
         logger
       );
-      await sendNextOnboardingScreen(env2, chatId, next, logger);
+      await sendNextOnboardingScreen(env, chatId, next, logger);
       return new Response("OK");
     }
-    if (settings.onboarded === false) await sendNextOnboardingScreen(env2, chatId, settings, logger);
-    else await showSettingsMenu(env2, chatId, settings, logger, `\u{1F44B} ${BOT_NAME} is running. /help lists every command.`);
+    if (settings.onboarded === false) await sendNextOnboardingScreen(env, chatId, settings, logger);
+    else await showSettingsMenu(env, chatId, settings, logger, `\u{1F44B} ${BOT_NAME} is running. /help lists every command.`);
     return new Response("OK");
   }
   await sendTelegramMessage(
-    env2.TELEGRAM_BOT_TOKEN,
+    env.TELEGRAM_BOT_TOKEN,
     chatId,
-    `This bot is not set up yet. Its owner should open ${escapeHtml(await setupUrl(env2))} and tap \u201COpen in Telegram\u201D.`,
+    `This bot is not set up yet. Its owner should open ${escapeHtml(await setupUrl(env))} and tap \u201COpen in Telegram\u201D.`,
     logger
   );
   return new Response("OK");
 }
 __name(handleStart, "handleStart");
-async function handleMyChatMember(env2, update, logger) {
-  const settings = await loadSettings(env2);
-  const event = decideChannelEvent(update, settings, env2);
-  const ownerChat = operatorIds(env2, settings.ownerId)[0];
+async function handleMyChatMember(env, update, logger) {
+  const settings = await loadSettings(env);
+  const event = decideChannelEvent(update, settings, env);
+  const ownerChat = operatorIds(env, settings.ownerId)[0];
   logger.info(`my_chat_member: ${event.action}${event.action === "ignore" ? " (" + event.reason + ")" : ""}`);
   if (event.action === "ignore" || ownerChat === void 0) return new Response("OK");
   if (event.action === "removed") {
-    const next2 = await updateSettings(env2, { channelId: void 0, channelTitle: void 0 });
+    const next2 = await updateSettings(env, { channelId: void 0, channelTitle: void 0 });
     const fallback = next2.delivery === "channel" ? " Papers will come to this chat until you add me to a channel again." : "";
-    await sendTelegramMessage(env2.TELEGRAM_BOT_TOKEN, ownerChat, `\u26A0\uFE0F I was removed from <b>${escapeHtml(event.title)}</b>.${fallback}`, logger);
+    await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, ownerChat, `\u26A0\uFE0F I was removed from <b>${escapeHtml(event.title)}</b>.${fallback}`, logger);
     return new Response("OK");
   }
-  const next = await updateSettings(env2, { channelId: event.channelId, channelTitle: event.title });
-  const permission2 = event.canPost ? "" : "\n\n\u26A0\uFE0F I can't post there yet: give me the <b>Post messages</b> permission.";
+  const next = await updateSettings(env, { channelId: event.channelId, channelTitle: event.title });
+  const permission = event.canPost ? "" : "\n\n\u26A0\uFE0F I can't post there yet: give me the <b>Post messages</b> permission.";
   if (next.delivery === "channel") {
     await sendTelegramMessage(
-      env2.TELEGRAM_BOT_TOKEN,
+      env.TELEGRAM_BOT_TOKEN,
       ownerChat,
-      `\u2705 Connected to <b>${escapeHtml(event.title)}</b>. Papers will be posted there.${permission2}`,
+      `\u2705 Connected to <b>${escapeHtml(event.title)}</b>. Papers will be posted there.${permission}`,
       logger
     );
   } else {
     await sendTelegramMessage(
-      env2.TELEGRAM_BOT_TOKEN,
+      env.TELEGRAM_BOT_TOKEN,
       ownerChat,
-      `I'm now an admin in <b>${escapeHtml(event.title)}</b>. Send papers there instead of this chat?${permission2}`,
+      `I'm now an admin in <b>${escapeHtml(event.title)}</b>. Send papers there instead of this chat?${permission}`,
       logger,
       {
         inline_keyboard: [[
@@ -5259,13 +4368,13 @@ async function handleMyChatMember(env2, update, logger) {
   return new Response("OK");
 }
 __name(handleMyChatMember, "handleMyChatMember");
-async function handleTaxonomyCommand(env2, chatId, text, settings, logger) {
+async function handleTaxonomyCommand(env, chatId, text, settings, logger) {
   const command = text.split(/\s+/)[0].replace(/@.*$/, "");
   const args = text.slice(text.split(/\s+/)[0].length).trim();
   if (command === "/export") {
-    const taxonomy = await loadTaxonomy(env2);
+    const taxonomy = await loadTaxonomy(env);
     await sendDocument(
-      env2,
+      env,
       chatId,
       "topics.txt",
       exportTaxonomyText(taxonomy),
@@ -5275,11 +4384,11 @@ async function handleTaxonomyCommand(env2, chatId, text, settings, logger) {
     return true;
   }
   if (command === "/topics") {
-    const taxonomy = await loadTaxonomy(env2);
+    const taxonomy = await loadTaxonomy(env);
     const wanted = args.toLowerCase();
     const names = orderedSectionNames(taxonomy).filter((n) => !wanted || n === wanted || n.endsWith("." + wanted));
     if (names.length === 0) {
-      await sendTelegramMessage(env2.TELEGRAM_BOT_TOKEN, chatId, `No section matches \u201C${escapeHtml(args)}\u201D. Try /topics without a name.`, logger);
+      await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, `No section matches \u201C${escapeHtml(args)}\u201D. Try /topics without a name.`, logger);
       return true;
     }
     let msg = "\u{1F4DA} <b>Topics</b>\n";
@@ -5291,108 +4400,108 @@ async function handleTaxonomyCommand(env2, chatId, text, settings, logger) {
       msg += terms.length ? escapeHtml(terms.join(", ")) + "\n" : "<i>empty</i>\n";
     }
     if (anchorTermCount(taxonomy) === 0) msg += "\n" + NO_TOPICS_MESSAGE;
-    await sendChunked(env2, chatId, msg, logger);
+    await sendChunked(env, chatId, msg, logger);
     return true;
   }
   if (command === "/add" || command === "/remove") {
     const [section, ...rest] = args.split(/\s+/);
     const term = rest.join(" ");
     if (!section || !term) {
-      await sendTelegramMessage(env2.TELEGRAM_BOT_TOKEN, chatId, `Usage: ${command} &lt;section&gt; &lt;term&gt;
+      await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, `Usage: ${command} &lt;section&gt; &lt;term&gt;
 Example: ${command} keywords graph neural network
 
 Or use /export, edit the file and send it back.`, logger);
       return true;
     }
-    const taxonomy = await loadTaxonomy(env2);
+    const taxonomy = await loadTaxonomy(env);
     const result = command === "/add" ? addTerm(taxonomy, section, term) : removeTerm(taxonomy, section, term);
-    if (result.ok) await saveTaxonomy(env2, result.taxonomy);
-    await sendTelegramMessage(env2.TELEGRAM_BOT_TOKEN, chatId, (result.ok ? "\u2705 " : "") + escapeHtml(result.message), logger);
+    if (result.ok) await saveTaxonomy(env, result.taxonomy);
+    await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, (result.ok ? "\u2705 " : "") + escapeHtml(result.message), logger);
     return true;
   }
   if (command === "/config") {
-    const taxonomy = await loadTaxonomy(env2);
+    const taxonomy = await loadTaxonomy(env);
     let msg = "\u{1F9FE} <b>Taxonomy</b>\n";
     for (const s of sectionCounts(taxonomy)) msg += `\u2022 ${escapeHtml(s.name)} (${s.role}): ${s.count}
 `;
     msg += `
 <b>Field:</b> ${escapeHtml(settings.field || "rf (default)")}`;
     msg += `
-<b>Search:</b> ${escapeHtml(describeCoverage(buildFetchPlan(taxonomy, settings.field, await loadQueryState(env2))))}`;
-    await sendTelegramMessage(env2.TELEGRAM_BOT_TOKEN, chatId, msg, logger);
+<b>Search:</b> ${escapeHtml(describeCoverage(buildFetchPlan(taxonomy, settings.field, await loadQueryState(env))))}`;
+    await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, msg, logger);
     return true;
   }
   if (command === "/reset") {
     const presetId = settings.field && settings.field !== "custom" ? settings.field : "rf";
     if (args !== "confirm") {
       await sendTelegramMessage(
-        env2.TELEGRAM_BOT_TOKEN,
+        env.TELEGRAM_BOT_TOKEN,
         chatId,
         `This restores the <b>${escapeHtml(PRESETS[presetId].name)}</b> topic list and drops your edits. Send <code>/reset confirm</code> to go ahead (or /export first to keep a copy).`,
         logger
       );
       return true;
     }
-    await env2.PAPER_KV.put(TAXONOMY_KEY, presetId === "rf" ? DEFAULT_TAXONOMY : PRESETS[presetId].text);
-    await updateSettings(env2, { field: presetId });
-    await sendTelegramMessage(env2.TELEGRAM_BOT_TOKEN, chatId, `\u2705 Restored the ${escapeHtml(PRESETS[presetId].name)} topic list.`, logger);
+    await env.PAPER_KV.put(TAXONOMY_KEY, presetId === "rf" ? DEFAULT_TAXONOMY : PRESETS[presetId].text);
+    await updateSettings(env, { field: presetId });
+    await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, `\u2705 Restored the ${escapeHtml(PRESETS[presetId].name)} topic list.`, logger);
     return true;
   }
   return false;
 }
 __name(handleTaxonomyCommand, "handleTaxonomyCommand");
-async function handleCallbackQuery(env2, query, logger, fetchAndSendPapers2) {
+async function handleCallbackQuery(env, query, logger, fetchAndSendPapers2) {
   const userId = query.from?.id;
   const data = String(query.data || "");
-  const settings = await loadSettings(env2);
-  if (!isAuthorizedUser(env2, userId, logger, settings.ownerId)) {
+  const settings = await loadSettings(env);
+  if (!isAuthorizedUser(env, userId, logger, settings.ownerId)) {
     logger.debug(`ignored callback from user ${userId}`);
     return new Response("OK");
   }
   logger.info(`callback_query from ${userId}: ${data}`);
   const parts = data.split("|");
   if (parts[0] === "noop") {
-    await answerCallbackQuery(env2, query.id, "", logger);
+    await answerCallbackQuery(env, query.id, "", logger);
     return new Response("OK");
   }
-  if (parts[0] === "s") return handleSettingsCallback(env2, query, parts, settings, logger, fetchAndSendPapers2);
-  if (parts[0] === "u") return handleUpdateCallback(env2, query, parts, settings, logger);
-  if (parts[0] === "rc") return renderReviewCard(env2, query, Number(parts[1]), logger);
-  if (parts[0] === "rv") return voteReviewCard(env2, query, parts[1] === "1", Number(parts[2]), logger);
-  if (parts[0] === "ru") return undoEdit(env2, query, String(parts[1]), logger);
+  if (parts[0] === "s") return handleSettingsCallback(env, query, parts, settings, logger, fetchAndSendPapers2);
+  if (parts[0] === "u") return handleUpdateCallback(env, query, parts, settings, logger);
+  if (parts[0] === "rc") return renderReviewCard(env, query, Number(parts[1]), logger);
+  if (parts[0] === "rv") return voteReviewCard(env, query, parts[1] === "1", Number(parts[2]), logger);
+  if (parts[0] === "ru") return undoEdit(env, query, String(parts[1]), logger);
   if (parts[0] !== "f" || parts.length < 4) {
-    await answerCallbackQuery(env2, query.id, "Unknown action.", logger);
+    await answerCallbackQuery(env, query.id, "Unknown action.", logger);
     return new Response("OK");
   }
   const vote = parts[1] === "1" ? "up" : "down";
   const tag = parts[2];
   const code = parts[3];
-  const record = await getFeedbackRecord(env2, tag, code);
+  const record = await getFeedbackRecord(env, tag, code);
   if (!record) {
-    await answerCallbackQuery(env2, query.id, "Too old \u2014 feedback for this paper is no longer stored.", logger);
+    await answerCallbackQuery(env, query.id, "Too old \u2014 feedback for this paper is no longer stored.", logger);
     return new Response("OK");
   }
-  await recordFeedback(env2, tag, code, vote, record);
-  await answerCallbackQuery(env2, query.id, vote === "up" ? "Logged \u{1F44D}" : "Logged \u{1F44E}", logger);
+  await recordFeedback(env, tag, code, vote, record);
+  await answerCallbackQuery(env, query.id, vote === "up" ? "Logged \u{1F44D}" : "Logged \u{1F44E}", logger);
   if (query.message?.message_id) {
-    await markVote(env2, query.message.chat.id, query.message.message_id, vote, logger);
+    await markVote(env, query.message.chat.id, query.message.message_id, vote, logger);
   }
   logger.info(`feedback ${vote} | ${record.decision} ${record.score} | ${record.title.slice(0, 70)}`);
   return new Response("OK");
 }
 __name(handleCallbackQuery, "handleCallbackQuery");
-async function runScan(env2, chatId, userId, username, logger, fetchAndSendPapers2) {
-  const taxonomy = await loadTaxonomy(env2);
+async function runScan(env, chatId, userId, username, logger, fetchAndSendPapers2) {
+  const taxonomy = await loadTaxonomy(env);
   if (anchorTermCount(taxonomy) === 0) {
-    await sendTelegramMessage(env2.TELEGRAM_BOT_TOKEN, chatId, NO_TOPICS_MESSAGE, logger);
+    await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, NO_TOPICS_MESSAGE, logger);
     return;
   }
   logger.info(`/scan triggered by @${username} (${userId})`);
-  const cooldown = await checkCooldown(env2, userId, SCAN_COOLDOWN_SECONDS, "scan:");
+  const cooldown = await checkCooldown(env, userId, SCAN_COOLDOWN_SECONDS, "scan:");
   if (!cooldown.allowed) {
     logger.warn(`/scan blocked by cooldown for @${username} (${userId}), retry in ${cooldown.retryAfter}s`);
     await sendTelegramMessage(
-      env2.TELEGRAM_BOT_TOKEN,
+      env.TELEGRAM_BOT_TOKEN,
       chatId,
       `\u23F3 A scan ran less than a minute ago. Please wait ${cooldown.retryAfter}s before scanning again.`,
       logger
@@ -5401,12 +4510,12 @@ async function runScan(env2, chatId, userId, username, logger, fetchAndSendPaper
   }
   const startedAt = Date.now();
   await sendTelegramMessage(
-    env2.TELEGRAM_BOT_TOKEN,
+    env.TELEGRAM_BOT_TOKEN,
     chatId,
     "\u{1F50D} <b>Scan started\u2026</b>\nQuerying the paper sources. A report follows when it finishes.",
     logger
   );
-  let report2;
+  let report;
   logger.maxRetries = 1;
   logger.requestTimeoutMs = 12e3;
   try {
@@ -5417,7 +4526,7 @@ async function runScan(env2, chatId, userId, username, logger, fetchAndSendPaper
     const header = result.errors.length > 0 ? "\u26A0\uFE0F <b>Scan finished with warnings</b>" : "\u2705 <b>Scan finished</b>";
     const accepted = result.papersAccepted ?? found;
     const tally = result.decisions ? ` (strong ${result.decisions.strong_accept}, accept ${result.decisions.accept}, review ${result.decisions.review}, reject ${result.decisions.reject})` : "";
-    report2 = `${header}
+    report = `${header}
 <b>Fetched:</b> ${found} papers from the last 7 days
 <b>Relevant:</b> ${accepted} passed the filter${tally}
 <b>New since last run:</b> ${isNew}
@@ -5425,38 +4534,38 @@ async function runScan(env2, chatId, userId, username, logger, fetchAndSendPaper
 <b>Failed:</b> ${result.totalFailed}
 <b>Took:</b> ${seconds}s`;
     if (result.sourceStatuses && result.sourceStatuses.length > 0) {
-      report2 += "\n\n<b>Per source:</b>";
+      report += "\n\n<b>Per source:</b>";
       for (const s of result.sourceStatuses) {
-        report2 += `
+        report += `
 \u2022 <b>${escapeHtml(s.source)}</b>: ${s.papersFound} found`;
-        if (s.skipped) report2 += ` \u2014 skipped (${escapeHtml(s.skipped)})`;
-        if (s.errors.length > 0) report2 += ` \u2014 ${s.errors.length} error(s)`;
+        if (s.skipped) report += ` \u2014 skipped (${escapeHtml(s.skipped)})`;
+        if (s.errors.length > 0) report += ` \u2014 ${s.errors.length} error(s)`;
       }
     }
     if (isNew === 0 && result.errors.length === 0) {
-      report2 += "\n\n<i>Nothing new: no unsent papers in the 7-day window. That is normal when today's papers were already posted.</i>";
+      report += "\n\n<i>Nothing new: no unsent papers in the 7-day window. That is normal when today's papers were already posted.</i>";
     }
     if (result.errors.length > 0) {
-      report2 += "\n\n<b>Errors:</b>\n" + result.errors.map((e) => `\u2022 ${escapeHtml(e)}`).join("\n");
+      report += "\n\n<b>Errors:</b>\n" + result.errors.map((e) => `\u2022 ${escapeHtml(e)}`).join("\n");
     }
-    await sendTelegramMessage(env2.TELEGRAM_BOT_TOKEN, chatId, report2, logger);
+    await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, report, logger);
     logger.info(`/scan complete: found=${found}, new=${isNew}, sent=${result.totalSent} in ${seconds}s`);
   } catch (e) {
     logger.error(`/scan failed: ${e}`);
-    report2 = `\u274C <b>Scan failed</b>
+    report = `\u274C <b>Scan failed</b>
 <b>Error:</b> ${escapeHtml(String(e))}
 
 The daily run is unaffected.`;
-    await sendTelegramMessage(env2.TELEGRAM_BOT_TOKEN, chatId, report2, logger);
+    await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, report, logger);
   }
 }
 __name(runScan, "runScan");
-async function handleUpdateInner(env2, update, logger, fetchAndSendPapers2) {
+async function handleUpdateInner(env, update, logger, fetchAndSendPapers2) {
   if (update.my_chat_member) {
-    return handleMyChatMember(env2, update.my_chat_member, logger);
+    return handleMyChatMember(env, update.my_chat_member, logger);
   }
   if (update.callback_query) {
-    return handleCallbackQuery(env2, update.callback_query, logger, fetchAndSendPapers2);
+    return handleCallbackQuery(env, update.callback_query, logger, fetchAndSendPapers2);
   }
   const message = update.message;
   if (!message) {
@@ -5468,11 +4577,11 @@ async function handleUpdateInner(env2, update, logger, fetchAndSendPapers2) {
   const username = message.from?.username || "unknown";
   void username;
   const isPrivateChat = message.chat.type === "private";
-  const settings = await loadSettings(env2);
+  const settings = await loadSettings(env);
   if (isPrivateChat && (text === "/start" || text.startsWith("/start ") || text.startsWith("/start@"))) {
-    return handleStart(env2, message, settings, logger);
+    return handleStart(env, message, settings, logger);
   }
-  const authorized = isAuthorizedUser(env2, userId, logger, settings.ownerId);
+  const authorized = isAuthorizedUser(env, userId, logger, settings.ownerId);
   if (!isPrivateChat || !authorized) {
     logger.debug(`ignored message from user ${userId} (private=${isPrivateChat})`);
     return new Response("OK");
@@ -5481,31 +4590,35 @@ async function handleUpdateInner(env2, update, logger, fetchAndSendPapers2) {
     `Received ${message.document ? "document" : "message"} from ${userId}: ${settings.awaiting === "cloudflare_token" || settings.awaiting === "github_token" ? "[token]" : redactSecrets(text || message.document?.file_name || "")}`
   );
   if (text && !text.startsWith("/") && settings.awaiting === "cloudflare_token") {
-    await handleCloudflareTokenMessage(env2, message, logger);
+    await handleCloudflareTokenMessage(env, message, logger);
+    if (settings.onboarded === false && await loadCfConnection(env)) {
+      const next = await updateSettings(env, { updatesAsked: true, awaiting: void 0 });
+      await sendNextOnboardingScreen(env, chatId, next, logger);
+    }
     return new Response("OK");
   }
   if (text && !text.startsWith("/") && (settings.awaiting === "github_token" || looksLikeGitHubToken(text))) {
-    await handleTokenMessage(env2, message, logger);
+    await handleTokenMessage(env, message, logger);
     return new Response("OK");
   }
   if (text === "/update" || text.startsWith("/update@")) {
-    await showUpdateCheck(env2, chatId, logger);
+    await showUpdateCheck(env, chatId, logger);
     return new Response("OK");
   }
   if (text === "/version" || text.startsWith("/version@")) {
-    await sendTelegramMessage(env2.TELEGRAM_BOT_TOKEN, chatId, versionText(env2), logger);
+    await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, versionText(env), logger);
     return new Response("OK");
   }
   if (settings.awaiting === "offset" && text && !text.startsWith("/")) {
-    await handleOffsetText(env2, chatId, text, settings, logger);
+    await handleOffsetText(env, chatId, text, settings, logger);
     return new Response("OK");
   }
   if (text === "/settings" || text.startsWith("/settings@")) {
-    if (settings.onboarded === false) await sendNextOnboardingScreen(env2, chatId, settings, logger);
-    else await showSettingsMenu(env2, chatId, settings, logger);
+    if (settings.onboarded === false) await sendNextOnboardingScreen(env, chatId, settings, logger);
+    else await showSettingsMenu(env, chatId, settings, logger);
     return new Response("OK");
   }
-  if (text.startsWith("/") && await handleTaxonomyCommand(env2, chatId, text, settings, logger)) {
+  if (text.startsWith("/") && await handleTaxonomyCommand(env, chatId, text, settings, logger)) {
     return new Response("OK");
   }
   if (message.document) {
@@ -5514,7 +4627,7 @@ async function handleUpdateInner(env2, update, logger, fetchAndSendPapers2) {
     const looksTextual = fileName.toLowerCase().endsWith(".txt") || String(doc.mime_type || "").startsWith("text/");
     if (!looksTextual) {
       await sendTelegramMessage(
-        env2.TELEGRAM_BOT_TOKEN,
+        env.TELEGRAM_BOT_TOKEN,
         chatId,
         "Send the taxonomy as a .txt file. Use /export to get the current one.",
         logger
@@ -5522,13 +4635,13 @@ async function handleUpdateInner(env2, update, logger, fetchAndSendPapers2) {
       return new Response("OK");
     }
     if (doc.file_size && doc.file_size > 2e5) {
-      await sendTelegramMessage(env2.TELEGRAM_BOT_TOKEN, chatId, "File too large for a taxonomy (200 KB max).", logger);
+      await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "File too large for a taxonomy (200 KB max).", logger);
       return new Response("OK");
     }
-    const content = await downloadTelegramFile(env2, doc.file_id, logger);
+    const content = await downloadTelegramFile(env, doc.file_id, logger);
     if (content === null) {
       await sendTelegramMessage(
-        env2.TELEGRAM_BOT_TOKEN,
+        env.TELEGRAM_BOT_TOKEN,
         chatId,
         "Could not download that file from Telegram \u2014 nothing was changed.",
         logger
@@ -5539,7 +4652,7 @@ async function handleUpdateInner(env2, update, logger, fetchAndSendPapers2) {
     const check = validateImportedTaxonomy(imported);
     if (!check.ok) {
       await sendTelegramMessage(
-        env2.TELEGRAM_BOT_TOKEN,
+        env.TELEGRAM_BOT_TOKEN,
         chatId,
         `\u274C Import refused: ${escapeHtml(check.reason || "invalid file")}
 Nothing was changed.`,
@@ -5547,9 +4660,9 @@ Nothing was changed.`,
       );
       return new Response("OK");
     }
-    const before = await loadTaxonomy(env2);
-    const saved = await saveTaxonomy(env2, imported);
-    if (settings.field === "blank") await updateSettings(env2, { field: "custom" });
+    const before = await loadTaxonomy(env);
+    const saved = await saveTaxonomy(env, imported);
+    if (settings.field === "blank") await updateSettings(env, { field: "custom" });
     const diff = diffTaxonomy(before, saved);
     let msg = "\u2705 <b>Topic list updated</b>\n";
     const ownKeywords = saved.sections["include.keywords"]?.terms.length ?? 0;
@@ -5587,7 +4700,7 @@ Nothing was changed.`,
       msg += "\n<i>No term changes \u2014 the file matched what was already stored.</i>";
     }
     msg += "\n\n<i>New terms are searched first on the next scan (/scan to run one now). /reset confirm restores the preset.</i>";
-    await sendChunked(env2, chatId, msg, logger);
+    await sendChunked(env, chatId, msg, logger);
     logger.info(
       `taxonomy imported by @${username}: +${diff.added.length} -${diff.removed.length} (${diff.termCount} terms)`
     );
@@ -5595,7 +4708,7 @@ Nothing was changed.`,
   }
   if (text === "/import") {
     await sendTelegramMessage(
-      env2.TELEGRAM_BOT_TOKEN,
+      env.TELEGRAM_BOT_TOKEN,
       chatId,
       "Send the taxonomy as a .txt <b>file</b> in this chat \u2014 I will validate it and show exactly what changed.\nUse /export first to get the current one.",
       logger
@@ -5604,10 +4717,10 @@ Nothing was changed.`,
   }
   if (text === "/recent" || text.startsWith("/recent ")) {
     logger.info(`/recent triggered by @${username} (${userId})`);
-    const cooldown = await checkCooldown(env2, userId);
+    const cooldown = await checkCooldown(env, userId);
     if (!cooldown.allowed) {
       await sendTelegramMessage(
-        env2.TELEGRAM_BOT_TOKEN,
+        env.TELEGRAM_BOT_TOKEN,
         chatId,
         `Please wait ${cooldown.retryAfter} seconds before using /recent again.`,
         logger
@@ -5622,10 +4735,10 @@ Nothing was changed.`,
         limit = parsed;
       }
     }
-    const lastRun = await getLastRun(env2);
+    const lastRun = await getLastRun(env);
     if (!lastRun || !lastRun.papers || lastRun.papers.length === 0) {
       await sendTelegramMessage(
-        env2.TELEGRAM_BOT_TOKEN,
+        env.TELEGRAM_BOT_TOKEN,
         chatId,
         "No previous run data yet. Run /scan or wait for the daily run.",
         logger
@@ -5636,7 +4749,7 @@ Nothing was changed.`,
     let sentCount = 0;
     for (const paper of papersToSend) {
       try {
-        const result = await sendPaperToChats(env2, paper, logger);
+        const result = await sendPaperToChats(env, paper, logger);
         if (result.sent > 0) {
           sentCount++;
         }
@@ -5646,7 +4759,7 @@ Nothing was changed.`,
       }
     }
     await sendTelegramMessage(
-      env2.TELEGRAM_BOT_TOKEN,
+      env.TELEGRAM_BOT_TOKEN,
       chatId,
       `Re-posted ${sentCount} papers from last run (${lastRun.runTime}).`,
       logger
@@ -5654,15 +4767,15 @@ Nothing was changed.`,
     return new Response("OK");
   }
   if (text === "/scan" || text.startsWith("/scan ") || text.startsWith("/scan@")) {
-    await runScan(env2, chatId, userId, username, logger, fetchAndSendPapers2);
+    await runScan(env, chatId, userId, username, logger, fetchAndSendPapers2);
     return new Response("OK");
   }
   if (text === "/review" || text.startsWith("/review ")) {
     logger.info(`/review triggered by @${username} (${userId})`);
-    const list = await getReviewList(env2);
+    const list = await getReviewList(env);
     if (list.entries.length === 0) {
       await sendTelegramMessage(
-        env2.TELEGRAM_BOT_TOKEN,
+        env.TELEGRAM_BOT_TOKEN,
         chatId,
         "\u{1F50E} Nothing in the review queue. Papers land here when they score 3.0\u20135.0 \u2014 plausible, but no strong topic match.",
         logger
@@ -5683,14 +4796,14 @@ Nothing was changed.`,
 `;
       }
       msg += "<i>Use /review for the card view with \u{1F44D}/\u{1F44E} actions.</i>";
-      await sendChunked(env2, chatId, msg, logger);
+      await sendChunked(env, chatId, msg, logger);
       return new Response("OK");
     }
     const first = list.entries[0];
     const card = buildReviewCard(first, 0, list.entries.length, "");
     const body = formatPaperMessage(first);
     await sendTelegramMessage(
-      env2.TELEGRAM_BOT_TOKEN,
+      env.TELEGRAM_BOT_TOKEN,
       chatId,
       card.header + "\n\n" + body,
       logger,
@@ -5700,7 +4813,7 @@ Nothing was changed.`,
   }
   if (text === "/feedback") {
     logger.info(`/feedback triggered by @${username} (${userId})`);
-    const summary = await getFeedbackSummary(env2);
+    const summary = await getFeedbackSummary(env);
     let msg = "\u{1F4AC} <b>Feedback</b>\n";
     msg += `<b>\u{1F44D} ${summary.total.up}</b> \xB7 <b>\u{1F44E} ${summary.total.down}</b>
 `;
@@ -5719,8 +4832,8 @@ Nothing was changed.`,
     const byGroup = Object.entries(summary.byGroup).sort((a, b) => b[1].up + b[1].down - (a[1].up + a[1].down)).slice(0, 10);
     if (byGroup.length > 0) {
       msg += "\n<b>By group</b>\n";
-      for (const [group3, tally] of byGroup) {
-        msg += `\u2022 ${escapeHtml(group3)}: \u{1F44D} ${tally.up} / \u{1F44E} ${tally.down}
+      for (const [group, tally] of byGroup) {
+        msg += `\u2022 ${escapeHtml(group)}: \u{1F44D} ${tally.up} / \u{1F44E} ${tally.down}
 `;
       }
     }
@@ -5734,7 +4847,7 @@ Nothing was changed.`,
     if (summary.total.up === 0 && summary.total.down === 0) {
       msg += "\n<i>No votes yet \u2014 tap \u{1F44D} or \u{1F44E} under a delivered paper.</i>";
     }
-    await sendChunked(env2, chatId, msg, logger);
+    await sendChunked(env, chatId, msg, logger);
     return new Response("OK");
   }
   if (text === "/report" || text.startsWith("/report ")) {
@@ -5745,10 +4858,10 @@ Nothing was changed.`,
       const parsed = parseInt(parts[1], 10);
       if (!isNaN(parsed) && parsed > 0 && parsed <= 60) days = parsed;
     }
-    const logs = await getRunLogs(env2, days);
+    const logs = await getRunLogs(env, days);
     if (logs.length === 0) {
       await sendTelegramMessage(
-        env2.TELEGRAM_BOT_TOKEN,
+        env.TELEGRAM_BOT_TOKEN,
         chatId,
         `\u{1F4C8} No run logs stored yet for the last ${days} days.`,
         logger
@@ -5761,12 +4874,12 @@ Nothing was changed.`,
     let totalFetched = 0;
     let totalAccepted = 0;
     let totalSent = 0;
-    for (const log3 of logs) {
-      totalFetched += log3.fetched;
-      totalAccepted += log3.accepted;
-      totalSent += log3.sent;
-      msg += `<b>${escapeHtml(log3.date)}</b> \xB7 ${log3.fetched} -> ${log3.accepted} -> ${log3.sent}`;
-      const d = log3.decisions || {};
+    for (const log of logs) {
+      totalFetched += log.fetched;
+      totalAccepted += log.accepted;
+      totalSent += log.sent;
+      msg += `<b>${escapeHtml(log.date)}</b> \xB7 ${log.fetched} -> ${log.accepted} -> ${log.sent}`;
+      const d = log.decisions || {};
       if (d.review) msg += ` (review ${d.review})`;
       if (d.reject) msg += ` (reject ${d.reject})`;
       msg += "\n";
@@ -5786,13 +4899,13 @@ Nothing was changed.`,
       msg += "<i>If these dates sit outside the window, the source has nothing new \u2014 not a failure.</i>";
     }
     msg += "\n<i>Stored in KV for 60 days \u2014 Worker Logs only keeps about 3 days.</i>";
-    await sendChunked(env2, chatId, msg, logger);
+    await sendChunked(env, chatId, msg, logger);
     return new Response("OK");
   }
   if (text === "/status" || text === "/status@rf_paper_digest_bot") {
     logger.info(`/status triggered by @${username} (${userId})`);
-    const sourceStatuses = await getLastRunStatus(env2);
-    const lastRun = await getLastRun(env2);
+    const sourceStatuses = await getLastRunStatus(env);
+    const lastRun = await getLastRun(env);
     let statusMsg = "\u{1F4CA} <b>Bot Status</b>\n\n";
     if (lastRun) {
       statusMsg += `<b>Last Run:</b> ${new Date(lastRun.runTime).toLocaleString()}
@@ -5830,36 +4943,36 @@ Nothing was changed.`,
     if (sourceStatuses.length === 0) {
       statusMsg += "No source runs recorded yet.\n";
     }
-    const kvList = await env2.PAPER_KV.list({ prefix: "sent:", limit: 1e3 });
+    const kvList = await env.PAPER_KV.list({ prefix: "sent:", limit: 1e3 });
     statusMsg += `
 <b>Tracked Papers in KV:</b> ${kvList.keys.length}`;
-    await sendTelegramMessage(env2.TELEGRAM_BOT_TOKEN, chatId, statusMsg, logger);
+    await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, statusMsg, logger);
     return new Response("OK");
   }
   if (text === "/help" || text.startsWith("/help@")) {
     const helpMsg = "\u{1F916} <b>Paperboy Commands</b>\n\n/scan - Scan now: query the sources and deliver new papers.\n/settings - Field, where papers go (this chat or a channel), daily time.\n/review [list] - Borderline papers (score 3.0-5.0) that were not sent; \u{1F44D} publishes.\n/report [days] - Run history: fetched -> relevant -> sent (default 14 days).\n/feedback - Tally of the \u{1F44D}/\u{1F44E} buttons under delivered papers.\n/topics [section] - Show the topic list.\n/export - Get your topic list as a .txt. Add your own keywords under [include.keywords], then send the file back.\n/add, /remove <section> <term> - Edit one term, e.g. /add keywords graph neural network.\n/reset - Restore your field's preset topic list.\n/recent [n] - Re-send papers from the last run (default 5, max 10).\n/status - Last run time, papers per source, errors.\n/update - Check for a new version and update in one tap.\n/version - Show the running version.\n/help - Show this message.\n\nA digest runs automatically once a day at the time set in /settings.\nTap \u{1F44D}/\u{1F44E} under any paper \u2014 votes are kept for two weeks so thresholds can be tuned.";
-    await sendTelegramMessage(env2.TELEGRAM_BOT_TOKEN, chatId, helpMsg, logger);
+    await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, helpMsg, logger);
     return new Response("OK");
   }
   return new Response("OK");
 }
 __name(handleUpdateInner, "handleUpdateInner");
-async function handleTelegramUpdate(env2, update, logger, fetchAndSendPapers2) {
+async function handleTelegramUpdate(env, update, logger, fetchAndSendPapers2) {
   try {
-    return await handleUpdateInner(env2, update, logger, fetchAndSendPapers2);
+    return await handleUpdateInner(env, update, logger, fetchAndSendPapers2);
   } catch (e) {
     logger.error(`command handler threw: ${e}`);
     const chatId = update?.message?.chat?.id ?? update?.callback_query?.message?.chat?.id;
     const fromId = update?.message?.from?.id ?? update?.callback_query?.from?.id;
     let operator = false;
     try {
-      operator = isAuthorizedUser(env2, fromId, logger, (await loadSettings(env2)).ownerId);
+      operator = isAuthorizedUser(env, fromId, logger, (await loadSettings(env)).ownerId);
     } catch {
       operator = false;
     }
     if (chatId && operator) {
       await sendTelegramMessage(
-        env2.TELEGRAM_BOT_TOKEN,
+        env.TELEGRAM_BOT_TOKEN,
         chatId,
         `\u26A0\uFE0F That command failed: ${escapeHtml(String(e))}
 <i>Nothing was changed.</i>`,
@@ -5871,6 +4984,156 @@ async function handleTelegramUpdate(env2, update, logger, fetchAndSendPapers2) {
 }
 __name(handleTelegramUpdate, "handleTelegramUpdate");
 
+// src/services/cf_install.ts
+var INSTALL_CRON = "0,30 * * * *";
+var ACCOUNT_RE2 = /^[0-9a-f]{32}$/;
+var KV_ID_RE = /^[0-9a-f]{32}$/;
+var MANAGED = /* @__PURE__ */ new Set(["PAPER_KV", "TELEGRAM_BOT_TOKEN", "CF_API_TOKEN", "CF_ACCOUNT_ID", "CF_SCRIPT_NAME", "OWNER_ID", "LOG_LEVEL"]);
+function parseInstallForm(form) {
+  const botToken = String(form.get("bot_token") ?? "").trim();
+  const cfToken = String(form.get("cf_token") ?? "").trim();
+  const ownerRaw = String(form.get("owner_id") ?? "").trim();
+  if (!/^\d{5,15}:[A-Za-z0-9_-]{30,64}$/.test(botToken)) return { ok: false, code: "bad_input_bot" };
+  if (!looksLikeCloudflareToken(cfToken)) return { ok: false, code: "bad_input_cf" };
+  if (ownerRaw && !/^\d{3,15}$/.test(ownerRaw)) return { ok: false, code: "bad_input_owner" };
+  return { ok: true, input: { botToken, cfToken, ownerId: ownerRaw || void 0 } };
+}
+__name(parseInstallForm, "parseInstallForm");
+function cfFail(r, step, forbidden) {
+  if (r.status === 401) return { ok: false, code: "bad_cf_token", step };
+  if (r.status === 403) return { ok: false, code: forbidden, step };
+  if (r.status === 429) return { ok: false, code: "rate_limited", step };
+  const msg = Array.isArray(r.data?.errors) && r.data.errors[0]?.message ? String(r.data.errors[0].message).slice(0, 160) : void 0;
+  return { ok: false, code: "cf_error", step, detail: msg };
+}
+__name(cfFail, "cfFail");
+function buildInstallMetadata(opts) {
+  const bindings = [
+    { type: "kv_namespace", name: "PAPER_KV", namespace_id: opts.namespaceId },
+    { type: "secret_text", name: "TELEGRAM_BOT_TOKEN", text: opts.input.botToken },
+    { type: "secret_text", name: "CF_API_TOKEN", text: opts.input.cfToken },
+    { type: "plain_text", name: "CF_ACCOUNT_ID", text: opts.accountId },
+    { type: "plain_text", name: "CF_SCRIPT_NAME", text: opts.scriptName },
+    { type: "plain_text", name: "LOG_LEVEL", text: "info" }
+  ];
+  if (opts.input.ownerId) bindings.push({ type: "secret_text", name: "OWNER_ID", text: opts.input.ownerId });
+  for (const b of opts.existingBindings || []) {
+    if (typeof b?.name === "string" && b.name && !MANAGED.has(b.name)) bindings.push({ type: "inherit", name: b.name, version_id: "latest" });
+  }
+  return {
+    main_module: opts.mainModule,
+    bindings,
+    compatibility_date: opts.compatibilityDate,
+    compatibility_flags: opts.compatibilityFlags,
+    observability: { enabled: true, head_sampling_rate: 1 },
+    annotations: { "workers/message": `Paperboy ${opts.version} (installed from the setup page)` }
+  };
+}
+__name(buildInstallMetadata, "buildInstallMetadata");
+async function runInstall(env, origin, input) {
+  const me = await callTelegram(input.botToken, "getMe");
+  if (!me?.ok || !me.result?.username) return { ok: false, code: "bad_bot_token", step: "Checking the bot token" };
+  const botUsername2 = me.result.username;
+  const verify = await cf(input.cfToken, "GET", "/user/tokens/verify");
+  if (verify.status !== 200 || verify.data?.result?.status !== "active") {
+    if (verify.status === 429) return { ok: false, code: "rate_limited", step: "Checking the Cloudflare token" };
+    return { ok: false, code: "bad_cf_token", step: "Checking the Cloudflare token" };
+  }
+  const scriptName = scriptNameFromOrigin(origin);
+  if (!scriptName) return { ok: false, code: "not_workers_dev", step: "Finding this Worker" };
+  const accounts = await cf(input.cfToken, "GET", "/accounts?per_page=50");
+  if (accounts.status !== 200 || !Array.isArray(accounts.data?.result)) return cfFail(accounts, "Finding your Cloudflare account", "no_accounts");
+  const list = accounts.data.result.filter((a) => typeof a?.id === "string" && ACCOUNT_RE2.test(a.id)).slice(0, 5);
+  if (list.length === 0) return { ok: false, code: "no_accounts", step: "Finding your Cloudflare account" };
+  let accountId = "";
+  let settings = null;
+  let sawForbidden = false;
+  const matches = [];
+  for (const a of list) {
+    const s = await cf(input.cfToken, "GET", `/accounts/${a.id}/workers/scripts/${scriptName}/settings`);
+    if (s.status === 200) matches.push({ id: a.id, settings: s.data?.result ?? {} });
+    else if (s.status === 403) sawForbidden = true;
+    else if (s.status === 401) return { ok: false, code: "bad_cf_token", step: "Finding this Worker" };
+  }
+  if (matches.length === 0) return { ok: false, code: sawForbidden ? "no_scripts_access" : "worker_not_found", step: "Finding this Worker" };
+  if (matches.length === 1) {
+    accountId = matches[0].id;
+    settings = matches[0].settings;
+  } else {
+    const sub = new URL(origin).hostname.split(".")[1];
+    for (const m of matches) {
+      const r = await cf(input.cfToken, "GET", `/accounts/${m.id}/workers/subdomain`);
+      if (r.status === 200 && r.data?.result?.subdomain === sub) {
+        accountId = m.id;
+        settings = m.settings;
+        break;
+      }
+    }
+    if (!accountId) return { ok: false, code: "worker_not_found", step: "Finding this Worker" };
+  }
+  const existing = Array.isArray(settings?.bindings) ? settings.bindings : [];
+  let namespaceId = "";
+  const bound = existing.find((b) => b?.name === "PAPER_KV" && b?.type === "kv_namespace" && KV_ID_RE.test(String(b?.namespace_id || "")));
+  if (bound) namespaceId = bound.namespace_id;
+  if (!namespaceId) {
+    const title = `paperboy-${scriptName}`;
+    const nsList = await cf(input.cfToken, "GET", `/accounts/${accountId}/storage/kv/namespaces?per_page=100`);
+    if (nsList.status !== 200 || !Array.isArray(nsList.data?.result)) return cfFail(nsList, "Creating storage", "no_kv_access");
+    const found = nsList.data.result.find((n) => n?.title === title && KV_ID_RE.test(String(n?.id || "")));
+    if (found) namespaceId = found.id;
+    else {
+      const created = await cf(input.cfToken, "POST", `/accounts/${accountId}/storage/kv/namespaces`, JSON.stringify({ title }), "application/json");
+      if (created.status !== 200 || !KV_ID_RE.test(String(created.data?.result?.id || ""))) return cfFail(created, "Creating storage", "no_kv_access");
+      namespaceId = created.data.result.id;
+    }
+  }
+  const info = await fetchLatestVersion(env);
+  if (!info) return { ok: false, code: "upstream", step: "Downloading Paperboy" };
+  const dl = await downloadWorker(env, info);
+  if (!dl.ok) return { ok: false, code: dl.code, step: "Downloading Paperboy", detail: dl.detail };
+  const meta = buildInstallMetadata({
+    input,
+    accountId,
+    scriptName,
+    namespaceId,
+    mainModule: info.main_module || "worker.js",
+    compatibilityDate: info.compatibility_date || "2024-11-01",
+    compatibilityFlags: info.compatibility_flags ?? [],
+    version: info.version,
+    existingBindings: existing
+  });
+  const form = new FormData();
+  form.append("metadata", new Blob([JSON.stringify(meta)], { type: "application/json" }));
+  const mainModule = String(meta.main_module);
+  form.append(mainModule, new File([dl.bytes], mainModule, { type: "application/javascript+module" }));
+  const base = `/accounts/${accountId}/workers/scripts/${scriptName}`;
+  const put = await cf(input.cfToken, "PUT", base, form);
+  if (put.status !== 200 || put.data?.success === false) {
+    const r = cfFail(put, "Installing Paperboy", "no_scripts_access");
+    if (!r.ok && r.code === "cf_error") return { ...r, code: "upload_failed" };
+    return r;
+  }
+  const sched = await cf(input.cfToken, "PUT", `${base}/schedules`, JSON.stringify([{ cron: INSTALL_CRON }]), "application/json");
+  return { ok: true, botUsername: botUsername2, scriptName, accountId, namespaceId, scheduleSet: sched.status === 200, version: info.version };
+}
+__name(runInstall, "runInstall");
+var SCHEDULE_MARKER_KEY = "setup:schedule";
+async function ensureSchedule(kv, conn) {
+  if (await kv.get(SCHEDULE_MARKER_KEY) === INSTALL_CRON) return "ok";
+  const base = `/accounts/${conn.accountId}/workers/scripts/${conn.scriptName}/schedules`;
+  const now = await cf(conn.token, "GET", base);
+  const list = now.status === 200 && Array.isArray(now.data?.result?.schedules) ? now.data.result.schedules : null;
+  if (list && list.length > 0) {
+    await kv.put(SCHEDULE_MARKER_KEY, INSTALL_CRON);
+    return "ok";
+  }
+  const put = await cf(conn.token, "PUT", base, JSON.stringify([{ cron: INSTALL_CRON }]), "application/json");
+  if (put.status !== 200) return "failed";
+  await kv.put(SCHEDULE_MARKER_KEY, INSTALL_CRON);
+  return "set";
+}
+__name(ensureSchedule, "ensureSchedule");
+
 // src/handlers/setup.ts
 var WEBHOOK_MARKER_KEY = "setup:webhook";
 var ALLOWED_UPDATES = ["message", "callback_query", "my_chat_member"];
@@ -5879,12 +5142,12 @@ async function sha256Hex2(text) {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 __name(sha256Hex2, "sha256Hex");
-function page(title2, body, status = 200) {
+function page(title, body, status = 200, head = "") {
   const html = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="robots" content="noindex">
-<title>${escapeHtml(title2)} \xB7 ${BOT_NAME}</title>
+<meta name="robots" content="noindex">${head}
+<title>${escapeHtml(title)} \xB7 ${BOT_NAME}</title>
 <style>
   :root { color-scheme: light dark; --bg:#f6f7f9; --card:#fff; --text:#1d2430; --muted:#5b6575; --accent:#2aabee; --ok:#1a7f37; --bad:#c62828; }
   @media (prefers-color-scheme: dark) { :root { --bg:#12151a; --card:#1c2128; --text:#e6e9ee; --muted:#9aa4b2; --ok:#4ac26b; --bad:#ff6b6b; } }
@@ -5898,6 +5161,10 @@ function page(title2, body, status = 200) {
   .btn { display:inline-block; margin:16px 0 8px; padding:14px 22px; border-radius:12px; background:var(--accent); color:#fff; font-weight:600; text-decoration:none; }
   code { font-family:ui-monospace,Menlo,Consolas,monospace; font-size:.9em; word-break:break-all; }
   ol { padding-left:20px; } li { margin:6px 0; }
+  label { display:block; margin:14px 0 4px; font-weight:600; }
+  input[type=text], input[type=password] { width:100%; padding:11px 12px; border-radius:10px; border:1px solid #8884; background:transparent; color:inherit; font:inherit; }
+  button.btn { border:0; cursor:pointer; font:inherit; font-weight:600; }
+  .hint { color:var(--muted); font-size:.88rem; margin:4px 0 0; }
 </style></head>
 <body><main><div class="card">${body}</div>
 <p class="muted" style="text-align:center">${BOT_NAME} \xB7 <a href="https://github.com/mmd-kad/Paper-Boy">GitHub</a></p></main></body></html>`;
@@ -5912,8 +5179,8 @@ function page(title2, body, status = 200) {
   });
 }
 __name(page, "page");
-function errorPage(title2, detail, status = 500) {
-  return page(title2, `<h1 class="bad">${escapeHtml(title2)}</h1><p>${detail}</p>`, status);
+function errorPage(title, detail, status = 500) {
+  return page(title, `<h1 class="bad">${escapeHtml(title)}</h1><p>${detail}</p>`, status);
 }
 __name(errorPage, "errorPage");
 function rootPage() {
@@ -5925,8 +5192,8 @@ function rootPage() {
   );
 }
 __name(rootPage, "rootPage");
-async function handleSetupPage(request, env2, logger) {
-  if (!env2.TELEGRAM_BOT_TOKEN) {
+async function handleSetupPage(request, env, logger) {
+  if (!env.TELEGRAM_BOT_TOKEN) {
     return errorPage(
       "Bot token missing",
       "Add your BotFather token as the <code>TELEGRAM_BOT_TOKEN</code> secret (Cloudflare dashboard \u2192 your Worker \u2192 Settings \u2192 Variables and Secrets), then reload this page."
@@ -5940,7 +5207,7 @@ async function handleSetupPage(request, env2, logger) {
       400
     );
   }
-  const me = await callTelegram(env2.TELEGRAM_BOT_TOKEN, "getMe");
+  const me = await callTelegram(env.TELEGRAM_BOT_TOKEN, "getMe");
   if (!me?.ok || !me.result?.username) {
     logger.error(`setup: getMe failed: ${me?.description}`);
     return errorPage(
@@ -5951,13 +5218,13 @@ async function handleSetupPage(request, env2, logger) {
   }
   const username = me.result.username;
   const webhookUrl = `${origin}/webhook`;
-  const secret = await expectedWebhookSecret(env2);
+  const secret = await expectedWebhookSecret(env);
   const marker = (await sha256Hex2(`${webhookUrl}|${secret}|${ALLOWED_UPDATES.join(",")}`)).slice(0, 32);
-  const info3 = await callTelegram(env2.TELEGRAM_BOT_TOKEN, "getWebhookInfo");
-  const storedMarker = await env2.PAPER_KV.get(WEBHOOK_MARKER_KEY);
+  const info = await callTelegram(env.TELEGRAM_BOT_TOKEN, "getWebhookInfo");
+  const storedMarker = await env.PAPER_KV.get(WEBHOOK_MARKER_KEY);
   let webhookNote = "Webhook already connected.";
-  if (!(info3?.ok && info3.result?.url === webhookUrl && storedMarker === marker)) {
-    const set = await callTelegram(env2.TELEGRAM_BOT_TOKEN, "setWebhook", {
+  if (!(info?.ok && info.result?.url === webhookUrl && storedMarker === marker)) {
+    const set = await callTelegram(env.TELEGRAM_BOT_TOKEN, "setWebhook", {
       url: webhookUrl,
       secret_token: secret,
       allowed_updates: ALLOWED_UPDATES
@@ -5970,16 +5237,21 @@ async function handleSetupPage(request, env2, logger) {
         502
       );
     }
-    const commands = await setBotCommands(env2.TELEGRAM_BOT_TOKEN, logger);
+    const commands = await setBotCommands(env.TELEGRAM_BOT_TOKEN, logger);
     if (!commands.ok) logger.warn(`setup: setMyCommands failed: ${commands.description}`);
-    await env2.PAPER_KV.put(WEBHOOK_MARKER_KEY, marker);
+    await env.PAPER_KV.put(WEBHOOK_MARKER_KEY, marker);
     webhookNote = "Webhook connected and command menu published.";
     logger.info(`setup: webhook set to ${webhookUrl}`);
   }
-  if (await env2.PAPER_KV.get(ORIGIN_KEY) !== origin) await env2.PAPER_KV.put(ORIGIN_KEY, origin);
-  const settings = await loadSettings(env2);
+  if (await env.PAPER_KV.get(ORIGIN_KEY) !== origin) await env.PAPER_KV.put(ORIGIN_KEY, origin);
+  const cfConn = await loadCfConnection(env);
+  if (cfConn) {
+    const sched = await ensureSchedule(env.PAPER_KV, cfConn).catch(() => "failed");
+    if (sched === "failed") logger.warn("setup: could not check or set the cron trigger");
+  }
+  const settings = await loadSettings(env);
   const botLink = `https://t.me/${encodeURIComponent(username)}`;
-  if (envOwnerId(env2) !== void 0) {
+  if (envOwnerId(env) !== void 0) {
     return page(
       "Set up",
       `<h1 class="ok">\u2713 Locked to your Telegram ID</h1>
@@ -5988,7 +5260,7 @@ async function handleSetupPage(request, env2, logger) {
        <a class="btn" href="${botLink}">Open in Telegram</a>`
     );
   }
-  if (hasOwner(env2, settings)) {
+  if (hasOwner(env, settings)) {
     return page(
       "Set up",
       `<h1 class="ok">\u2713 ${BOT_NAME} is set up</h1>
@@ -5997,7 +5269,7 @@ async function handleSetupPage(request, env2, logger) {
        <a class="btn" href="${botLink}">Open @${escapeHtml(username)}</a>`
     );
   }
-  const claim = await getOrCreateClaimCode(env2);
+  const claim = await getOrCreateClaimCode(env);
   const claimLink = `${botLink}?start=claim_${encodeURIComponent(claim.code)}`;
   const minutes = Math.max(1, Math.round((claim.expiresAt - Date.now()) / 6e4));
   return page(
@@ -6014,6 +5286,120 @@ async function handleSetupPage(request, env2, logger) {
   );
 }
 __name(handleSetupPage, "handleSetupPage");
+
+// src/handlers/install.ts
+function needsInstall(env) {
+  return !String(env.TELEGRAM_BOT_TOKEN || "").trim();
+}
+__name(needsInstall, "needsInstall");
+var ATTEMPT_WINDOW_MS = 10 * 60 * 1e3;
+var MAX_ATTEMPTS = 8;
+var attempts = /* @__PURE__ */ new Map();
+function allowAttempt(ip, now = Date.now()) {
+  const recent = (attempts.get(ip) || []).filter((t) => now - t < ATTEMPT_WINDOW_MS);
+  if (recent.length >= MAX_ATTEMPTS) {
+    attempts.set(ip, recent);
+    return false;
+  }
+  recent.push(now);
+  attempts.set(ip, recent);
+  if (attempts.size > 500) attempts.clear();
+  return true;
+}
+__name(allowAttempt, "allowAttempt");
+var MESSAGES = {
+  bad_input_bot: "That bot token doesn't look right. Copy it again from @BotFather (it looks like <code>123456789:AA\u2026</code>).",
+  bad_input_cf: "That Cloudflare token doesn't look right. Copy the whole token Cloudflare showed after <b>Create Token</b>.",
+  bad_input_owner: "The Telegram user ID should be digits only (or leave it empty).",
+  bad_bot_token: "Telegram rejected the bot token. Copy it again from @BotFather.",
+  bad_cf_token: "Cloudflare rejected that token (wrong, expired or revoked). Create a new one with the button below.",
+  not_workers_dev: "Open this page on the Worker's own <code>\u2026workers.dev</code> address, not a custom domain.",
+  no_accounts: "The token can't see your Cloudflare account. Create it with the button below so <b>Account Settings: Read</b> is included.",
+  no_scripts_access: "The token isn't allowed to edit Workers. Create it with the button below so <b>Workers Scripts: Edit</b> is included.",
+  worker_not_found: "The token can't find this Worker. Make sure you created the token while logged in to the same Cloudflare account.",
+  no_kv_access: "The token isn't allowed to create storage. Create it with the button below so <b>Workers KV Storage: Edit</b> is included.",
+  kv_error: "Cloudflare couldn't create the storage. Try again in a minute.",
+  upstream: `I couldn't download ${BOT_NAME} from GitHub. Try again in a minute.`,
+  hash_mismatch: `The ${BOT_NAME} download didn't pass its integrity check, so nothing was changed. Try again in a minute.`,
+  upload_failed: "Cloudflare refused the upload. Try again in a minute.",
+  rate_limited: "Cloudflare is rate limiting requests right now. Wait a few minutes and try again.",
+  cf_error: "Cloudflare returned an error. Try again in a minute."
+};
+function formPage(origin, error, status = 200) {
+  const err = error ? `<p class="bad"><b>${escapeHtml(error.step || "Setup")} failed.</b> ${error.message}</p><p class="muted">Nothing you typed was saved. Fix it and submit again; finished steps are reused.</p>` : "";
+  return page(
+    "Install",
+    `<h1>Set up ${BOT_NAME}</h1>
+     ${err}
+     <p>Two tokens and you're done. Do this right after creating the Worker.</p>
+     <form method="post" action="/setup" autocomplete="off">
+       <label for="bot_token">1. Telegram bot token</label>
+       <input id="bot_token" name="bot_token" type="password" required spellcheck="false" placeholder="123456789:AA...">
+       <p class="hint">From @BotFather: <code>/newbot</code>, then copy the token it gives you.</p>
+
+       <label for="cf_token">2. Cloudflare API token</label>
+       <input id="cf_token" name="cf_token" type="password" required spellcheck="false">
+       <p class="hint"><a href="${cloudflareTokenUrl("install")}" target="_blank" rel="noopener noreferrer">Create the token on Cloudflare</a>
+       (everything is pre-filled): scroll down \u2192 <b>Continue to summary</b> \u2192 <b>Create Token</b> \u2192 copy it here.
+       It lets ${BOT_NAME} set itself up now and install updates with one tap later.</p>
+
+       <label for="owner_id">3. Your Telegram user ID <span class="muted">(optional)</span></label>
+       <input id="owner_id" name="owner_id" type="text" inputmode="numeric" spellcheck="false" placeholder="e.g. 123456789">
+       <p class="hint">Send /start to @userinfobot to get it. If you fill it in, the bot answers only you from the start.
+       Leave it empty to claim the bot with one tap on the next page.</p>
+
+       <button class="btn" type="submit">Install ${BOT_NAME}</button>
+     </form>
+     <p class="muted">Your tokens go only to Telegram and Cloudflare and are stored as secrets of this Worker in your own account.
+     Revoke the Cloudflare token any time: Cloudflare \u2192 My Profile \u2192 API Tokens.</p>
+     <p class="muted">This Worker: <code>${escapeHtml(origin)}</code></p>`,
+    status
+  );
+}
+__name(formPage, "formPage");
+function installPage(request) {
+  return formPage(new URL(request.url).origin);
+}
+__name(installPage, "installPage");
+async function handleInstallPost(request, env, logger) {
+  const url = new URL(request.url);
+  const origin = url.origin;
+  if (!needsInstall(env)) return new Response("Already set up", { status: 403 });
+  const sentOrigin = request.headers.get("Origin");
+  if (sentOrigin && sentOrigin !== origin) return new Response("Forbidden", { status: 403 });
+  if (!origin.startsWith("https://")) {
+    return formPage(origin, { message: "Open the Worker's https://\u2026workers.dev address and submit there." }, 400);
+  }
+  const ip = request.headers.get("CF-Connecting-IP") || "unknown";
+  if (!allowAttempt(ip)) {
+    return formPage(origin, { message: "Too many attempts. Wait ten minutes and try again." }, 429);
+  }
+  let form;
+  try {
+    form = await request.formData();
+  } catch {
+    return formPage(origin, { message: "The form didn't arrive. Try again." }, 400);
+  }
+  const parsed = parseInstallForm(form);
+  if (!parsed.ok) return formPage(origin, { message: MESSAGES[parsed.code] }, 400);
+  const result = await runInstall(env, origin, parsed.input);
+  if (!result.ok) {
+    logger.warn(`install failed at "${result.step}": ${result.code}`);
+    return formPage(origin, { message: MESSAGES[result.code] || MESSAGES.cf_error, step: result.step }, 400);
+  }
+  logger.info(`install done: ${BOT_NAME} ${result.version} on ${result.scriptName}`);
+  return page(
+    "Installing",
+    `<h1 class="ok">\u2713 ${BOT_NAME} ${escapeHtml(result.version)} is installed</h1>
+     <p>Bot <b>@${escapeHtml(result.botUsername)}</b> found, storage created and the daily schedule ${result.scheduleSet ? "set" : "will be set on the next page"}.</p>
+     <p>Cloudflare is switching this Worker to the new code. The next page opens by itself in a few seconds and connects the bot to Telegram.</p>
+     <a class="btn" href="/setup">Continue</a>
+     <p class="muted">If the next page still shows this form, wait a few seconds and reload it.</p>`,
+    200,
+    '<meta http-equiv="refresh" content="8;url=/setup">'
+  );
+}
+__name(handleInstallPost, "handleInstallPost");
 
 // src/index.ts
 function deduplicatePapers(papers) {
@@ -6045,7 +5431,7 @@ async function fetchSource(name, fetcher, fetchOptions, logger, apiKey) {
   return { name, result };
 }
 __name(fetchSource, "fetchSource");
-async function fetchAndSendPapers(env2, logger, opts = {}) {
+async function fetchAndSendPapers(env, logger, opts = {}) {
   const runStartedAt = Date.now();
   const fetchDeadline = opts.budgetMs ? runStartedAt + Math.floor(opts.budgetMs * 0.7) : void 0;
   if (opts.budgetMs) {
@@ -6062,9 +5448,9 @@ async function fetchAndSendPapers(env2, logger, opts = {}) {
   const toDate = now.toISOString();
   const fromDate = new Date(now.getTime() - QUERY_WINDOW_HOURS * 60 * 60 * 1e3).toISOString();
   logger.info(`Fetching papers from ${fromDate} to ${toDate}`);
-  const settings = await loadSettings(env2);
-  const taxonomy = await loadTaxonomy(env2);
-  const target = resolveDeliveryTarget(settings, env2);
+  const settings = await loadSettings(env);
+  const taxonomy = await loadTaxonomy(env);
+  const target = resolveDeliveryTarget(settings, env);
   const emptyResult = /* @__PURE__ */ __name((reason) => ({
     totalSent: 0,
     totalFailed: 0,
@@ -6084,7 +5470,7 @@ async function fetchAndSendPapers(env2, logger, opts = {}) {
     logger.warn("No delivery target: claim the bot on /setup first");
     return emptyResult("No owner or channel yet: open /setup on the Worker and claim the bot");
   }
-  const queryState = await loadQueryState(env2);
+  const queryState = await loadQueryState(env);
   const plan = buildFetchPlan(taxonomy, settings.field, queryState);
   logger.info(
     `Field: ${settings.field || "rf (default)"} \xB7 ${plan.chunks.length} query chunk(s), ${plan.keywords.length} of ${plan.totalTerms} terms this run \xB7 ${plan.categories.length} arXiv categories \xB7 delivering to ${target.kind}`
@@ -6109,8 +5495,8 @@ async function fetchAndSendPapers(env2, logger, opts = {}) {
     // IEEE is a single fast request; place it after arXiv so the two core
     // recency sources always run first. It is cut only if the budget is
     // already exhausted (a manual scan) - the daily cron always reaches it.
-    { name: "IEEE", fetcher: fetchFromIEEE, enabled: SOURCES.ieee_xplore.enabled, apiKey: env2.IEEE_API_KEY },
-    { name: "Semantic Scholar", fetcher: fetchFromSemanticScholar, enabled: SOURCES.semantic_scholar.enabled, apiKey: env2.SEMANTIC_SCHOLAR_API_KEY },
+    { name: "IEEE", fetcher: fetchFromIEEE, enabled: SOURCES.ieee_xplore.enabled, apiKey: env.IEEE_API_KEY },
+    { name: "Semantic Scholar", fetcher: fetchFromSemanticScholar, enabled: SOURCES.semantic_scholar.enabled, apiKey: env.SEMANTIC_SCHOLAR_API_KEY },
     { name: "OpenAlex", fetcher: fetchFromOpenAlex, enabled: SOURCES.openalex.enabled, apiKey: void 0 }
   ];
   for (let i = 0; i < sourcesToFetch.length; i++) {
@@ -6196,7 +5582,7 @@ async function fetchAndSendPapers(env2, logger, opts = {}) {
       await sleep(opts.sourceDelayMs ?? SOURCE_DELAY_MS);
     }
   }
-  await saveQueryState(env2, plan.nextState);
+  await saveQueryState(env, plan.nextState);
   const uniquePapers = deduplicatePapers(allPapers);
   logger.info(`Total unique papers after deduplication: ${uniquePapers.length}`);
   logger.deadlineAt = fetchDeadline;
@@ -6224,14 +5610,14 @@ async function fetchAndSendPapers(env2, logger, opts = {}) {
     doi: p.doi,
     arxivId: p.arxivId
   }));
-  await saveReviewList(env2, reviewEntries);
+  await saveReviewList(env, reviewEntries);
   logger.info(
     `Relevance gate: ${scoredPapers.length} scored, ${papersAccepted} accepted (strong=${decisions.strong_accept}, accept=${decisions.accept}, review=${decisions.review}, reject=${decisions.reject})`
   );
   const sortedPapers = sortByScoreThenDate(acceptedPapers);
   const freshnessCutoff = new Date(now.getTime() - FRESHNESS_HOURS * 60 * 60 * 1e3);
   const paperIds = sortedPapers.filter((p) => new Date(p.publishedAt) >= freshnessCutoff).map((p) => p.id);
-  const sentMap = paperIds.length > 0 ? await batchIsPaperSent(env2, paperIds) : /* @__PURE__ */ new Map();
+  const sentMap = paperIds.length > 0 ? await batchIsPaperSent(env, paperIds) : /* @__PURE__ */ new Map();
   const papersToSend = [];
   for (const paper of sortedPapers) {
     const paperDate = new Date(paper.publishedAt);
@@ -6258,7 +5644,7 @@ async function fetchAndSendPapers(env2, logger, opts = {}) {
         break;
       }
       try {
-        const result = await sendPaperToChats(env2, paper, logger, target);
+        const result = await sendPaperToChats(env, paper, logger, target);
         totalSent += result.sent;
         totalFailed += result.failed;
         if (result.sent > 0) {
@@ -6272,7 +5658,7 @@ async function fetchAndSendPapers(env2, logger, opts = {}) {
       }
     }
     await saveFeedbackMap(
-      env2,
+      env,
       dayTag(),
       papersToSendNow.map((p) => ({
         code: shortCode(p.id),
@@ -6285,7 +5671,7 @@ async function fetchAndSendPapers(env2, logger, opts = {}) {
       }))
     );
     if (sentPaperIds.length > 0) {
-      await batchMarkPaperSent(env2, sentPaperIds);
+      await batchMarkPaperSent(env, sentPaperIds);
     }
     if (sentPaperIds.length < papersToSend.length) {
       allErrors.push(
@@ -6307,8 +5693,8 @@ async function fetchAndSendPapers(env2, logger, opts = {}) {
     papers: acceptedPapers
     // Only relevant papers, so /recent can't replay rejects
   };
-  await saveLastRun(env2, lastRunData);
-  await saveRunLog(env2, {
+  await saveLastRun(env, lastRunData);
+  await saveRunLog(env, {
     date: dayTag(),
     runTime: now.toISOString(),
     fetched: papersFound,
@@ -6325,15 +5711,15 @@ async function fetchAndSendPapers(env2, logger, opts = {}) {
     reviewTitles: reviewEntries.slice(0, REVIEW_LIST_CAP).map((e) => e.title),
     newestBySource
   });
-  await saveLastRunStatus(env2, sourceStatuses);
+  await saveLastRunStatus(env, sourceStatuses);
   return { totalSent, totalFailed, errors: allErrors, papersFound, papersAccepted, papersNew, decisions, allPapers, sourceStatuses };
 }
 __name(fetchAndSendPapers, "fetchAndSendPapers");
-async function runScheduledFetch(env2, scheduledTime, opts = {}) {
-  const logger = createLogger(env2);
+async function runScheduledFetch(env, scheduledTime, opts = {}) {
+  const logger = createLogger(env);
   logger.info(`Scheduled run triggered at ${new Date(scheduledTime).toISOString()}`);
   try {
-    const result = await fetchAndSendPapers(env2, logger, opts);
+    const result = await fetchAndSendPapers(env, logger, opts);
     logger.info(`Scheduled run complete: sent=${result.totalSent}, failed=${result.totalFailed}, found=${result.papersFound}, new=${result.papersNew}`);
     if (result.errors.length > 0) {
       logger.warn(`Errors: ${result.errors.join("; ")}`);
@@ -6346,20 +5732,33 @@ async function runScheduledFetch(env2, scheduledTime, opts = {}) {
 }
 __name(runScheduledFetch, "runScheduledFetch");
 var index_default = {
-  async fetch(request, env2, ctx) {
-    const logger = createLogger(env2);
+  async fetch(request, env, ctx) {
+    const logger = createLogger(env);
     const url = new URL(request.url);
+    if (needsInstall(env)) {
+      if (url.pathname === "/health") {
+        return new Response(JSON.stringify({ status: "needs_setup", version: VERSION }), { headers: { "Content-Type": "application/json" } });
+      }
+      if ((url.pathname === "/" || url.pathname === "/setup") && (request.method === "GET" || request.method === "HEAD")) {
+        return installPage(request);
+      }
+      if (url.pathname === "/setup" && request.method === "POST") return handleInstallPost(request, env, logger);
+      return new Response("Not set up yet: open / on this Worker", { status: 503 });
+    }
+    if (url.pathname === "/setup" && request.method === "POST") {
+      return new Response("Already set up", { status: 403 });
+    }
     if (url.pathname === "/setup" && (request.method === "GET" || request.method === "HEAD")) {
-      return handleSetupPage(request, env2, logger);
+      return handleSetupPage(request, env, logger);
     }
     if (url.pathname === "/setup-commands") {
       if (request.method !== "POST") {
         return new Response("Method not allowed: use POST with X-Run-Token", { status: 405 });
       }
-      if (!verifyRunToken(request, env2)) {
+      if (!verifyRunToken(request, env)) {
         return new Response("Unauthorized", { status: 401 });
       }
-      const result = await setBotCommands(env2.TELEGRAM_BOT_TOKEN, logger);
+      const result = await setBotCommands(env.TELEGRAM_BOT_TOKEN, logger);
       return new Response(
         JSON.stringify({ ...result, commands: botCommandList() }, null, 2),
         { headers: { "Content-Type": "application/json" } }
@@ -6373,12 +5772,12 @@ var index_default = {
       }), { headers: { "Content-Type": "application/json" } });
     }
     if (url.pathname === "/fetch" && request.method === "POST") {
-      if (!verifyRunToken(request, env2)) {
+      if (!verifyRunToken(request, env)) {
         logger.warn("Unauthorized /fetch attempt: invalid or missing X-Run-Token");
         return new Response("Unauthorized", { status: 401 });
       }
       logger.info("Manual fetch triggered via HTTP");
-      const result = await fetchAndSendPapers(env2, logger, {
+      const result = await fetchAndSendPapers(env, logger, {
         maxPapers: MANUAL_MAX_PAPERS,
         budgetMs: MANUAL_RUN_BUDGET_MS,
         sourceDelayMs: 500
@@ -6388,14 +5787,14 @@ var index_default = {
       });
     }
     if (url.pathname === "/run-cron" && request.method === "POST") {
-      if (!verifyRunToken(request, env2)) {
+      if (!verifyRunToken(request, env)) {
         logger.warn("Unauthorized /run-cron attempt: invalid or missing X-Run-Token");
         return new Response("Unauthorized", { status: 401 });
       }
       logger.info("Scheduled pipeline triggered manually via /run-cron");
       const full = url.searchParams.get("full") === "1";
       const result = await runScheduledFetch(
-        env2,
+        env,
         Date.now(),
         full ? {} : { budgetMs: MANUAL_RUN_BUDGET_MS, sourceDelayMs: 500 }
       );
@@ -6407,17 +5806,17 @@ var index_default = {
       if (request.method !== "POST") {
         return new Response("Method not allowed", { status: 405 });
       }
-      if (!await verifyWebhookRequest(request, env2)) {
+      if (!await verifyWebhookRequest(request, env)) {
         logger.warn("Invalid webhook secret token");
         return new Response("Unauthorized", { status: 401 });
       }
       const update = await request.json();
-      ctx.waitUntil(checkPendingUpdate(env2, logger).catch((e) => logger.warn(`pending-update check failed: ${e}`)));
+      ctx.waitUntil(checkPendingUpdate(env, logger).catch((e) => logger.warn(`pending-update check failed: ${e}`)));
       const promise = handleTelegramUpdate(
-        env2,
+        env,
         update,
         logger,
-        () => fetchAndSendPapers(env2, logger, {
+        () => fetchAndSendPapers(env, logger, {
           maxPapers: MANUAL_MAX_PAPERS,
           budgetMs: MANUAL_RUN_BUDGET_MS,
           sourceDelayMs: 500
@@ -6437,18 +5836,19 @@ var index_default = {
   //
   // The cron fires every 30 minutes; the digest runs once a day at the owner's
   // chosen local hour (see /settings). A tick that is not due costs one KV read.
-  async scheduled(event, env2, _ctx) {
-    const logger = createLogger(env2);
-    await checkPendingUpdate(env2, logger).catch((e) => logger.warn(`pending-update check failed: ${e}`));
-    const settings = await loadSettings(env2);
+  async scheduled(event, env, _ctx) {
+    if (needsInstall(env) || !env.PAPER_KV) return;
+    const logger = createLogger(env);
+    await checkPendingUpdate(env, logger).catch((e) => logger.warn(`pending-update check failed: ${e}`));
+    const settings = await loadSettings(env);
     if (!isDueHour(event.scheduledTime, settings)) return;
-    const lastRunDate = await env2.PAPER_KV.get(SCHEDULE_GUARD_KEY);
+    const lastRunDate = await env.PAPER_KV.get(SCHEDULE_GUARD_KEY);
     const { due, localDate } = isDue(event.scheduledTime, settings, lastRunDate);
     if (!due) return;
-    await env2.PAPER_KV.put(SCHEDULE_GUARD_KEY, localDate, { expirationTtl: 3 * 86400 });
-    await runScheduledFetch(env2, event.scheduledTime);
-    const ownerChat = operatorIds(env2, settings.ownerId)[0];
-    await notifyIfUpdateAvailable(env2, ownerChat, logger).catch((e) => logger.warn(`update check failed: ${e}`));
+    await env.PAPER_KV.put(SCHEDULE_GUARD_KEY, localDate, { expirationTtl: 3 * 86400 });
+    await runScheduledFetch(env, event.scheduledTime);
+    const ownerChat = operatorIds(env, settings.ownerId)[0];
+    await notifyIfUpdateAvailable(env, ownerChat, logger).catch((e) => logger.warn(`update check failed: ${e}`));
   }
 };
 export {

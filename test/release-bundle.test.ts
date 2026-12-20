@@ -34,7 +34,10 @@ describe("update bundle", () => {
   it.runIf(inGit)("committed update/ files match the current tree (worker.js rebuilt with wrangler)", () => {
     const fresh = buildRelease(root);
     const version = JSON.parse(fresh.versionText);
-    expect(version).toMatchObject({ worker: "update/worker.js", main_module: "worker.js", compatibility_flags: ["nodejs_compat"] });
+    expect(version).toMatchObject({ worker: "update/worker.js", main_module: "worker.js", compatibility_flags: [] });
+    // Pasteable into a dashboard "Hello World" Worker: no Node.js built-in imports.
+    expect(/^\s*import\s[^;]*["']node:/m.test(fresh.workerText)).toBe(false);
+    expect(/(?:from|import\()\s*["'](?:node:)?(?:stream|events|process|buffer|crypto|util)["']/.test(fresh.workerText)).toBe(false);
     expect(readFileSync(join(root, "update/worker.js"), "utf8") === fresh.workerText).toBe(true);
     expect(readFileSync(join(root, "update/version.json"), "utf8")).toBe(fresh.versionText);
     expect(readFileSync(join(root, "update/manifest.json"), "utf8")).toBe(fresh.manifestText);

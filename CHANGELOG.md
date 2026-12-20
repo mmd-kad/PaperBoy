@@ -5,6 +5,14 @@ the owner is told an update is available. Keep them short and in plain English.
 Bullets under a "### Manual wrangler steps" heading are shown as a manual step
 (an update never changes your wrangler.toml).
 
+## 1.3.0 — 2026-12-20
+
+- Install without a GitHub account: create a Hello World Worker on Cloudflare, paste update/worker.js, open its address and fill in a short form (bot token + Cloudflare token). The bot sets up its storage, secrets, code and schedule by itself.
+- Bots installed that way update with one tap from day one, using the Cloudflare token saved at install.
+- New optional last step in first-run setup: send a Cloudflare token for one-tap updates, or tap Skip.
+- The Cloudflare key link now also asks for "Account Settings: Read", so the bot can find your account.
+- The bot no longer needs Node.js compatibility mode, so its code can be pasted into any Worker.
+
 ## 1.2.0 — 2026-12-20
 
 - Paper Sift is now Paperboy. Same bot, same settings and history; only the name changed.

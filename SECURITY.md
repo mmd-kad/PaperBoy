@@ -10,8 +10,19 @@ You will get a reply as soon as possible.
 
 - Never commit `.dev.vars` or any `.env` file (they are git-ignored). `wrangler.toml` is
   committed on purpose and must stay free of secrets and account IDs.
-- `TELEGRAM_BOT_TOKEN` is the only required secret. Set it through the Deploy button prompt,
-  the Cloudflare dashboard, or `npx wrangler secret put`.
+- `TELEGRAM_BOT_TOKEN` is the only required secret. Set it through the setup form (Quick start
+  A), the Deploy button prompt, the Cloudflare dashboard, or `npx wrangler secret put`.
+- **Setup form (Quick start A).** While the Worker has no `TELEGRAM_BOT_TOKEN`, `/` and `/setup`
+  show a form for the bot token, a Cloudflare API token and an optional `OWNER_ID`; every other
+  route answers 503 and the cron does nothing. The form takes same-origin POSTs only, tokens go in
+  the request body (never a URL), are never echoed or logged, and are sent only to Telegram and
+  `api.cloudflare.com`. Attempts are limited to 8 per 10 minutes per IP, in memory per Worker
+  instance (a best-effort limit). Once the bot token exists the form is never shown again and
+  `POST /setup` returns 403. A stranger who finds the brand-new address first can only use a token
+  from *their* account, which can't see or change your Worker; still, submit the form right after
+  pasting the code. The install token (*Workers Scripts: Edit*, *Workers KV Storage: Edit*,
+  *Account Settings: Read*) is kept as the encrypted Worker secret `CF_API_TOKEN` and used for
+  updates; revoke it in Cloudflare → My Profile → API Tokens.
 - The webhook secret is derived from the bot token (HMAC-SHA256) unless you set
   `TELEGRAM_WEBHOOK_SECRET` (≥ 16 random characters). `/webhook` rejects every request when
   neither a token nor a secret is available.
@@ -29,8 +40,8 @@ You will get a reply as soon as possible.
   `/settings` → Updates. For both, the bot deletes the pasted message at once, stores the key only
   in your KV, never logs, echoes or exports it, and refuses any download that fails its sha256
   check.
-  - **Cloudflare key**: an API token with only *Account → Workers Scripts → Edit*
-    (`secret:cloudflare_connection`). It can replace the code of the Workers in your account,
+  - **Cloudflare key**: an API token with only *Workers Scripts: Edit* and *Account Settings:
+    Read* (`secret:cloudflare_connection`). It can replace the code of the Workers in your account,
     so treat it like a password; give it an expiry. Revoke it in Cloudflare → My Profile →
     API Tokens, or with **Disconnect Cloudflare** in `/settings`. The upload keeps every
     existing binding (KV, secrets, variables) by reference, so secret values are never sent.

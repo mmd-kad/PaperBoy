@@ -126,13 +126,24 @@ const texts = () => world.telegram.filter(c => c.method === "sendMessage" || c.m
 const connect = () => env.PAPER_KV.put(CF_KEY, JSON.stringify({ token: CF_TOKEN, accountId: ACCOUNT, scriptName: "paperboy" }));
 
 describe("pure helpers", () => {
-  it("token link is Cloudflare's documented user-token template with Workers Scripts: Edit", () => {
+  it("token link is Cloudflare's documented user-token template (Workers Scripts: Edit + Account Settings: Read)", () => {
     const u = new URL(cloudflareTokenUrl());
     expect(u.origin + u.pathname).toBe("https://dash.cloudflare.com/profile/api-tokens");
-    expect(JSON.parse(u.searchParams.get("permissionGroupKeys")!)).toEqual([{ key: "workers_scripts", type: "edit" }]);
+    expect(JSON.parse(u.searchParams.get("permissionGroupKeys")!)).toEqual([
+      { key: "workers_scripts", type: "edit" },
+      { key: "account_settings", type: "read" },
+    ]);
     expect(u.searchParams.get("accountId")).toBe("*");
     expect(u.searchParams.get("zoneId")).toBe("all");
-    expect(u.searchParams.get("name")).toBe("Paperboy updates");
+    expect(u.searchParams.get("name")).toBe("Paperboy");
+  });
+  it("the install link also asks for Workers KV Storage: Edit", () => {
+    const u = new URL(cloudflareTokenUrl("install"));
+    expect(JSON.parse(u.searchParams.get("permissionGroupKeys")!)).toEqual([
+      { key: "workers_scripts", type: "edit" },
+      { key: "workers_kv_storage", type: "edit" },
+      { key: "account_settings", type: "read" },
+    ]);
   });
 
   it("finds the Worker name from its workers.dev address only", () => {
@@ -255,6 +266,17 @@ describe("through the bot", () => {
     expect(world.cf.some(c => c.method === "PUT" && c.path.endsWith("/scripts/paperboy"))).toBe(true);
     expect(texts().some(t => t.includes(`Version ${NEXT} is installed`))).toBe(true);
     expect(JSON.parse((await env.PAPER_KV.get(UPDATE_PENDING_KEY))!).method).toBe("cloudflare");
+  });
+
+  it("first run: pasting the key in the optional updates step connects it and finishes setup", async () => {
+    await saveSettings(env, { ownerId: 42, onboarded: false, field: "rf", delivery: "chat", utcOffsetMinutes: 0, hour: 7, awaiting: "cloudflare_token" });
+    await handleTelegramUpdate(env, msg(CF_TOKEN, 42, 77), logger, noScan);
+    expect(world.telegram.find(c => c.method === "deleteMessage")!.body.message_id).toBe(77);
+    expect((await loadCfConnection(env))!.scriptName).toBe("paperboy");
+    const s = await loadSettings(env);
+    expect(s).toMatchObject({ onboarded: true, updatesAsked: true, updateMethod: "cloudflare" });
+    expect(texts().some(t => t.includes("All set"))).toBe(true);
+    expect(JSON.stringify(world.telegram)).not.toContain(CF_TOKEN);
   });
 
   it("a wrong key is deleted and not stored", async () => {

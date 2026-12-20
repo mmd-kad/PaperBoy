@@ -1,22 +1,18 @@
 {
-  "version": "1.2.0",
+  "version": "1.3.0",
   "released": "2026-12-20",
   "notes": [
-    "Paper Sift is now Paperboy. Same bot, same settings and history; only the name changed.",
-    "Updates without GitHub: choose how the bot updates in /settings → Updates. \"Cloudflare key\" (recommended): paste a key once, then every update is one tap. \"GitHub\" works as before. \"Just tell me\" (the default) only sends the notice and the manual steps.",
-    "The bot now answers only its owner. Messages, commands and buttons from anyone else are ignored without a reply.",
-    "Optional OWNER_ID: set it to your Telegram user ID to lock the bot to you with no claim step. /settings shows your ID."
+    "Install without a GitHub account: create a Hello World Worker on Cloudflare, paste update/worker.js, open its address and fill in a short form (bot token + Cloudflare token). The bot sets up its storage, secrets, code and schedule by itself.",
+    "Bots installed that way update with one tap from day one, using the Cloudflare token saved at install.",
+    "New optional last step in first-run setup: send a Cloudflare token for one-tap updates, or tap Skip.",
+    "The Cloudflare key link now also asks for \"Account Settings: Read\", so the bot can find your account.",
+    "The bot no longer needs Node.js compatibility mode, so its code can be pasted into any Worker."
   ],
   "bundle": "update/bundle.json",
-  "sha256": "f40874ae8f4f200faba4b8ff325a9588b6fcb8b97be1e20af196ddabff760cf9",
+  "sha256": "dfa7b9253a1bb23e955d776c1fae07a2e9b959f1a38167466785a555d6f897d2",
   "worker": "update/worker.js",
-  "worker_sha256": "4ad577eb935559b29af9f8446a9ac69a7aa8f537cd6c7012480098787c18f64b",
+  "worker_sha256": "e81825d3d6f50441a2a5581c7f378b731f34814b77e8929ec2c595d712f7b373",
   "main_module": "worker.js",
   "compatibility_date": "2024-11-01",
-  "compatibility_flags": [
-    "nodejs_compat"
-  ],
-  "wrangler_changes": [
-    "Terminal installs only: the default Worker name in wrangler.toml is now \"paperboy\". Keep name = \"papersift\" in your own wrangler.toml so `git pull && npm run deploy` updates your existing bot instead of creating a new one."
-  ]
+  "compatibility_flags": []
 }

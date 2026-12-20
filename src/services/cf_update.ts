@@ -41,10 +41,20 @@ export function looksLikeCloudflareToken(text: string): boolean {
   return /^[A-Za-z0-9_-]{30,120}$/.test(String(text || "").trim());
 }
 
-/** Official "Workers Scripts: Edit" user-token template (Cloudflare docs: API token template URLs). */
-export function cloudflareTokenUrl(): string {
-  const perms = encodeURIComponent(JSON.stringify([{ key: "workers_scripts", type: "edit" }]));
-  return `https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=${perms}&accountId=%2A&zoneId=all&name=${encodeURIComponent("Paperboy updates")}`;
+/**
+ * User-token template link (Cloudflare docs: "API token template URLs"). The page opens
+ * with the permissions ticked; the user scrolls down, taps Continue to summary, then
+ * Create Token.
+ *  - Workers Scripts: Edit   — upload the Worker, set its bindings/secrets and crons
+ *  - Account Settings: Read  — list the account, so the bot can find its own Worker
+ *  - Workers KV Storage: Edit (install only) — create the bot's storage
+ */
+export function cloudflareTokenUrl(kind: "update" | "install" = "update"): string {
+  const keys: Array<{ key: string; type: string }> = [{ key: "workers_scripts", type: "edit" }];
+  if (kind === "install") keys.push({ key: "workers_kv_storage", type: "edit" });
+  keys.push({ key: "account_settings", type: "read" });
+  const perms = encodeURIComponent(JSON.stringify(keys));
+  return `https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=${perms}&accountId=%2A&zoneId=all&name=${encodeURIComponent("Paperboy")}`;
 }
 
 /** First label of <script>.<subdomain>.workers.dev; null for custom domains. */
@@ -86,12 +96,12 @@ export async function deleteCfConnection(env: CfEnv): Promise<void> {
   await env.PAPER_KV.delete(CF_CHOICES_KEY);
 }
 
-interface CfResponse {
+export interface CfResponse {
   status: number;
   data: any;
 }
 
-async function cf(token: string, method: string, path: string, body?: BodyInit | null, contentType?: string): Promise<CfResponse> {
+export async function cf(token: string, method: string, path: string, body?: BodyInit | null, contentType?: string): Promise<CfResponse> {
   const headers: Record<string, string> = { Authorization: `Bearer ${token}`, "User-Agent": USER_AGENT };
   if (contentType) headers["Content-Type"] = contentType;
   try {
@@ -110,7 +120,7 @@ async function cf(token: string, method: string, path: string, body?: BodyInit |
 
 export type CfFailCode = "bad_token" | "no_access" | "not_found" | "rate_limited" | "error";
 
-function failure(r: CfResponse): CfFailCode {
+export function failure(r: CfResponse): CfFailCode {
   if (r.status === 401) return "bad_token";
   if (r.status === 403) return "no_access";
   if (r.status === 404) return "not_found";
@@ -162,7 +172,7 @@ export async function discoverCfTarget(token: string, origin: string | null): Pr
   return { ok: true, choose: found.slice(0, 8) };
 }
 
-function hasPaperKv(settings: any): boolean {
+export function hasPaperKv(settings: any): boolean {
   return Array.isArray(settings?.bindings) && settings.bindings.some((b: any) => b?.name === "PAPER_KV");
 }
 
@@ -194,8 +204,6 @@ export type CfUpdateResult =
 
 /** Download, verify and upload the latest Worker (≈ 7–8 subrequests). */
 export async function applyCloudflareUpdate(env: CfEnv, conn: CfConnection): Promise<CfUpdateResult> {
-  const { repo, branch } = upstreamOf(env);
-
   // 1. version.json; its sha256 pins worker.js (no GitHub API call, no token needed).
   const info = await fetchLatestVersion(env);
   if (!info) return { ok: false, code: "upstream", detail: "no valid update/version.json" };
@@ -203,15 +211,9 @@ export async function applyCloudflareUpdate(env: CfEnv, conn: CfConnection): Pro
   if (info.worker !== WORKER_PATH || !info.worker_sha256) return { ok: false, code: "upstream", detail: "this release has no prebuilt worker" };
 
   // 2. worker.js, passed through as bytes (no parsing: cheap on CPU).
-  let bytes: Uint8Array;
-  try {
-    const res = await fetch(`${GITHUB_RAW}/${repo}/${branch}/${WORKER_PATH}`, { headers: { "User-Agent": USER_AGENT, "Cache-Control": "no-cache" } });
-    if (!res.ok) return { ok: false, code: "upstream", detail: `worker download failed (${res.status})` };
-    bytes = new Uint8Array(await res.arrayBuffer());
-  } catch {
-    return { ok: false, code: "upstream", detail: "worker download failed" };
-  }
-  if ((await sha256Hex(bytes)) !== info.worker_sha256) return { ok: false, code: "hash_mismatch" };
+  const dl = await downloadWorker(env, info);
+  if (!dl.ok) return dl;
+  const bytes = dl.bytes;
 
   // 3. Current settings (bindings to carry forward) and cron triggers.
   const base = `/accounts/${conn.accountId}/workers/scripts/${conn.scriptName}`;
@@ -248,6 +250,25 @@ export async function applyCloudflareUpdate(env: CfEnv, conn: CfConnection): Pro
     }
   }
   return { ok: true, version: info.version, restoredCrons };
+}
+
+/** Download update/worker.js and check it against version.json's sha256 (1 subrequest). */
+export async function downloadWorker(
+  env: UpdateEnv,
+  info: VersionInfo
+): Promise<{ ok: true; bytes: Uint8Array } | { ok: false; code: "upstream" | "hash_mismatch"; detail?: string }> {
+  if (info.worker !== WORKER_PATH || !info.worker_sha256) return { ok: false, code: "upstream", detail: "this release has no prebuilt worker" };
+  const { repo, branch } = upstreamOf(env);
+  let bytes: Uint8Array;
+  try {
+    const res = await fetch(`${GITHUB_RAW}/${repo}/${branch}/${WORKER_PATH}`, { headers: { "User-Agent": USER_AGENT, "Cache-Control": "no-cache" } });
+    if (!res.ok) return { ok: false, code: "upstream", detail: `worker download failed (${res.status})` };
+    bytes = new Uint8Array(await res.arrayBuffer());
+  } catch {
+    return { ok: false, code: "upstream", detail: "worker download failed" };
+  }
+  if ((await sha256Hex(bytes)) !== info.worker_sha256) return { ok: false, code: "hash_mismatch" };
+  return { ok: true, bytes };
 }
 
 /** Raw link to the prebuilt Worker for the manual "paste into the dashboard" route. */

@@ -5,7 +5,7 @@
 name = "paperboy"
 main = "src/index.ts"
 compatibility_date = "2024-11-01"
-compatibility_flags = ["nodejs_compat"]
+compatibility_flags = []
 # Keep variables you add in the Cloudflare dashboard when the code is redeployed.
 keep_vars = true
 

@@ -156,12 +156,13 @@ describe("settings persistence", () => {
     expect(s).toMatchObject({ ownerId: 42, field: "ml", delivery: "channel", utcOffsetMinutes: 210, hour: 7 });
     expect(typeof s.updatedAt).toBe("string");
   });
-  it("onboarding walks field → delivery → offset → hour → done", () => {
+  it("onboarding walks field → delivery → offset → hour → updates → done", () => {
     expect(nextOnboardingStep({})).toBe("field");
     expect(nextOnboardingStep({ field: "rf" })).toBe("delivery");
     expect(nextOnboardingStep({ field: "rf", delivery: "chat" })).toBe("offset");
     expect(nextOnboardingStep({ field: "rf", delivery: "chat", utcOffsetMinutes: 0 })).toBe("hour");
-    expect(nextOnboardingStep({ field: "rf", delivery: "chat", utcOffsetMinutes: 0, hour: 6 })).toBe("done");
+    expect(nextOnboardingStep({ field: "rf", delivery: "chat", utcOffsetMinutes: 0, hour: 6 })).toBe("updates");
+    expect(nextOnboardingStep({ field: "rf", delivery: "chat", utcOffsetMinutes: 0, hour: 6, updatesAsked: true })).toBe("done");
   });
 });
 

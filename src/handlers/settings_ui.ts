@@ -5,8 +5,9 @@ import { PRESETS, PRESET_IDS, FieldId } from "../../config/presets";
 import { Settings, DeliveryTarget, formatUtcOffset, scheduleOf } from "../services/settings";
 import { escapeHtml } from "../utils/helpers";
 import type { InlineKeyboard } from "../services/telegram_api";
+import { cloudflareTokenUrl } from "../services/cf_update";
 
-export type OnboardingStep = "field" | "delivery" | "offset" | "hour" | "done";
+export type OnboardingStep = "field" | "delivery" | "offset" | "hour" | "updates" | "done";
 
 /** Which first-run question comes next. Only used while settings.onboarded === false. */
 export function nextOnboardingStep(settings: Settings): OnboardingStep {
@@ -14,6 +15,7 @@ export function nextOnboardingStep(settings: Settings): OnboardingStep {
   if (!settings.delivery) return "delivery";
   if (typeof settings.utcOffsetMinutes !== "number") return "offset";
   if (typeof settings.hour !== "number") return "hour";
+  if (!settings.updatesAsked) return "updates";
   return "done";
 }
 
@@ -158,6 +160,25 @@ export function settingsMenu(settings: Settings, target: DeliveryTarget | null, 
           { text: "Time", callback_data: "s|m|time" },
         ],
         [{ text: "\u{1F50D} Run a scan now", callback_data: "s|scan" }],
+      ],
+    },
+  };
+}
+
+/** Optional last first-run step: send a Cloudflare token for one-tap updates, or skip. */
+export function updatesStepScreen(): { text: string; keyboard: InlineKeyboard } {
+  return {
+    text:
+      "<b>Optional · One-tap updates</b>\n" +
+      "Send me a Cloudflare API token once, and every future update is a single tap. No GitHub needed.\n\n" +
+      "1. Tap <b>Create token on Cloudflare</b> (log in if asked). Everything is pre-filled.\n" +
+      "2. Scroll down, tap <b>Continue to summary</b>, then <b>Create Token</b>.\n" +
+      "3. Copy the token and paste it here. I delete your message right away.\n\n" +
+      "<i>The token can only edit your Workers. Skip this and I'll just tell you when there's a new version; you can turn it on later in /settings → Updates.</i>",
+    keyboard: {
+      inline_keyboard: [
+        [{ text: "Create token on Cloudflare", url: cloudflareTokenUrl("update") }],
+        [{ text: "Skip", callback_data: "s|upd|skip" }],
       ],
     },
   };

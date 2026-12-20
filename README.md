@@ -17,27 +17,58 @@ Telegram, without redeploying.
 
 ## Quick start
 
-You need a **Telegram** account and free **Cloudflare** and **GitHub** accounts. No terminal,
-no code. The only thing you type is your bot's token.
+Pick one. **A** needs no GitHub or GitLab account, and it's the one we recommend.
+
+### A. No Git account (recommended)
+
+You need a **Telegram** account and a free **Cloudflare** account. No terminal, no GitHub.
 
 1. **Create your bot.** In Telegram, open [@BotFather](https://t.me/BotFather), send
    `/newbot`, pick a name and a username, and copy the token it gives you
    (it looks like `123456789:AA…`).
-2. **Deploy it.** Click the button, sign in to Cloudflare (and GitHub when asked), and paste
-   the token when it asks for `TELEGRAM_BOT_TOKEN`. Leave everything else as it is.
+2. **Create an empty Worker.** In the [Cloudflare dashboard](https://dash.cloudflare.com):
+   **Workers & Pages → Create → Start with Hello World**, name it (for example `paperboy`)
+   and tap **Deploy**.
+3. **Paste Paperboy into it.** Tap **Edit code**, select everything in the editor and delete it.
+   Open [update/worker.js](https://raw.githubusercontent.com/mmd-kad/Paper-Boy/main/update/worker.js),
+   copy all of it (Ctrl+A, Ctrl+C), paste it into the editor and tap **Deploy**.
+4. **Open your Worker's address** (`https://<name>.<your-subdomain>.workers.dev`, shown in the
+   dashboard). A setup form opens:
+   - your **bot token** from step 1;
+   - a **Cloudflare API token**: tap *Create the token on Cloudflare* (everything is pre-filled),
+     scroll down, tap **Continue to summary**, then **Create Token**, and copy it into the form;
+   - *optional:* your **Telegram user ID** (send `/start` to [@userinfobot](https://t.me/userinfobot)).
+     Fill it in and the bot answers only you from the first second.
+
+   Tap **Install Paperboy**. It creates the bot's storage, saves your tokens as secrets of your
+   Worker, installs the full code, sets the daily schedule and connects the bot to Telegram.
+5. **Open in Telegram**, tap **Start**, answer three questions with buttons — your field, where
+   papers should go (this chat or a channel), and the daily time — then tap **Run first scan**.
+
+Because the Cloudflare token is saved at install, **updates are one tap from day one**: when a
+new version is out, the bot shows **Update now**.
+
+> Do step 4 right after step 3. Until the form is submitted, anyone who finds the brand-new
+> address could open it — though a stranger's Cloudflare token only works on *their* account,
+> so they can't take over your Worker with it.
+
+### B. Deploy to Cloudflare button (needs a GitHub or GitLab account)
+
+Cloudflare's button copies the code into your GitHub/GitLab account, so it asks you to
+connect one ("Connect a Git account to continue"). If you'd rather not, use **A**.
+
+1. **Create your bot** with [@BotFather](https://t.me/BotFather) and copy the token.
+2. Click the button, sign in, and paste the token when it asks for `TELEGRAM_BOT_TOKEN`.
 
    [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/mmd-kad/Paper-Boy)
 
-   *Optional:* the page also shows **`OWNER_ID`**. Put your Telegram numeric user ID there
-   (send `/start` to [@userinfobot](https://t.me/userinfobot) to get it) and the bot is locked
-   to you from the first second, with no claim step. Leave it as `none` to claim the bot on
-   `/setup` instead.
-
-3. **Connect it.** When the deploy finishes, open
-   `https://<your-worker>.workers.dev/setup` (the address Cloudflare shows you) and tap
-   **Open in Telegram**, then **Start**. That makes you the bot's owner.
-4. **Answer three questions** with buttons — your field, where papers should go (this chat or
-   a channel), and the daily time — then tap **Run first scan**.
+   *Optional:* put your Telegram numeric user ID in **`OWNER_ID`** (from
+   [@userinfobot](https://t.me/userinfobot)) to lock the bot to you with no claim step; leave
+   it as `none` to claim the bot on `/setup` instead.
+3. Open `https://<your-worker>.workers.dev/setup`, tap **Open in Telegram**, then **Start**.
+4. Answer the three questions. A last, optional step asks for a **Cloudflare token** for
+   one-tap updates (same pre-filled link, three clicks) — or tap **Skip** and the bot will just
+   tell you about new versions.
 
 That's it. Change anything later with `/settings` in the bot.
 
@@ -46,15 +77,15 @@ under `[include.keywords]`, one per line, save, and send the file back to the bo
 words are searched on every scan, and a paper that mentions one in its title or abstract
 is delivered. See [Your keywords and the topic file](#your-keywords-and-the-topic-file).
 
-**Updates.** When a new version is out, the bot tells you what's new. Pick how it updates in
-`/settings` → **Updates**: with a **Cloudflare key** (recommended: paste a key once, then every
-update is one tap), through **GitHub**, or **Just tell me** (the default: you get the notice and
-the manual steps). See [Updating](#updating).
+**Updates.** When a new version is out, the bot tells you what's new. Installs from **A** update
+with one tap through the Cloudflare token saved at install. Others pick in `/settings` →
+**Updates**: **Cloudflare key** (paste a token once, then every update is one tap), **GitHub**, or
+**Just tell me** (you get the notice and the manual steps). See [Updating](#updating).
 
 **Only you.** Once the bot has an owner it answers nobody else: messages, commands and buttons
 from other people are ignored without a reply.
 
-> Claim the bot right after deploying (or set `OWNER_ID`): until someone taps the link on
+> Claim the bot right after setup (or set `OWNER_ID`): until someone taps the link on
 > `/setup`, whoever opens that page first can become the owner. See [Known limitations](#known-limitations).
 
 Prefer the terminal? See [Manual setup (developers)](#manual-setup-developers).
@@ -558,14 +589,20 @@ The bot checks once a day and tells you when a new version is out, with what's n
 `/update` / tap **Settings → Check for updates**). How it then updates is your choice, in
 `/settings` → **Updates**. The first update notice also offers it.
 
+*Installed with Quick start A?* Your Cloudflare token was saved as the Worker secret
+`CF_API_TOKEN` during setup, so the method is already **Cloudflare key** and **Update now** is
+one tap. There is no GitHub copy to keep in sync. (Without the token, the paste method under
+*Just tell me* always works.)
+
 ### Cloudflare key (recommended)
 
 Your bot already runs on Cloudflare, so it can replace its own code through the Cloudflare
 API. No GitHub needed.
 
-1. `/settings` → **Updates** → **Cloudflare key** → **Create key on Cloudflare**. The link opens
-   Cloudflare's token page with the permission (*Account → Workers Scripts → Edit*) and the name
-   already filled in.
+1. `/settings` → **Updates** → **Cloudflare key** → **Create key on Cloudflare** (Deploy-button
+   installs are also offered this as the last, skippable onboarding step). The link opens
+   Cloudflare's token page with the permissions (*Workers Scripts: Edit*, *Account Settings:
+   Read*) and the name already filled in.
 2. Scroll down, tap **Continue to summary**, then **Create Token**.
 3. Copy the token and paste it into the chat. The bot deletes your message immediately, checks
    the key, finds your Worker (it asks with buttons if it can't tell which one), and stores the
@@ -611,10 +648,11 @@ No keys. The bot only sends the update notice and, under **How to update**, the 
 
 | Key | Can do | Can't do | Revoke |
 |---|---|---|---|
-| Cloudflare key (*Workers Scripts: Edit*) | Read and replace the code and settings of the Workers in your account. Because it can replace code, whoever holds it could run their own code with your bot's storage and secrets: treat it like a password | Touch DNS, domains, billing or other products directly | Cloudflare → *My Profile* → *API Tokens* → the token → *Delete*, or `/settings` → **Disconnect Cloudflare** |
+| Cloudflare key (*Workers Scripts: Edit*, *Account Settings: Read*; the Quick start A token also has *Workers KV Storage: Edit*) | Read and replace the code and settings of the Workers in your account (and, for A, create and edit KV storage); read your account's name and ID. Because it can replace code, whoever holds it could run their own code with your bot's storage and secrets: treat it like a password | Touch DNS, domains, billing, members or other products | Cloudflare → *My Profile* → *API Tokens* → the token → *Delete*, or `/settings` → **Disconnect Cloudflare** (a Quick start A token is a Worker secret: delete it on Cloudflare, or remove `CF_API_TOKEN` under your Worker → *Settings* → *Variables and Secrets*) |
 | GitHub token (fine-grained, one repo, *Contents: read and write*) | Read and write files in that one repository | See your other repositories or account | GitHub → *Settings* → *Developer settings* → *Fine-grained tokens* → *Delete*, or **Disconnect GitHub** |
 
-Both are stored only in your own Cloudflare KV, deleted from the chat as soon as you paste them,
+Pasted keys are stored only in your own Cloudflare KV (the Quick start A token as an encrypted
+secret of your Worker), deleted from the chat as soon as you paste them,
 never logged, exported or shown again. Disconnect deletes the bot's copy; deleting the token on
 Cloudflare or GitHub makes it useless everywhere. If you use the Cloudflare key for nothing else,
 give it an expiry and make a new one when it runs out.
@@ -703,6 +741,9 @@ one pass), plus one per vote.
 
 The Worker is written to live inside the free tier:
 
+- **Install (Quick start A)** — the setup form makes 10 subrequests (Telegram getMe, 7
+  Cloudflare API calls, 2 downloads), up to 16 when several accounts or Workers have to be
+  checked; the full `worker.js` (~220 KiB) is passed through with one sha256, no JSON parsing.
 - **≤ 50 subrequests per invocation** — sequential fetching, at most 3 searches per source
   (20 OR-ed terms each; arXiv ≤ 5 pages in total), one update check a day, and a per-run send
   cap (38 for cron, 10 for manual).
@@ -717,8 +758,13 @@ The Worker is written to live inside the free tier:
 
 ## Security
 
-- Secrets live only in Cloudflare (Deploy-button prompt, dashboard, or `wrangler secret put`)
-  and in your git-ignored `.dev.vars`. `wrangler.toml` is committed and holds none.
+- Secrets live only in Cloudflare (setup form, Deploy-button prompt, dashboard, or
+  `wrangler secret put`) and in your git-ignored `.dev.vars`. `wrangler.toml` is committed and
+  holds none.
+- The Quick start A form exists only while the Worker has no bot token. It accepts same-origin
+  POSTs only, sends tokens in the request body (never in a URL), never shows them back or logs
+  them, and slows down repeated attempts (8 per 10 minutes per address, per Worker instance).
+  Once installed, the form is gone and `POST /setup` is refused.
 - The owner is set by a single-use, expiring claim code compared in constant time, or fixed
   with `OWNER_ID`. Everyone else gets no reply at all.
 - Every protected route fails closed when its secret is missing.
@@ -736,6 +782,9 @@ The Worker is written to live inside the free tier:
 | Empty digest, sources look healthy | Query window shorter than the source's indexing lag | Keep `QUERY_WINDOW_HOURS` ≥ 168 h |
 | Cron fired but nothing happened | Handler not inside `export default {}` | Handlers must be properties of the default export |
 | A source contributes 0 with an error | See the per-source error in `/status` | `429`/`5xx` retry automatically; `4xx` are permanent |
+| Setup form: "can't find this Worker" | The Cloudflare token belongs to another account, or the Worker was renamed | Create the token while logged in to the account that has the Worker |
+| Setup form: "Creating storage failed" | Token lacks *Workers KV Storage: Edit* | Use the pre-filled link on the form, which includes it |
+| Setup form on a custom domain | The form finds the Worker from its `workers.dev` address | Open the `workers.dev` address once for setup |
 | Bot doesn't answer at all | Webhook not set, or token changed | Open `/setup` again; it shows what Telegram said |
 | `/setup` says the token was rejected | Wrong or revoked `TELEGRAM_BOT_TOKEN` | Copy it again from @BotFather, update the secret, reload |
 | Commands ignored | Not the owner, or not a private chat | Claim on `/setup`; if someone else claimed first, see Known limitations |
@@ -761,6 +810,10 @@ The Worker is written to live inside the free tier:
 - **IEEE Xplore** is disabled: its WAF returns the web login page (`403`) to Cloudflare egress
   IPs for the free metadata API. The client is complete; route the request through a
   residential endpoint (for example a Cloudflare Tunnel) and flip `ieee_xplore.enabled`.
+- **The pre-setup form is public for a moment.** Between pasting the code and submitting the
+  form, anyone who guesses the new `workers.dev` address could submit it first. Their token
+  only works on their own Cloudflare account, so they can't change your Worker, but submit the
+  form right away. The rate limit is in memory, per Worker instance.
 - **First to claim wins.** The claim link is shown only on the `/setup` page, but that page is
   public: anyone who opens it before you claim could become the owner. Claim right after
   deploying, or set `OWNER_ID`. If it ever happens, delete the `config:settings` key in the KV namespace
@@ -785,22 +838,26 @@ Paperboy (نام قبلی: Paper Sift) یک ربات تلگرامی است که 
 با یک فهرست موضوعی قابل‌ویرایش امتیاز می‌دهد، تکراری‌ها را حذف می‌کند و فقط مقالات مرتبط را
 به چت خصوصی یا کانال شما می‌فرستد. فهرست‌های آماده: RF/رادار، یادگیری ماشین، مهندسی پزشکی، یا خالی.
 
-**راه‌اندازی سریع** (حساب رایگان Cloudflare و GitHub لازم است):
+**راه‌اندازی سریع A — بدون حساب GitHub (پیشنهادی)**؛ فقط حساب تلگرام و حساب رایگان Cloudflare لازم است:
 ۱) در تلگرام با @BotFather ربات بسازید و توکن را کپی کنید.
-۲) دکمه‌ی Deploy to Cloudflare را بزنید و فقط توکن را وارد کنید.
-۳) آدرس `https://<your-worker>.workers.dev/setup` را باز کنید و Open in Telegram را بزنید.
-۴) به سه سؤال با دکمه جواب دهید (حوزه، مقصد ارسال، ساعت روزانه) و Run first scan را بزنید.
-بلافاصله بعد از دیپلوی ربات را تصاحب کنید؛ تا آن موقع هر کس صفحه‌ی `/setup` را زودتر باز کند می‌تواند مالک شود.
-اختیاری: در صفحه‌ی Deploy فیلد `OWNER_ID` را با شناسه‌ی عددی تلگرام خودتان پر کنید (از @userinfobot بگیرید)؛ آن‌وقت ربات از همان اول فقط مال شماست و مرحله‌ی تصاحب لازم نیست.
+۲) در داشبورد Cloudflare: Workers & Pages ← Create ← Start with Hello World، یک نام بدهید (مثلاً paperboy) و Deploy بزنید.
+۳) Edit code را بزنید، همه‌ی کد را پاک کنید، محتوای [update/worker.js](https://raw.githubusercontent.com/mmd-kad/Paper-Boy/main/update/worker.js) را کامل کپی و جای‌گذاری کنید و Deploy بزنید.
+۴) آدرس Worker (`https://<name>.<subdomain>.workers.dev`) را باز کنید. در فرم: توکن ربات، یک توکن API کلودفلر (لینک آماده را بزنید، پایین صفحه Continue to summary و بعد Create Token) و در صورت تمایل شناسه‌ی عددی تلگرامتان (از @userinfobot) را وارد کنید و Install Paperboy را بزنید. ربات خودش فضای ذخیره (KV)، رمزها، کد کامل و زمان‌بندی را تنظیم و به تلگرام وصل می‌کند.
+۵) Open in Telegram و Start را بزنید، به سه سؤال با دکمه جواب دهید و Run first scan را بزنید.
+چون توکن Cloudflare هنگام نصب ذخیره شده، به‌روزرسانی از روز اول فقط یک دکمه است (Update now). مرحله‌ی ۴ را بلافاصله بعد از ۳ انجام دهید.
+
+**راه B — دکمه‌ی Deploy to Cloudflare** (حساب GitHub یا GitLab لازم است، چون کلودفلر کد را در آن کپی می‌کند): دکمه را بزنید و توکن ربات را وارد کنید، بعد `https://<your-worker>.workers.dev/setup` را باز کنید و Open in Telegram را بزنید. آخرین مرحله‌ی اختیاری راه‌اندازی، توکن Cloudflare را برای به‌روزرسانی یک‌دکمه‌ای می‌خواهد؛ با Skip فقط خبر نسخه‌ی تازه را می‌گیرید.
+بلافاصله بعد از راه‌اندازی ربات را تصاحب کنید؛ تا آن موقع هر کس صفحه‌ی `/setup` را زودتر باز کند می‌تواند مالک شود.
+اختیاری: فیلد `OWNER_ID` را با شناسه‌ی عددی تلگرام خودتان پر کنید (از @userinfobot بگیرید)؛ آن‌وقت ربات از همان اول فقط مال شماست و مرحله‌ی تصاحب لازم نیست.
 ربات فقط به مالکش جواب می‌دهد؛ پیام، دستور و دکمه‌ی دیگران بی‌پاسخ نادیده گرفته می‌شود.
 
 **کلیدواژه‌های خودتان:** با `/export` فایل `.txt` فهرست را بگیرید، کلیدواژه‌هایتان را زیر `[include.keywords]` (هر کدام در یک خط) بنویسید و فایل را برای ربات بفرستید. این کلمات در هر جست‌وجو استفاده می‌شوند و مقاله‌ای که یکی از آن‌ها را در عنوان یا چکیده داشته باشد فرستاده می‌شود.
 
 **به‌روزرسانی:** وقتی نسخه‌ی تازه بیاید ربات خبر می‌دهد و تغییرات را می‌گوید. روش به‌روزرسانی را در `/settings` ← Updates انتخاب کنید:
-- **کلید Cloudflare** (پیشنهادی): یک بار با لینک آماده یک توکن «Workers Scripts: Edit» بسازید (پایین صفحه Continue to summary و بعد Create Token) و در چت بفرستید؛ ربات پیام را فوراً پاک می‌کند. از آن به بعد Update now فقط یک دکمه است و ربات کد تازه را (پس از بررسی sha256) خودش روی Worker شما می‌گذارد؛ KV، رمزها و زمان‌بندی دست نمی‌خورند. اگر با دکمه‌ی Deploy نصب کرده‌اید، نسخه‌ی GitHub شما قدیمی می‌ماند که مشکلی نیست، فقط کد قدیمی را دوباره push نکنید.
+- **کلید Cloudflare** (پیشنهادی؛ در راه A خودکار فعال است): یک بار با لینک آماده یک توکن «Workers Scripts: Edit» بسازید (پایین صفحه Continue to summary و بعد Create Token) و در چت بفرستید؛ ربات پیام را فوراً پاک می‌کند. از آن به بعد Update now فقط یک دکمه است و ربات کد تازه را (پس از بررسی sha256) خودش روی Worker شما می‌گذارد؛ KV، رمزها و زمان‌بندی دست نمی‌خورند. اگر با دکمه‌ی Deploy نصب کرده‌اید، نسخه‌ی GitHub شما قدیمی می‌ماند که مشکلی نیست، فقط کد قدیمی را دوباره push نکنید.
 - **GitHub**: مثل قبل، با توکن محدود به همان مخزن.
 - **فقط خبرم کن** (پیش‌فرض): بدون هیچ کلیدی؛ ربات فقط خبر می‌دهد و مراحل دستی را می‌گوید (کپی `update/worker.js` در Edit code داشبورد Cloudflare، یا `git pull && npm run deploy`).
-هر دو کلید فقط در KV خودتان ذخیره می‌شوند و با Disconnect در `/settings` یا حذف توکن در Cloudflare/GitHub باطل می‌شوند.
+کلیدها فقط در حساب Cloudflare خودتان ذخیره می‌شوند (KV، یا در راه A به‌صورت رمز Worker) و با حذف توکن در Cloudflare ← My Profile ← API Tokens (یا GitHub) یا Disconnect در `/settings` باطل می‌شوند. توکن Cloudflare فقط Workerها (و در راه A فضای KV) را می‌تواند تغییر دهد، نه DNS یا صورت‌حساب؛ ولی مثل رمز عبور از آن محافظت کنید.
 
 دستورهای اصلی در چت خصوصی: `/settings` (حوزه، مقصد، ساعت)، `/scan` (اجرای فوری)،
 `/review` (مرور مقالات مرزی با 👍/👎)، `/report`، `/feedback`، `/status` و `/help`.

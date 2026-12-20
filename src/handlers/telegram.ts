@@ -81,6 +81,7 @@ import {
   hourScreen,
   settingsMenu,
   doneScreen,
+  updatesStepScreen,
   NO_TOPICS_MESSAGE,
 } from "./settings_ui";
 
@@ -94,6 +95,7 @@ import {
 } from "./update_ui";
 import { looksLikeGitHubToken, redactSecrets } from "../services/update";
 import { handleCloudflareTokenMessage } from "./update_ui";
+import { loadCfConnection } from "../services/cf_update";
 import { envOwnerId } from "../services/settings";
 import { BOT_NAME } from "../brand";
 
@@ -487,7 +489,14 @@ async function sendNextOnboardingScreen(env: Env, chatId: number, settings: Sett
     screen = offsetScreen(3);
     if (settings.awaiting !== "offset") settings = await updateSettings(env, { awaiting: "offset" });
   } else if (step === "hour") screen = hourScreen(settings.utcOffsetMinutes ?? 0);
-  else {
+  else if (step === "updates" && (await loadCfConnection(env))) {
+    // Already connected (installed from the setup form, or CF_API_TOKEN set): nothing to ask.
+    settings = await updateSettings(env, { updatesAsked: true });
+    return sendNextOnboardingScreen(env, chatId, settings, logger, edit);
+  } else if (step === "updates") {
+    screen = updatesStepScreen();
+    if (settings.awaiting !== "cloudflare_token") settings = await updateSettings(env, { awaiting: "cloudflare_token" });
+  } else {
     settings = await updateSettings(env, { onboarded: true, awaiting: undefined });
     const taxonomy = await loadTaxonomy(env);
     screen = doneScreen(settings, resolveDeliveryTarget(settings, env), anchorTermCount(taxonomy) === 0);
@@ -623,7 +632,14 @@ async function handleSettingsCallback(
     return new Response("OK");
   }
 
-  if (action === "scan") {
+  if (action === "upd") {
+    const next = await updateSettings(env, { updatesAsked: true, awaiting: undefined });
+    await answerCallbackQuery(env, query.id, "Skipped", logger);
+    await afterSettingChange(env, chatId, messageId, next, "OK — I'll just tell you about new versions.", logger);
+    return new Response("OK");
+  }
+
+    if (action === "scan") {
     await answerCallbackQuery(env, query.id, "Scanning…", logger);
     await runScan(env, chatId, query.from.id, query.from?.username || "unknown", logger, fetchAndSendPapers);
     return new Response("OK");
@@ -1059,6 +1075,11 @@ async function handleUpdateInner(
   // A pasted Cloudflare key (asked for by Settings → Updates).
   if (text && !text.startsWith("/") && settings.awaiting === "cloudflare_token") {
     await handleCloudflareTokenMessage(env, message, logger);
+    // First-run flow: once the key is connected, carry on to the summary.
+    if (settings.onboarded === false && (await loadCfConnection(env))) {
+      const next = await updateSettings(env, { updatesAsked: true, awaiting: undefined });
+      await sendNextOnboardingScreen(env, chatId, next, logger);
+    }
     return new Response("OK");
   }
 
