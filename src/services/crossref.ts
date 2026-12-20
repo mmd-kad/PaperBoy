@@ -135,7 +135,7 @@ export async function fetchFromCrossref(
   logger.debug(`Crossref query: ${query}`);
 
   try {
-    const userAgent = `papersift/1.0 (+https://github.com/mmd-kad/Paper-sift${contactEmail ? `; mailto:${contactEmail}` : ""})`;
+    const userAgent = `paperboy/1.2 (+https://github.com/mmd-kad/Paper-Boy${contactEmail ? `; mailto:${contactEmail}` : ""})`;
 
     const response = await fetchWithRetry(url, {
       headers: {

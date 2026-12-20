@@ -1,8 +1,13 @@
-# Paper Sift secrets. The Deploy to Cloudflare button asks for the values below.
+# Paperboy secrets. The Deploy to Cloudflare button asks for the values below.
 # For local `npm run dev`, copy this file to .dev.vars (git-ignored).
 
 # Your bot's token from @BotFather (looks like 123456789:AA...). The only required value.
 TELEGRAM_BOT_TOKEN=
+
+# Optional: your Telegram numeric user ID (send /start to @userinfobot to get it).
+# If set, only you can use the bot and no claim step is needed.
+# Leave it as none to claim the bot on the /setup page instead.
+OWNER_ID=none
 
 # Optional extras: add them later in the Cloudflare dashboard
 # (Worker -> Settings -> Variables and Secrets) or with `npx wrangler secret put <NAME>`.
@@ -13,3 +18,5 @@ TELEGRAM_BOT_TOKEN=
 #   TELEGRAM_WEBHOOK_SECRET   16+ random chars; overrides the secret derived from the bot token
 #   GITHUB_TOKEN + GITHUB_REPO  optional instead of pasting a token in Telegram for /update:
 #                             a fine-grained token with Contents read & write on your copy, and "owner/repo"
+#   CF_API_TOKEN (+ CF_ACCOUNT_ID, CF_SCRIPT_NAME)  optional instead of pasting a Cloudflare key in Telegram:
+#                             an API token with Account -> Workers Scripts -> Edit

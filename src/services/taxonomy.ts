@@ -52,7 +52,7 @@ export function parseTaxonomy(raw: string): Taxonomy {
 /** Serialize back to the .txt format, sections in canonical order. */
 export function serializeTaxonomy(t: Taxonomy): string {
   const lines: string[] = [
-    "# Paper Sift relevance taxonomy — one term per line, [section] headers, # comments",
+    "# Paperboy relevance taxonomy — one term per line, [section] headers, # comments",
   ];
   for (const name of orderedSectionNames(t)) {
     lines.push("", "[" + name + "]");

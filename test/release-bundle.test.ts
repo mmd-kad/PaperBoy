@@ -22,6 +22,7 @@ describe("update bundle", () => {
     expect(isManagedPath(".dev.vars.example")).toBe(false);
     expect(isManagedPath(".github/workflows/ci.yml")).toBe(false);
     expect(isManagedPath("update/bundle.json")).toBe(false);
+    expect(isManagedPath("test/bot-flow.test.ts")).toBe(false);
     expect(isManagedPath("src/index.ts")).toBe(true);
   });
 
@@ -30,10 +31,13 @@ describe("update bundle", () => {
     expect(log).toEqual({ version: "2.0.0", released: "2027-01-02", notes: ["One", "Two"], wranglerChanges: ["Change cron"] });
   });
 
-  it.runIf(inGit)("committed update/ files match the current tree", () => {
+  it.runIf(inGit)("committed update/ files match the current tree (worker.js rebuilt with wrangler)", () => {
     const fresh = buildRelease(root);
+    const version = JSON.parse(fresh.versionText);
+    expect(version).toMatchObject({ worker: "update/worker.js", main_module: "worker.js", compatibility_flags: ["nodejs_compat"] });
+    expect(readFileSync(join(root, "update/worker.js"), "utf8") === fresh.workerText).toBe(true);
     expect(readFileSync(join(root, "update/version.json"), "utf8")).toBe(fresh.versionText);
     expect(readFileSync(join(root, "update/manifest.json"), "utf8")).toBe(fresh.manifestText);
     expect(readFileSync(join(root, "update/bundle.json"), "utf8") === fresh.bundleText).toBe(true);
-  });
+  }, 120_000);
 });

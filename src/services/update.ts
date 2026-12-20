@@ -21,7 +21,7 @@ export const UPDATE_NOTIFIED_KEY = "update:notified";
 export const UPDATE_PENDING_KEY = "update:pending";
 export const GITHUB_KEY = "secret:github_connection";
 export const REPO_CHOICES_KEY = "update:repo_choices";
-export const DEFAULT_UPSTREAM_REPO = "mmd-kad/Paper-sift";
+export const DEFAULT_UPSTREAM_REPO = "mmd-kad/Paper-Boy";
 export const DEFAULT_UPSTREAM_BRANCH = "main";
 export const MANIFEST_PATH = "update/manifest.json";
 export const VERSION_PATH = "update/version.json";
@@ -32,7 +32,7 @@ export const PENDING_GIVE_UP_MS = 3 * 86400 * 1000;
 
 const GITHUB_API = "https://api.github.com";
 const GITHUB_RAW = "https://raw.githubusercontent.com";
-const USER_AGENT = "papersift-updater (+https://github.com/mmd-kad/Paper-sift)";
+const USER_AGENT = "paperboy-updater (+https://github.com/mmd-kad/Paper-Boy)";
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const BRANCH_RE = /^[A-Za-z0-9_./-]+$/;
 
@@ -83,7 +83,15 @@ export interface VersionInfo {
   bundle: string;
   sha256: string;
   wrangler_changes?: string[];
+  /** Prebuilt single-module Worker for the Cloudflare-key and manual (paste) methods. */
+  worker?: string;
+  worker_sha256?: string;
+  main_module?: string;
+  compatibility_date?: string;
+  compatibility_flags?: string[];
 }
+
+export const WORKER_PATH = "update/worker.js";
 
 export function parseVersionInfo(raw: unknown): VersionInfo | null {
   const v = raw as any;
@@ -100,6 +108,17 @@ export function parseVersionInfo(raw: unknown): VersionInfo | null {
     wrangler_changes: Array.isArray(v.wrangler_changes)
       ? v.wrangler_changes.filter((n: unknown) => typeof n === "string").slice(0, 10)
       : undefined,
+    ...(v.worker === WORKER_PATH && typeof v.worker_sha256 === "string" && /^[0-9a-f]{64}$/.test(v.worker_sha256)
+      ? {
+          worker: v.worker,
+          worker_sha256: v.worker_sha256,
+          main_module: typeof v.main_module === "string" && /^[A-Za-z0-9_.-]{1,64}$/.test(v.main_module) ? v.main_module : "worker.js",
+          compatibility_date: typeof v.compatibility_date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v.compatibility_date) ? v.compatibility_date : undefined,
+          compatibility_flags: Array.isArray(v.compatibility_flags)
+            ? v.compatibility_flags.filter((f: unknown) => typeof f === "string" && /^[a-z0-9_]{1,64}$/.test(f as string)).slice(0, 20)
+            : undefined,
+        }
+      : {}),
   };
 }
 
@@ -166,7 +185,10 @@ export function looksLikeGitHubToken(text: string): boolean {
 
 /** Anything token-shaped inside a longer text, for log redaction. */
 export function redactSecrets(text: string): string {
-  return String(text || "").replace(/(github_pat_|gh[pousr]_)[A-Za-z0-9_]{8,}/g, "$1[redacted]");
+  return String(text || "")
+    .replace(/(github_pat_|gh[pousr]_)[A-Za-z0-9_]{8,}/g, "$1[redacted]")
+    // Cloudflare API tokens and other long opaque keys.
+    .replace(/[A-Za-z0-9_-]{36,}/g, "[redacted]");
 }
 
 export async function loadConnection(env: UpdateEnv): Promise<GitHubConnection | null> {
@@ -230,7 +252,7 @@ export type DiscoverResult =
   | { ok: false; code: "bad_token" | "rate_limited" | "none_found" | "error"; detail?: string };
 
 /**
- * Which repos can this token see that contain Paper Sift? Lists the owner's repos
+ * Which repos can this token see that contain Paperboy? Lists the owner's repos
  * (1 request) and checks package.json in up to 6 likely ones (≤6 requests).
  */
 export async function discoverRepos(token: string): Promise<DiscoverResult> {
@@ -239,7 +261,7 @@ export async function discoverRepos(token: string): Promise<DiscoverResult> {
   if (list.rateLimited) return { ok: false, code: "rate_limited" };
   if (list.status !== 200 || !Array.isArray(list.data)) return { ok: false, code: "error", detail: `GitHub said ${list.status}` };
   const names: string[] = list.data.map((r: any) => String(r.full_name || "")).filter((n: string) => REPO_RE.test(n));
-  const likely = (n: string) => (/paper.?sift/i.test(n) ? 0 : 1);
+  const likely = (n: string) => (/paper.?(sift|boy)/i.test(n) ? 0 : 1);
   const candidates = [...names].sort((a, b) => likely(a) - likely(b)).slice(0, 6);
   const found: string[] = [];
   for (const repo of candidates) {
@@ -247,7 +269,7 @@ export async function discoverRepos(token: string): Promise<DiscoverResult> {
     if (pkg.rateLimited) break;
     if (pkg.status !== 200) continue;
     const parsed = typeof pkg.data === "string" ? safeJson(pkg.data) : pkg.data;
-    if (parsed && parsed.name === "papersift") found.push(repo);
+    if (parsed && (parsed.name === "paperboy" || parsed.name === "papersift")) found.push(repo);
   }
   return found.length ? { ok: true, repos: found } : { ok: false, code: "none_found" };
 }
@@ -262,7 +284,7 @@ function safeJson(text: string): any {
 
 /** Write check: creating an unreferenced blob needs Contents: write and changes nothing visible. */
 export async function checkWriteAccess(token: string, repo: string): Promise<"ok" | "no_write" | "bad_token" | "rate_limited"> {
-  const r = await gh(token, "POST", `/repos/${repo}/git/blobs`, { content: "papersift write check", encoding: "utf-8" });
+  const r = await gh(token, "POST", `/repos/${repo}/git/blobs`, { content: "paperboy write check", encoding: "utf-8" });
   if (r.status === 201) return "ok";
   if (r.status === 401) return "bad_token";
   if (r.rateLimited) return "rate_limited";
@@ -378,7 +400,7 @@ export async function applyUpdate(env: UpdateEnv, conn: GitHubConnection): Promi
   const head = await gh(token, "GET", `/repos/${upstream}/commits/${encodeURIComponent(upstreamBranch)}`);
   if (head.status !== 200 || typeof head.data?.sha !== "string") {
     const f = ghFailure(head, "upstream commit");
-    return f.ok === false && (f.code === "bad_token" || f.code === "rate_limited") ? f : { ok: false, code: "upstream", detail: "could not read the Paper Sift release" };
+    return f.ok === false && (f.code === "bad_token" || f.code === "rate_limited") ? f : { ok: false, code: "upstream", detail: "could not read the Paperboy release" };
   }
   const pinned = head.data.sha as string;
 
@@ -439,7 +461,7 @@ export async function applyUpdate(env: UpdateEnv, conn: GitHubConnection): Promi
   const newTree = await gh(token, "POST", `/repos/${conn.repo}/git/trees`, { base_tree: baseTree, tree: plan.entries });
   if (newTree.status !== 201) return ghFailure(newTree, "writing files", "no_access");
   const newCommit = await gh(token, "POST", `/repos/${conn.repo}/git/commits`, {
-    message: `Update Paper Sift to v${info.version}`,
+    message: `Update Paperboy to v${info.version}`,
     tree: newTree.data.sha,
     parents: [parent],
   });
@@ -466,6 +488,8 @@ export async function applyUpdate(env: UpdateEnv, conn: GitHubConnection): Promi
 // ---------------------------------------------------------------------------
 
 export interface PendingUpdate {
+  /** How the update was installed; decides the "still old" hint. Missing = github. */
+  method?: "github" | "cloudflare";
   target: string;
   from: string;
   requestedAt: number;
@@ -512,9 +536,9 @@ export async function markNotified(env: UpdateEnv, version: string): Promise<voi
 /** The prefilled "new fine-grained token" page: name, description, 1 year, Contents read & write. */
 export function tokenCreationUrl(): string {
   const description =
-    "Lets your Paper Sift bot update its own code. Under Repository access choose Only select repositories and pick your Paper Sift repository.";
+    "Lets your Paperboy bot update its own code. Under Repository access choose Only select repositories and pick your Paperboy repository.";
   return (
-    "https://github.com/settings/personal-access-tokens/new?name=Paper+Sift+updates" +
+    "https://github.com/settings/personal-access-tokens/new?name=Paperboy+updates" +
     `&description=${encodeURIComponent(description)}&expires_in=366&contents=write`
   );
 }

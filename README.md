@@ -1,4 +1,6 @@
-# Paper Sift
+# Paperboy
+
+*Formerly Paper Sift.*
 
 A self-hosted Telegram bot that watches the research literature, filters out the noise with
 a configurable relevance model, and sends the genuinely relevant new papers to your chat or
@@ -24,7 +26,12 @@ no code. The only thing you type is your bot's token.
 2. **Deploy it.** Click the button, sign in to Cloudflare (and GitHub when asked), and paste
    the token when it asks for `TELEGRAM_BOT_TOKEN`. Leave everything else as it is.
 
-   [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/mmd-kad/Paper-sift)
+   [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/mmd-kad/Paper-Boy)
+
+   *Optional:* the page also shows **`OWNER_ID`**. Put your Telegram numeric user ID there
+   (send `/start` to [@userinfobot](https://t.me/userinfobot) to get it) and the bot is locked
+   to you from the first second, with no claim step. Leave it as `none` to claim the bot on
+   `/setup` instead.
 
 3. **Connect it.** When the deploy finishes, open
    `https://<your-worker>.workers.dev/setup` (the address Cloudflare shows you) and tap
@@ -39,12 +46,16 @@ under `[include.keywords]`, one per line, save, and send the file back to the bo
 words are searched on every scan, and a paper that mentions one in its title or abstract
 is delivered. See [Your keywords and the topic file](#your-keywords-and-the-topic-file).
 
-**Updates.** When a new version is out, the bot tells you. Tap **Update now** (or send
-`/update`): the first time it asks you to connect GitHub once, then it updates itself.
-See [Updating](#updating).
+**Updates.** When a new version is out, the bot tells you what's new. Pick how it updates in
+`/settings` → **Updates**: with a **Cloudflare key** (recommended: paste a key once, then every
+update is one tap), through **GitHub**, or **Just tell me** (the default: you get the notice and
+the manual steps). See [Updating](#updating).
 
-> Claim the bot right after deploying: until someone taps the link on `/setup`, whoever opens
-> that page first can become the owner. See [Known limitations](#known-limitations).
+**Only you.** Once the bot has an owner it answers nobody else: messages, commands and buttons
+from other people are ignored without a reply.
+
+> Claim the bot right after deploying (or set `OWNER_ID`): until someone taps the link on
+> `/setup`, whoever opens that page first can become the owner. See [Known limitations](#known-limitations).
 
 Prefer the terminal? See [Manual setup (developers)](#manual-setup-developers).
 
@@ -467,13 +478,17 @@ the Deploy button (or `wrangler deploy`) creates the namespace and fills it in.
 | `RUN_TOKEN` | optional | Random, ≥ 16 chars. Enables `/fetch`, `/run-cron` and `/setup-commands`; without it they stay off |
 | `TELEGRAM_WEBHOOK_SECRET` | optional | Random, ≥ 16 chars. Overrides the webhook secret derived from the bot token |
 | `IEEE_API_KEY` | optional | IEEE Xplore key (see [known limitations](#known-limitations)) |
+| `OWNER_ID` | optional | Your Telegram numeric user ID. Locks the bot to you and turns the claim step off. `none`, empty or non-numeric counts as unset |
+| `CF_API_TOKEN` | optional | Cloudflare key for updates, instead of pasting one in the chat (with `CF_ACCOUNT_ID`, `CF_SCRIPT_NAME` if they can't be found) |
+| `GITHUB_TOKEN`, `GITHUB_REPO` | optional | GitHub token + `owner/repo` for the GitHub update method, instead of pasting a token |
 
 Add optional ones later in the Cloudflare dashboard (*Worker → Settings → Variables and
 Secrets*) or with `npx wrangler secret put <NAME>`. Generate random values with e.g.
 `openssl rand -hex 32`.
 
 **Derived webhook secret.** When `TELEGRAM_WEBHOOK_SECRET` is unset, the Worker uses
-`HMAC-SHA256(bot token, "papersift-webhook-secret-v1")` as hex — deterministic, so `/setup`
+`HMAC-SHA256(bot token, "papersift-webhook-secret-v1")` as hex (the label keeps the old
+name on purpose, so existing bots keep their webhook) — deterministic, so `/setup`
 and `/webhook` agree without storing anything, and it changes when you rotate the token
 (open `/setup` again afterwards). With no token at all, every webhook request is rejected.
 
@@ -481,7 +496,8 @@ and `/webhook` agree without storing anything, and it changes when you rotate th
 
 | Setting | Where | Notes |
 |---|---|---|
-| **Owner** | `/setup` → *Open in Telegram* | One-time claim code (random, single use, ~1 h). The first person to redeem it owns the bot. |
+| **Owner** | `/setup` → *Open in Telegram* | One-time claim code (random, single use, ~1 h). The first person to redeem it owns the bot. Not used when `OWNER_ID` is set. Your ID is shown in `/settings`. |
+| **Updates** | `/settings` → Updates | *Cloudflare key*, *GitHub* or *Just tell me* (default). |
 | **Field** | `/settings` → Field | RF / radar · Machine learning · Biomedical · Blank. Importing a `.txt` makes it *custom*. Switching replaces the topic list after a confirmation. |
 | **Delivery** | `/settings` → Delivery | *This chat* (your private chat with the bot) or *A channel*: add the bot to your channel as an admin with *Post messages*; it detects the channel when **you** add it and confirms in chat. Until a channel is connected, papers come to your chat. |
 | **Schedule** | `/settings` → Time | UTC offset (buttons or typed, e.g. `+3:30`) and a local hour. Default 06:00 UTC. The cron fires every 30 min; the digest runs once per local day inside that hour. |
@@ -496,9 +512,12 @@ and `/webhook` agree without storing anything, and it changes when you rotate th
 
 ### Who can operate the bot
 
-The owner (claimed on `/setup`) plus anyone in `AUTHORIZED_USER_IDS`. The check covers
-messages and button presses and **fails closed**: with no owner and no IDs, every command is
-ignored. Deployments that predate `/setup` and set `AUTHORIZED_USER_IDS` keep working and
+The owner — `OWNER_ID` if set, otherwise whoever claimed the bot on `/setup` — plus anyone in
+`AUTHORIZED_USER_IDS`. When `OWNER_ID` is set it wins over a claimed owner stored in KV, so the
+lock survives a storage reset. The check covers messages, commands and button presses and
+**fails closed**: with no owner and no IDs, every command is ignored. Other people get **no
+reply at all** (no "not authorised", no button answer), group chats are ignored, and the only
+thing a stranger can do with an unowned bot is redeem a valid claim link. Deployments that predate `/setup` and set `AUTHORIZED_USER_IDS` keep working and
 count as already owned, so no claim code is shown.
 
 ---
@@ -509,8 +528,8 @@ count as already owned, so no claim code is shown.
 
 ```bash
 # 1. Install
-git clone https://github.com/mmd-kad/Paper-sift.git
-cd Paper-sift
+git clone https://github.com/mmd-kad/Paper-Boy.git
+cd Paper-Boy
 npm ci
 
 # 2. Log in and set the bot token (prompts for the value)
@@ -535,28 +554,70 @@ the `[[kv_namespaces]]` block in your copy of `wrangler.toml`.
 
 ## Updating
 
-**Deploy-button installs (most people).** The Deploy to Cloudflare button put a copy of the code
-in your GitHub account and linked it to Cloudflare *Workers Builds*, which redeploys your bot
-whenever that copy changes. Updating means writing the new version into your copy:
+The bot checks once a day and tells you when a new version is out, with what's new (or send
+`/update` / tap **Settings → Check for updates**). How it then updates is your choice, in
+`/settings` → **Updates**. The first update notice also offers it.
 
-1. The bot checks once a day and tells you when a new version is out (with what's new), or send
-   `/update` / tap **Settings → Check for updates**.
-2. Tap **Update now**. The first time, the bot asks you to connect GitHub: it gives you a link
-   to a pre-filled token page. Choose **Only select repositories**, pick your copy, generate,
-   and paste the token into the chat. The bot deletes that message immediately and keeps the
-   token only in your Cloudflare KV.
-3. The bot writes the new files in one commit and Cloudflare redeploys it. A minute or two
-   later it says "now running vX".
+### Cloudflare key (recommended)
 
-What an update touches: only the files in the release. It never changes your `wrangler.toml`
-(your KV id and Worker name), `.dev.vars*` or `.github/`, and it only deletes files that an
-earlier release added, never files you added yourself. Each download is checked against a
-sha256 hash before anything is written. **Disconnect GitHub** is in `/settings`. Instead of
-pasting a token you can set the secrets `GITHUB_TOKEN` and `GITHUB_REPO` (`owner/repo`).
+Your bot already runs on Cloudflare, so it can replace its own code through the Cloudflare
+API. No GitHub needed.
 
-**Terminal installs.** If your Worker isn't linked to a GitHub repo, `/update` still writes the
-new version to a connected repo, but nothing redeploys it. Run `git pull && npm run deploy` in
-your copy instead (or link the repo under your Worker's *Settings → Build*).
+1. `/settings` → **Updates** → **Cloudflare key** → **Create key on Cloudflare**. The link opens
+   Cloudflare's token page with the permission (*Account → Workers Scripts → Edit*) and the name
+   already filled in.
+2. Scroll down, tap **Continue to summary**, then **Create Token**.
+3. Copy the token and paste it into the chat. The bot deletes your message immediately, checks
+   the key, finds your Worker (it asks with buttons if it can't tell which one), and stores the
+   key in your own KV.
+
+From then on **Update now** is one tap. The bot downloads the prebuilt `update/worker.js` from
+the release, checks it against the sha256 in `update/version.json`, and uploads it as a new
+version of your Worker. Your storage (KV), secrets, variables, cron schedule and the rest of the
+Worker's settings are kept. A few seconds later it says "now running vX".
+
+*If you deployed with the button:* your GitHub copy is not changed, so your Worker is now newer
+than that copy. That is harmless. Just don't push old code to that copy (or click "Retry
+deployment" on an old build), because Cloudflare would deploy the older version again. If that
+happens, tap Update now again.
+
+### GitHub
+
+For Deploy-button installs that want their GitHub copy kept current. Choose **GitHub**, then tap
+**Update now**: the first time, the bot gives you a link to a pre-filled GitHub token page.
+Choose **Only select repositories**, pick your copy, generate, and paste the token into the chat.
+The bot writes the new files in one commit and Cloudflare *Workers Builds* redeploys it.
+
+What a GitHub update touches: only the files in the release. It never changes your
+`wrangler.toml` (your KV id and Worker name), `.dev.vars*`, `.github/` or `test/`, and it only
+deletes files that an earlier release added, never files you added yourself. Each download is
+checked against a sha256 hash before anything is written. Instead of pasting a token you can set
+the secrets `GITHUB_TOKEN` and `GITHUB_REPO` (`owner/repo`). If your Worker isn't linked to the
+repo, nothing redeploys it: run `git pull && npm run deploy` there instead.
+
+### Just tell me (default)
+
+No keys. The bot only sends the update notice and, under **How to update**, the manual steps:
+
+- **Deploy-button installs:** clicking *Deploy to Cloudflare* again is **not** an update (it
+  creates a second bot). Instead: open
+  [`update/worker.js`](https://github.com/mmd-kad/Paper-Boy/blob/main/update/worker.js), copy
+  everything, then Cloudflare dashboard → *Workers & Pages* → your Worker → **Edit code**, select
+  all, paste, **Deploy**. Your storage and secrets stay because they belong to the Worker, not to
+  the code. (Or pick a key method once and let the bot do it.)
+- **Terminal installs:** `git pull && npm run deploy`.
+
+### What the keys can do, and how to revoke them
+
+| Key | Can do | Can't do | Revoke |
+|---|---|---|---|
+| Cloudflare key (*Workers Scripts: Edit*) | Read and replace the code and settings of the Workers in your account. Because it can replace code, whoever holds it could run their own code with your bot's storage and secrets: treat it like a password | Touch DNS, domains, billing or other products directly | Cloudflare → *My Profile* → *API Tokens* → the token → *Delete*, or `/settings` → **Disconnect Cloudflare** |
+| GitHub token (fine-grained, one repo, *Contents: read and write*) | Read and write files in that one repository | See your other repositories or account | GitHub → *Settings* → *Developer settings* → *Fine-grained tokens* → *Delete*, or **Disconnect GitHub** |
+
+Both are stored only in your own Cloudflare KV, deleted from the chat as soon as you paste them,
+never logged, exported or shown again. Disconnect deletes the bot's copy; deleting the token on
+Cloudflare or GitHub makes it useless everywhere. If you use the Cloudflare key for nothing else,
+give it an expiry and make a new one when it runs out.
 
 **Maintainers: making a release.** Bump `version` in `package.json`, add a `## x.y.z — date`
 entry at the top of `CHANGELOG.md` (its bullets are what users see), then:
@@ -565,8 +626,10 @@ entry at the top of `CHANGELOG.md` (its bullets are what users see), then:
 git add -A && npm run release:bundle && git add -A && npm test
 ```
 
-`release:bundle` writes `update/bundle.json`, `update/version.json` and `update/manifest.json`;
-a test fails if they are stale. Push to `main` and installed bots see it on their next daily check.
+`release:bundle` writes `update/bundle.json` (GitHub method), `update/worker.js` (the
+`wrangler deploy --dry-run --outdir` build, for the Cloudflare-key and manual methods),
+`update/version.json` (both sha256 hashes, compatibility date and flags) and
+`update/manifest.json`; a test rebuilds them and fails if they are stale. Push to `main` and installed bots see it on their next daily check.
 Changes to `wrangler.toml` can't be shipped (each user has their own): list them under a
 `### Manual wrangler steps` heading in the changelog entry and the bot shows them as a manual step.
 
@@ -627,6 +690,7 @@ persisted in `PAPER_KV`:
 | `cooldown:<userId>` | Per-user command cooldown | minutes |
 | `query:state` | Search rotation cursor + the terms known at the last run (new terms go first) | — |
 | `secret:github_connection` | GitHub token + repo for `/update` (only if you connected; never exported) | — |
+| `secret:cloudflare_connection` | Cloudflare key + account id + Worker name for `/update` (only if you connected; never exported) | — |
 | `update:notified`, `update:pending` | Last version you were told about; an update waiting for its redeploy | 180 / 7 days |
 
 Read them back with `/report`, `/review` and `/feedback` — you never have to open the
@@ -655,11 +719,12 @@ The Worker is written to live inside the free tier:
 
 - Secrets live only in Cloudflare (Deploy-button prompt, dashboard, or `wrangler secret put`)
   and in your git-ignored `.dev.vars`. `wrangler.toml` is committed and holds none.
-- The owner is set by a single-use, expiring claim code compared in constant time.
+- The owner is set by a single-use, expiring claim code compared in constant time, or fixed
+  with `OWNER_ID`. Everyone else gets no reply at all.
 - Every protected route fails closed when its secret is missing.
-- The optional GitHub token for `/update` is stored only in your KV, deleted from the chat as
-  soon as it is pasted, never logged or exported, and should be fine-grained to one repository
-  with *Contents: read and write*.
+- The optional update keys (Cloudflare *Workers Scripts: Edit*, or a GitHub token limited to one
+  repository) are stored only in your KV, deleted from the chat as soon as they are pasted, and
+  never logged or exported. See [what they can do and how to revoke them](#what-the-keys-can-do-and-how-to-revoke-them).
 - Found a vulnerability? See [SECURITY.md](SECURITY.md).
 
 ---
@@ -677,7 +742,9 @@ The Worker is written to live inside the free tier:
 | Channel not detected | Bot added by someone else, or without admin rights | Add it yourself, as an admin with *Post messages* |
 | Digest at the wrong time | Offset or hour | `/settings` → Time |
 | `/fetch` always `401` | `RUN_TOKEN` unset or < 16 chars | Optional: set a longer `RUN_TOKEN` to enable it |
-| `/update` says it updated, but the version doesn't change | Worker not linked to the GitHub copy, or the build failed | Cloudflare → your Worker → *Deployments*; terminal installs: `git pull && npm run deploy` |
+| `/update` says it updated, but the version doesn't change | GitHub method: Worker not linked to the GitHub copy, or the build failed | Cloudflare → your Worker → *Deployments*; or switch to the Cloudflare-key method |
+| Bot went back to an older version | A push or "Retry deployment" in your GitHub copy redeployed old code | Tap Update now again (Cloudflare key) |
+| Strangers say the bot doesn't answer them | By design: it only answers its owner | — |
 | A paper with my keyword wasn't sent | Keyword not under `[include.keywords]`, or an exclusion matched | `/export` and check the file; `/review` shows near misses |
 | Menu shows stale commands | Telegram stores the menu server-side | `POST /setup-commands` after changing the list |
 | `/scan` returns no report | HTTP invocation killed mid-run | It is budgeted now; check `/status` for what completed |
@@ -696,7 +763,7 @@ The Worker is written to live inside the free tier:
   residential endpoint (for example a Cloudflare Tunnel) and flip `ieee_xplore.enabled`.
 - **First to claim wins.** The claim link is shown only on the `/setup` page, but that page is
   public: anyone who opens it before you claim could become the owner. Claim right after
-  deploying. If it ever happens, delete the `config:settings` key in the KV namespace
+  deploying, or set `OWNER_ID`. If it ever happens, delete the `config:settings` key in the KV namespace
   (dashboard → Storage → KV) and open `/setup` again.
 - **Channel posts need admin rights.** The bot can only post where it is an admin with
   *Post messages*.
@@ -713,7 +780,7 @@ MIT, see [LICENSE](LICENSE).
 
 ### خلاصه فارسی
 
-Paper Sift یک ربات تلگرامی است که روی Cloudflare Workers (پلن رایگان) اجرا می‌شود و هر روز
+Paperboy (نام قبلی: Paper Sift) یک ربات تلگرامی است که روی Cloudflare Workers (پلن رایگان) اجرا می‌شود و هر روز
 مقالات تازه‌ی حوزه‌ی شما را از arXiv و Crossref (و به‌صورت اختیاری Semantic Scholar) جمع می‌کند،
 با یک فهرست موضوعی قابل‌ویرایش امتیاز می‌دهد، تکراری‌ها را حذف می‌کند و فقط مقالات مرتبط را
 به چت خصوصی یا کانال شما می‌فرستد. فهرست‌های آماده: RF/رادار، یادگیری ماشین، مهندسی پزشکی، یا خالی.
@@ -724,10 +791,16 @@ Paper Sift یک ربات تلگرامی است که روی Cloudflare Workers (�
 ۳) آدرس `https://<your-worker>.workers.dev/setup` را باز کنید و Open in Telegram را بزنید.
 ۴) به سه سؤال با دکمه جواب دهید (حوزه، مقصد ارسال، ساعت روزانه) و Run first scan را بزنید.
 بلافاصله بعد از دیپلوی ربات را تصاحب کنید؛ تا آن موقع هر کس صفحه‌ی `/setup` را زودتر باز کند می‌تواند مالک شود.
+اختیاری: در صفحه‌ی Deploy فیلد `OWNER_ID` را با شناسه‌ی عددی تلگرام خودتان پر کنید (از @userinfobot بگیرید)؛ آن‌وقت ربات از همان اول فقط مال شماست و مرحله‌ی تصاحب لازم نیست.
+ربات فقط به مالکش جواب می‌دهد؛ پیام، دستور و دکمه‌ی دیگران بی‌پاسخ نادیده گرفته می‌شود.
 
 **کلیدواژه‌های خودتان:** با `/export` فایل `.txt` فهرست را بگیرید، کلیدواژه‌هایتان را زیر `[include.keywords]` (هر کدام در یک خط) بنویسید و فایل را برای ربات بفرستید. این کلمات در هر جست‌وجو استفاده می‌شوند و مقاله‌ای که یکی از آن‌ها را در عنوان یا چکیده داشته باشد فرستاده می‌شود.
 
-**به‌روزرسانی:** وقتی نسخه‌ی تازه بیاید ربات خبر می‌دهد؛ دکمه‌ی Update now (یا `/update`) را بزنید. بار اول یک توکن GitHub محدود به همان مخزن می‌خواهد (ربات پیام توکن را فوراً پاک می‌کند)، بعد خودش کد را در نسخه‌ی GitHub شما به‌روز می‌کند و Cloudflare دوباره دیپلوی می‌کند. فایل `wrangler.toml` شما هرگز تغییر نمی‌کند.
+**به‌روزرسانی:** وقتی نسخه‌ی تازه بیاید ربات خبر می‌دهد و تغییرات را می‌گوید. روش به‌روزرسانی را در `/settings` ← Updates انتخاب کنید:
+- **کلید Cloudflare** (پیشنهادی): یک بار با لینک آماده یک توکن «Workers Scripts: Edit» بسازید (پایین صفحه Continue to summary و بعد Create Token) و در چت بفرستید؛ ربات پیام را فوراً پاک می‌کند. از آن به بعد Update now فقط یک دکمه است و ربات کد تازه را (پس از بررسی sha256) خودش روی Worker شما می‌گذارد؛ KV، رمزها و زمان‌بندی دست نمی‌خورند. اگر با دکمه‌ی Deploy نصب کرده‌اید، نسخه‌ی GitHub شما قدیمی می‌ماند که مشکلی نیست، فقط کد قدیمی را دوباره push نکنید.
+- **GitHub**: مثل قبل، با توکن محدود به همان مخزن.
+- **فقط خبرم کن** (پیش‌فرض): بدون هیچ کلیدی؛ ربات فقط خبر می‌دهد و مراحل دستی را می‌گوید (کپی `update/worker.js` در Edit code داشبورد Cloudflare، یا `git pull && npm run deploy`).
+هر دو کلید فقط در KV خودتان ذخیره می‌شوند و با Disconnect در `/settings` یا حذف توکن در Cloudflare/GitHub باطل می‌شوند.
 
 دستورهای اصلی در چت خصوصی: `/settings` (حوزه، مقصد، ساعت)، `/scan` (اجرای فوری)،
 `/review` (مرور مقالات مرزی با 👍/👎)، `/report`، `/feedback`، `/status` و `/help`.

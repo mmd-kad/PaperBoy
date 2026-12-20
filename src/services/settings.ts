@@ -11,6 +11,7 @@ export const SCHEDULE_GUARD_KEY = "schedule:last_local_date";
 export const CLAIM_TTL_SECONDS = 3600;
 
 export type DeliveryMode = "chat" | "channel";
+export type UpdateMethod = "notify" | "cloudflare" | "github";
 
 export interface Settings {
   /** Telegram user ID of the person who claimed the bot. */
@@ -26,7 +27,9 @@ export interface Settings {
   /** False until the owner has answered the first-run questions. */
   onboarded?: boolean;
   /** Set while the bot waits for a typed answer (e.g. "+3:30"). */
-  awaiting?: "offset" | "github_token";
+  awaiting?: "offset" | "github_token" | "cloudflare_token";
+  /** How updates are installed: notify only (default), Cloudflare API key, or GitHub copy. */
+  updateMethod?: UpdateMethod;
   updatedAt?: string;
 }
 
@@ -79,14 +82,40 @@ export function parseAuthorizedUserIds(raw: string | undefined): number[] {
     .map(Number);
 }
 
-/** Operators = KV owner ∪ legacy env list. Fails closed when both are empty. */
-export function operatorIds(env: { AUTHORIZED_USER_IDS?: string }, ownerId?: number): number[] {
+export interface OwnerEnv {
+  AUTHORIZED_USER_IDS?: string;
+  OWNER_ID?: string;
+}
+
+/**
+ * Optional OWNER_ID variable/secret: the owner's numeric Telegram user ID. Empty,
+ * the "none" placeholder, or anything non-numeric means "not set".
+ */
+export function envOwnerId(env: { OWNER_ID?: string }): number | undefined {
+  const raw = String(env.OWNER_ID ?? "").trim();
+  if (!/^\d{1,16}$/.test(raw)) return undefined;
+  const id = Number(raw);
+  return Number.isSafeInteger(id) && id > 0 ? id : undefined;
+}
+
+/**
+ * Operators. With OWNER_ID set: that ID (plus the legacy list) and nobody else, so
+ * the bot stays locked to its owner even if storage is reset. Otherwise the owner
+ * who claimed the bot (KV) plus the legacy list. Fails closed when all are empty.
+ */
+export function operatorIds(env: OwnerEnv, ownerId?: number): number[] {
   const ids = parseAuthorizedUserIds(env.AUTHORIZED_USER_IDS);
-  if (typeof ownerId === "number" && Number.isSafeInteger(ownerId) && !ids.includes(ownerId)) ids.unshift(ownerId);
+  const locked = envOwnerId(env);
+  const owner = locked ?? ownerId;
+  if (typeof owner === "number" && Number.isSafeInteger(owner) && owner > 0) {
+    const at = ids.indexOf(owner);
+    if (at !== -1) ids.splice(at, 1);
+    ids.unshift(owner);
+  }
   return ids;
 }
 
-export function hasOwner(env: { AUTHORIZED_USER_IDS?: string }, settings: Settings): boolean {
+export function hasOwner(env: OwnerEnv, settings: Settings): boolean {
   return operatorIds(env, settings.ownerId).length > 0;
 }
 
@@ -138,7 +167,7 @@ export type ClaimResult =
 
 /** /start claim_<code>: the first valid redemption becomes the owner; the code is then deleted. */
 export async function redeemClaim(
-  env: { PAPER_KV: KVLike; AUTHORIZED_USER_IDS?: string },
+  env: { PAPER_KV: KVLike; AUTHORIZED_USER_IDS?: string; OWNER_ID?: string },
   userId: number,
   code: string,
   now: number = Date.now()
@@ -185,7 +214,7 @@ function legacyChannel(env: { TELEGRAM_CHANNEL_ID?: string }): string | null {
 /** The one place that decides where papers go. */
 export function resolveDeliveryTarget(
   settings: Settings,
-  env: { TELEGRAM_CHANNEL_ID?: string; AUTHORIZED_USER_IDS?: string }
+  env: { TELEGRAM_CHANNEL_ID?: string; AUTHORIZED_USER_IDS?: string; OWNER_ID?: string }
 ): DeliveryTarget | null {
   const ownerChat = operatorIds(env, settings.ownerId)[0];
   const channel = settings.channelId ?? legacyChannel(env);
@@ -214,7 +243,7 @@ export type ChannelEvent =
 export function decideChannelEvent(
   update: any,
   settings: Settings,
-  env: { AUTHORIZED_USER_IDS?: string }
+  env: OwnerEnv
 ): ChannelEvent {
   const chat = update?.chat;
   const status = update?.new_chat_member?.status;

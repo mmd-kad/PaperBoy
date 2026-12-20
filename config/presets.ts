@@ -295,7 +295,7 @@ study protocol
 # Title fragments that must always be rejected, regardless of score.
 `;
 
-export const BLANK_TAXONOMY = `# Paper Sift relevance taxonomy (blank)
+export const BLANK_TAXONOMY = `# Paperboy relevance taxonomy (blank)
 # No topics yet. Pick a preset with /settings, or fill this file in and send it
 # back to the bot as a .txt (/export gives you the current file).
 #

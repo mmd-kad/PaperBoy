@@ -93,6 +93,9 @@ import {
   updateMenuRows,
 } from "./update_ui";
 import { looksLikeGitHubToken, redactSecrets } from "../services/update";
+import { handleCloudflareTokenMessage } from "./update_ui";
+import { envOwnerId } from "../services/settings";
+import { BOT_NAME } from "../brand";
 
 /**
  * Operators allowed to use commands and buttons: the owner who claimed the bot
@@ -132,7 +135,7 @@ const BOT_COMMANDS: BotCommand[] = [
   { command: "import", description: "Send a .txt taxonomy file to replace the current one" },
   { command: "recent", description: "Re-post papers from last run (default 5, max 10)" },
   { command: "status", description: "Show last run status and statistics" },
-  { command: "update", description: "Check for a new Paper Sift version and update in one tap" },
+  { command: "update", description: "Check for a new Paperboy version and update in one tap" },
   { command: "version", description: "Show the running version" },
   { command: "help", description: "Show available commands" },
 ];
@@ -495,6 +498,12 @@ async function sendNextOnboardingScreen(env: Env, chatId: number, settings: Sett
 
 async function showSettingsMenu(env: Env, chatId: number, settings: Settings, logger: Logger, note = "", edit?: { messageId: number }): Promise<void> {
   const screen = settingsMenu(settings, resolveDeliveryTarget(settings, env), note);
+  const owner = operatorIds(env, settings.ownerId)[0];
+  if (owner !== undefined) {
+    screen.text += envOwnerId(env)
+      ? `\n<b>Owner:</b> <code>${owner}</code> (locked by OWNER_ID \u2713)`
+      : `\n<b>Owner:</b> <code>${owner}</code>\n<i>Optional: set OWNER_ID = ${owner} (Cloudflare → your Worker → Settings → Variables and Secrets) to keep the bot locked to you even if storage is reset.</i>`;
+  }
   screen.keyboard.inline_keyboard.push(...(await updateMenuRows(env)));
   if (edit) await editMessage(env, chatId, edit.messageId, screen.text, screen.keyboard, logger);
   else await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, screen.text, logger, screen.keyboard);
@@ -649,23 +658,27 @@ async function handleStart(env: Env, message: any, settings: Settings, logger: L
   const userId = message.from?.id;
   const payload = String(message.text || "").trim().split(/\s+/)[1] || "";
   const authorized = isAuthorizedUser(env, userId, logger, settings.ownerId);
+  const owned = hasOwner(env, settings);
 
-  if (payload.startsWith("claim_")) {
+  // Owned bot: strangers get no answer at all.
+  if (owned && !authorized) {
+    logger.debug(`ignored /start from user ${userId}`);
+    return new Response("OK");
+  }
+
+  if (payload.startsWith("claim_") && !owned) {
     const result = await redeemClaim(env, userId, payload.slice("claim_".length));
     if (result.ok) {
       logger.info(`bot claimed by user ${userId}`);
       await sendTelegramMessage(
         env.TELEGRAM_BOT_TOKEN,
         chatId,
-        "\u{1F44B} <b>Welcome to Paper Sift!</b>\nYou are now the owner of this bot. Three quick questions and you're done.",
+        `\u{1F44B} <b>Welcome to ${BOT_NAME}!</b>\nYou are now the owner of this bot; it answers nobody else. Three quick questions and you're done.\n\n` +
+          `Your Telegram ID: <code>${userId}</code>\n` +
+          "<i>Optional: to lock the bot to you even if its storage is ever reset, add <code>OWNER_ID</code> = this number in Cloudflare → your Worker → Settings → Variables and Secrets (type Secret).</i>",
         logger
       );
       await sendNextOnboardingScreen(env, chatId, result.settings, logger);
-      return new Response("OK");
-    }
-    if (result.reason === "already_owned") {
-      if (authorized) await showSettingsMenu(env, chatId, settings, logger, "You already own this bot.");
-      else await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "This bot already has an owner.", logger);
       return new Response("OK");
     }
     await sendTelegramMessage(
@@ -678,20 +691,30 @@ async function handleStart(env: Env, message: any, settings: Settings, logger: L
   }
 
   if (authorized) {
+    // Locked with OWNER_ID: there was no claim, so start the first-run questions here.
+    if (settings.onboarded === undefined && !settings.field && envOwnerId(env) === userId) {
+      const next = await updateSettings(env, { onboarded: false });
+      await sendTelegramMessage(
+        env.TELEGRAM_BOT_TOKEN,
+        chatId,
+        `\u{1F44B} <b>Welcome to ${BOT_NAME}!</b>\nThis bot is locked to your Telegram ID, so it answers nobody else. Three quick questions and you're done.`,
+        logger
+      );
+      await sendNextOnboardingScreen(env, chatId, next, logger);
+      return new Response("OK");
+    }
     if (settings.onboarded === false) await sendNextOnboardingScreen(env, chatId, settings, logger);
-    else await showSettingsMenu(env, chatId, settings, logger, "\u{1F44B} Paper Sift is running. /help lists every command.");
+    else await showSettingsMenu(env, chatId, settings, logger, `\u{1F44B} ${BOT_NAME} is running. /help lists every command.`);
     return new Response("OK");
   }
 
-  if (!hasOwner(env, settings)) {
-    await sendTelegramMessage(
-      env.TELEGRAM_BOT_TOKEN,
-      chatId,
-      `This bot is not set up yet. Its owner should open ${escapeHtml(await setupUrl(env))} and tap “Open in Telegram”.`,
-      logger
-    );
-  }
-  // Owned by someone else: stay silent.
+  // No owner yet.
+  await sendTelegramMessage(
+    env.TELEGRAM_BOT_TOKEN,
+    chatId,
+    `This bot is not set up yet. Its owner should open ${escapeHtml(await setupUrl(env))} and tap “Open in Telegram”.`,
+    logger
+  );
   return new Response("OK");
 }
 
@@ -828,13 +851,14 @@ async function handleCallbackQuery(
 ): Promise<Response> {
   const userId = query.from?.id;
   const data = String(query.data || "");
-  logger.info(`callback_query from @${query.from?.username || "unknown"} (${userId}): ${data}`);
 
   const settings = await loadSettings(env);
   if (!isAuthorizedUser(env, userId, logger, settings.ownerId)) {
-    await answerCallbackQuery(env, query.id, "Not authorised.", logger);
+    // No answer, no state change: strangers can't tell the bot is alive.
+    logger.debug(`ignored callback from user ${userId}`);
     return new Response("OK");
   }
+  logger.info(`callback_query from ${userId}: ${data}`);
 
   const parts = data.split("|");
 
@@ -1009,11 +1033,9 @@ async function handleUpdateInner(
   const text = (message.text || "").trim();
   const username = message.from?.username || "unknown";
 
-  logger.info(
-    `Received ${message.document ? "document" : "message"} from @${username} (${userId}): ${redactSecrets(text || message.document?.file_name || "")}`
-  );
+  void username;
 
-  // Only respond to commands in private chat from authorized users
+  // Only respond in a private chat with an operator.
   const isPrivateChat = message.chat.type === "private";
   const settings = await loadSettings(env);
 
@@ -1025,7 +1047,18 @@ async function handleUpdateInner(
   const authorized = isAuthorizedUser(env, userId, logger, settings.ownerId);
 
   if (!isPrivateChat || !authorized) {
-    logger.warn(`Ignored: private=${isPrivateChat}, authorized=${authorized}, userId=${userId}`);
+    logger.debug(`ignored message from user ${userId} (private=${isPrivateChat})`);
+    return new Response("OK");
+  }
+  logger.info(
+    `Received ${message.document ? "document" : "message"} from ${userId}: ${
+      settings.awaiting === "cloudflare_token" || settings.awaiting === "github_token" ? "[token]" : redactSecrets(text || message.document?.file_name || "")
+    }`
+  );
+
+  // A pasted Cloudflare key (asked for by Settings → Updates).
+  if (text && !text.startsWith("/") && settings.awaiting === "cloudflare_token") {
+    await handleCloudflareTokenMessage(env, message, logger);
     return new Response("OK");
   }
 
@@ -1421,7 +1454,7 @@ async function handleUpdateInner(
   }
 
   if (text === "/help" || text.startsWith("/help@")) {
-    const helpMsg = "\u{1F916} <b>Paper Sift Commands</b>\n\n" +
+    const helpMsg = "\u{1F916} <b>Paperboy Commands</b>\n\n" +
       "/scan - Scan now: query the sources and deliver new papers.\n" +
       "/settings - Field, where papers go (this chat or a channel), daily time.\n" +
       "/review [list] - Borderline papers (score 3.0-5.0) that were not sent; 👍 publishes.\n" +
@@ -1484,7 +1517,14 @@ export async function handleTelegramUpdate(
   } catch (e) {
     logger.error(`command handler threw: ${e}`);
     const chatId = update?.message?.chat?.id ?? update?.callback_query?.message?.chat?.id;
-    if (chatId) {
+    const fromId = update?.message?.from?.id ?? update?.callback_query?.from?.id;
+    let operator = false;
+    try {
+      operator = isAuthorizedUser(env, fromId, logger, (await loadSettings(env)).ownerId);
+    } catch {
+      operator = false;
+    }
+    if (chatId && operator) {
       await sendTelegramMessage(
         env.TELEGRAM_BOT_TOKEN,
         chatId,

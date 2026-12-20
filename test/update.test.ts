@@ -69,7 +69,7 @@ describe("versions", () => {
   it("the token link pre-fills name, description, expiry and Contents: write", () => {
     const u = new URL(tokenCreationUrl());
     expect(u.hostname).toBe("github.com");
-    expect(u.searchParams.get("name")).toBe("Paper Sift updates");
+    expect(u.searchParams.get("name")).toBe("Paperboy updates");
     expect(u.searchParams.get("contents")).toBe("write");
     expect(u.searchParams.get("expires_in")).toBe("366");
     expect(u.searchParams.get("description")).toContain("Only select repositories");
@@ -252,7 +252,7 @@ function installFakes(world: FakeWorld) {
         const r = world.repos.find(x => x.full_name === pkgMatch[1]);
         return r ? json(r.pkg) : json({ message: "Not Found" }, 404);
       }
-      if (p === "/repos/mmd-kad/Paper-sift/commits/main") return json({ sha: UPSTREAM_SHA });
+      if (p === "/repos/mmd-kad/Paper-Boy/commits/main") return json({ sha: UPSTREAM_SHA });
       const repoMatch = p.match(/^\/repos\/([^/]+\/[^/]+)(\/.*)?$/);
       const rest = repoMatch?.[2] || "";
       if (method === "POST" && rest === "/git/blobs") return world.writable ? json({ sha: "9".repeat(40) }, 201) : json({ message: "Resource not accessible" }, 403);
@@ -282,7 +282,7 @@ describe("Update now, end to end", () => {
   beforeEach(async () => {
     world = { telegram: [], github: [], repos: [{ full_name: "someone/Paper-sift", pkg: JSON.stringify({ name: "papersift" }) }], writable: true, tamper: false, seq: [] };
     env = fakeEnv();
-    await saveSettings(env, { ownerId: 42, onboarded: true, delivery: "chat" });
+    await saveSettings(env, { ownerId: 42, onboarded: true, delivery: "chat", updateMethod: "github" });
     installFakes(world);
   });
   afterEach(() => vi.unstubAllGlobals());
@@ -297,7 +297,7 @@ describe("Update now, end to end", () => {
   it("/update shows the new version with Update now / Later", async () => {
     await handleTelegramUpdate(env, msg("/update"), logger, noScan);
     const shown = world.telegram.find(c => c.method === "sendMessage")!;
-    expect(shown.body.text).toContain(`Paper Sift ${NEXT} is available`);
+    expect(shown.body.text).toContain(`Paperboy ${NEXT} is available`);
     expect(shown.body.text).toContain("Faster scans");
     expect(JSON.stringify(shown.body.reply_markup)).toContain("u|go");
   });
@@ -305,7 +305,7 @@ describe("Update now, end to end", () => {
   it("a stranger cannot press Update now", async () => {
     await handleTelegramUpdate(env, cb("u|go", 999), logger, noScan);
     expect(world.github.length).toBe(0);
-    expect(world.telegram.find(c => c.method === "answerCallbackQuery")!.body.text).toBe("Not authorised.");
+    expect(world.telegram).toEqual([]);
   });
 
   it("Update now → connect → paste token → update committed, token deleted and never echoed", async () => {
@@ -338,16 +338,16 @@ describe("Update now, end to end", () => {
     expect(world.refPatched).toEqual({ sha: "3".repeat(40), force: false });
     const commitCall = world.github.find(c => c.method === "POST" && c.path.endsWith("/git/commits"))!;
     expect(commitCall.body.parents).toEqual([USER_HEAD]);
-    expect(commitCall.body.message).toBe(`Update Paper Sift to v${NEXT}`);
+    expect(commitCall.body.message).toBe(`Update Paperboy to v${NEXT}`);
     expect(texts().some(t => t.includes(`Updated to ${NEXT}`) && t.includes("Cloudflare is rebuilding"))).toBe(true);
     expect(JSON.parse((await env.PAPER_KV.get(UPDATE_PENDING_KEY))!).target).toBe(NEXT);
     // Subrequest budget: GitHub + raw + Telegram well under 50.
     expect(world.github.length + world.telegram.length + 2).toBeLessThan(50);
   });
 
-  it("several Paper Sift repos: the owner picks one with a button", async () => {
+  it("several Paperboy repos: the owner picks one with a button", async () => {
     world.repos = [
-      { full_name: "someone/Paper-sift", pkg: JSON.stringify({ name: "papersift" }) },
+      { full_name: "someone/paperboy", pkg: JSON.stringify({ name: "paperboy" }) },
       { full_name: "someone/papersift-lab", pkg: JSON.stringify({ name: "papersift" }) },
       { full_name: "someone/unrelated", pkg: JSON.stringify({ name: "other" }) },
     ];
@@ -355,6 +355,7 @@ describe("Update now, end to end", () => {
     await handleTelegramUpdate(env, msg(FAKE_GH), logger, noScan);
     const pick = world.telegram.filter(c => c.method === "sendMessage").pop()!;
     expect(pick.body.text).toContain("Which repository");
+    expect(JSON.stringify(pick.body.reply_markup)).toContain("someone/paperboy");
     expect(JSON.stringify(pick.body.reply_markup)).toContain("u|repo|1");
     expect(JSON.stringify(pick.body.reply_markup)).not.toContain("unrelated");
     await handleTelegramUpdate(env, cb("u|repo|1"), logger, noScan);

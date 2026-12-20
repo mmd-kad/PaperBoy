@@ -1,0 +1,259 @@
+// Updates through the Cloudflare API ("Cloudflare key" method). Needs no GitHub.
+//
+// The maintainer publishes update/worker.js (the bundled single-module Worker, built
+// by `npm run release:bundle`) with its sha256 in update/version.json. On "Update now"
+// the bot downloads it, checks the hash, and uploads it over itself with
+// PUT /accounts/{account_id}/workers/scripts/{script_name} (multipart: a `metadata`
+// JSON part + the module). Every existing binding (KV, secrets, variables) is carried
+// forward with {"type":"inherit","name":...,"version_id":"latest"} so nothing the
+// owner set up is lost. Cron triggers are read before the upload and put back if the
+// upload cleared them.
+//
+// The token lives in KV under CF_KEY (or the CF_API_TOKEN secret). It is never
+// logged, echoed or exported.
+
+import { VERSION } from "../version";
+import { fetchLatestVersion, isNewer, sha256Hex, upstreamOf, VersionInfo, UpdateEnv, WORKER_PATH } from "./update";
+
+export const CF_KEY = "secret:cloudflare_connection";
+export const CF_CHOICES_KEY = "update:cf_choices";
+const CF_API = "https://api.cloudflare.com/client/v4";
+const GITHUB_RAW = "https://raw.githubusercontent.com";
+const USER_AGENT = "paperboy-updater (+https://github.com/mmd-kad/Paper-Boy)";
+const ACCOUNT_RE = /^[0-9a-f]{32}$/;
+const SCRIPT_RE = /^[a-z0-9][a-z0-9_-]{0,62}$/;
+
+export interface CfEnv extends UpdateEnv {
+  CF_API_TOKEN?: string;
+  CF_ACCOUNT_ID?: string;
+  CF_SCRIPT_NAME?: string;
+}
+
+export interface CfConnection {
+  token: string;
+  accountId: string;
+  scriptName: string;
+  source: "kv" | "env";
+}
+
+/** Only checked while the bot is waiting for a Cloudflare token. */
+export function looksLikeCloudflareToken(text: string): boolean {
+  return /^[A-Za-z0-9_-]{30,120}$/.test(String(text || "").trim());
+}
+
+/** Official "Workers Scripts: Edit" user-token template (Cloudflare docs: API token template URLs). */
+export function cloudflareTokenUrl(): string {
+  const perms = encodeURIComponent(JSON.stringify([{ key: "workers_scripts", type: "edit" }]));
+  return `https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=${perms}&accountId=%2A&zoneId=all&name=${encodeURIComponent("Paperboy updates")}`;
+}
+
+/** First label of <script>.<subdomain>.workers.dev; null for custom domains. */
+export function scriptNameFromOrigin(origin: string | null | undefined): string | null {
+  try {
+    const host = new URL(String(origin || "")).hostname.toLowerCase();
+    const parts = host.split(".");
+    if (parts.length === 4 && parts[2] === "workers" && parts[3] === "dev" && SCRIPT_RE.test(parts[0])) return parts[0];
+  } catch {
+    // fall through
+  }
+  return null;
+}
+
+export async function loadCfConnection(env: CfEnv): Promise<CfConnection | null> {
+  const t = String(env.CF_API_TOKEN || "").trim();
+  const a = String(env.CF_ACCOUNT_ID || "").trim();
+  const s = String(env.CF_SCRIPT_NAME || "").trim();
+  if (t && ACCOUNT_RE.test(a) && SCRIPT_RE.test(s)) return { token: t, accountId: a, scriptName: s, source: "env" };
+  const raw = await env.PAPER_KV.get(CF_KEY);
+  if (!raw) return null;
+  try {
+    const c = JSON.parse(raw);
+    if (typeof c.token === "string" && c.token && ACCOUNT_RE.test(c.accountId) && SCRIPT_RE.test(c.scriptName)) {
+      return { token: c.token, accountId: c.accountId, scriptName: c.scriptName, source: "kv" };
+    }
+  } catch {
+    // fall through
+  }
+  return null;
+}
+
+export async function saveCfConnection(env: CfEnv, c: { token: string; accountId: string; scriptName: string }): Promise<void> {
+  await env.PAPER_KV.put(CF_KEY, JSON.stringify({ ...c, connectedAt: new Date().toISOString() }));
+}
+
+export async function deleteCfConnection(env: CfEnv): Promise<void> {
+  await env.PAPER_KV.delete(CF_KEY);
+  await env.PAPER_KV.delete(CF_CHOICES_KEY);
+}
+
+interface CfResponse {
+  status: number;
+  data: any;
+}
+
+async function cf(token: string, method: string, path: string, body?: BodyInit | null, contentType?: string): Promise<CfResponse> {
+  const headers: Record<string, string> = { Authorization: `Bearer ${token}`, "User-Agent": USER_AGENT };
+  if (contentType) headers["Content-Type"] = contentType;
+  try {
+    const res = await fetch(`${CF_API}${path}`, { method, headers, body: body ?? undefined });
+    let data: any = null;
+    try {
+      data = await res.json();
+    } catch {
+      data = null;
+    }
+    return { status: res.status, data };
+  } catch {
+    return { status: 0, data: null };
+  }
+}
+
+export type CfFailCode = "bad_token" | "no_access" | "not_found" | "rate_limited" | "error";
+
+function failure(r: CfResponse): CfFailCode {
+  if (r.status === 401) return "bad_token";
+  if (r.status === 403) return "no_access";
+  if (r.status === 404) return "not_found";
+  if (r.status === 429) return "rate_limited";
+  return "error";
+}
+
+export type CfDiscovery =
+  | { ok: true; accountId: string; scriptName: string }
+  | { ok: true; choose: Array<{ accountId: string; scriptName: string; label: string }> }
+  | { ok: false; code: CfFailCode | "none_found" };
+
+/**
+ * Find which account and Worker this bot is. Tries the Worker name from its own
+ * workers.dev address first; a Worker counts as "this bot" only if it has the
+ * PAPER_KV binding. ≤ 1 + accounts×(1..2) subrequests (accounts capped at 5).
+ */
+export async function discoverCfTarget(token: string, origin: string | null): Promise<CfDiscovery> {
+  const accounts = await cf(token, "GET", "/accounts?per_page=50");
+  if (accounts.status !== 200 || !Array.isArray(accounts.data?.result)) return { ok: false, code: failure(accounts) };
+  const list = (accounts.data.result as any[])
+    .filter(a => typeof a?.id === "string" && ACCOUNT_RE.test(a.id))
+    .slice(0, 5);
+  if (list.length === 0) return { ok: false, code: "none_found" };
+
+  const guess = scriptNameFromOrigin(origin);
+  const found: Array<{ accountId: string; scriptName: string; label: string }> = [];
+  for (const a of list) {
+    if (guess) {
+      const s = await cf(token, "GET", `/accounts/${a.id}/workers/scripts/${guess}/settings`);
+      if (s.status === 200 && hasPaperKv(s.data?.result)) {
+        found.push({ accountId: a.id, scriptName: guess, label: `${guess} (${String(a.name || a.id).slice(0, 30)})` });
+        continue;
+      }
+      if (s.status === 401) return { ok: false, code: "bad_token" };
+    }
+    // Custom domain or renamed: list the account's Workers and offer them.
+    const scripts = await cf(token, "GET", `/accounts/${a.id}/workers/scripts`);
+    if (scripts.status === 200 && Array.isArray(scripts.data?.result)) {
+      for (const sc of scripts.data.result.slice(0, 10)) {
+        const name = String(sc?.id || "");
+        if (SCRIPT_RE.test(name) && name !== guess) found.push({ accountId: a.id, scriptName: name, label: `${name} (${String(a.name || a.id).slice(0, 30)})` });
+      }
+    }
+  }
+  const exact = found.filter(f => f.scriptName === guess);
+  if (exact.length === 1) return { ok: true, accountId: exact[0].accountId, scriptName: exact[0].scriptName };
+  if (found.length === 0) return { ok: false, code: "none_found" };
+  return { ok: true, choose: found.slice(0, 8) };
+}
+
+function hasPaperKv(settings: any): boolean {
+  return Array.isArray(settings?.bindings) && settings.bindings.some((b: any) => b?.name === "PAPER_KV");
+}
+
+/** The metadata part for the upload. Pure, for tests. */
+export function buildUploadMetadata(info: VersionInfo, currentSettings: any): Record<string, unknown> {
+  const bindings = (Array.isArray(currentSettings?.bindings) ? currentSettings.bindings : [])
+    .filter((b: any) => typeof b?.name === "string" && b.name)
+    .map((b: any) => ({ type: "inherit", name: b.name, version_id: "latest" }));
+  const meta: Record<string, unknown> = {
+    main_module: info.main_module || "worker.js",
+    bindings,
+    compatibility_date: info.compatibility_date || currentSettings?.compatibility_date,
+    compatibility_flags: info.compatibility_flags ?? currentSettings?.compatibility_flags ?? [],
+    annotations: { "workers/message": `Paperboy ${info.version} (in-bot update)` },
+  };
+  // Carry over Worker-level settings the owner may have changed in the dashboard.
+  for (const k of ["observability", "placement"]) {
+    const v = currentSettings?.[k];
+    if (v && typeof v === "object" && Object.keys(v).length) meta[k] = v;
+  }
+  if (Array.isArray(currentSettings?.tail_consumers) && currentSettings.tail_consumers.length) meta.tail_consumers = currentSettings.tail_consumers;
+  if (typeof currentSettings?.logpush === "boolean") meta.logpush = currentSettings.logpush;
+  return meta;
+}
+
+export type CfUpdateResult =
+  | { ok: true; version: string; restoredCrons: boolean }
+  | { ok: false; code: CfFailCode | "up_to_date" | "upstream" | "hash_mismatch" | "not_this_bot"; detail?: string };
+
+/** Download, verify and upload the latest Worker (≈ 7–8 subrequests). */
+export async function applyCloudflareUpdate(env: CfEnv, conn: CfConnection): Promise<CfUpdateResult> {
+  const { repo, branch } = upstreamOf(env);
+
+  // 1. version.json; its sha256 pins worker.js (no GitHub API call, no token needed).
+  const info = await fetchLatestVersion(env);
+  if (!info) return { ok: false, code: "upstream", detail: "no valid update/version.json" };
+  if (!isNewer(info.version)) return { ok: false, code: "up_to_date" };
+  if (info.worker !== WORKER_PATH || !info.worker_sha256) return { ok: false, code: "upstream", detail: "this release has no prebuilt worker" };
+
+  // 2. worker.js, passed through as bytes (no parsing: cheap on CPU).
+  let bytes: Uint8Array;
+  try {
+    const res = await fetch(`${GITHUB_RAW}/${repo}/${branch}/${WORKER_PATH}`, { headers: { "User-Agent": USER_AGENT, "Cache-Control": "no-cache" } });
+    if (!res.ok) return { ok: false, code: "upstream", detail: `worker download failed (${res.status})` };
+    bytes = new Uint8Array(await res.arrayBuffer());
+  } catch {
+    return { ok: false, code: "upstream", detail: "worker download failed" };
+  }
+  if ((await sha256Hex(bytes)) !== info.worker_sha256) return { ok: false, code: "hash_mismatch" };
+
+  // 3. Current settings (bindings to carry forward) and cron triggers.
+  const base = `/accounts/${conn.accountId}/workers/scripts/${conn.scriptName}`;
+  const settings = await cf(conn.token, "GET", `${base}/settings`);
+  if (settings.status !== 200) return { ok: false, code: failure(settings) };
+  if (!hasPaperKv(settings.data?.result)) return { ok: false, code: "not_this_bot" };
+  const before = await cf(conn.token, "GET", `${base}/schedules`);
+  const crons: Array<{ cron: string }> =
+    before.status === 200 && Array.isArray(before.data?.result?.schedules)
+      ? before.data.result.schedules.filter((s: any) => typeof s?.cron === "string").map((s: any) => ({ cron: s.cron }))
+      : [];
+
+  // 4. Upload.
+  const form = new FormData();
+  const meta = buildUploadMetadata(info, settings.data.result);
+  form.append("metadata", new Blob([JSON.stringify(meta)], { type: "application/json" }));
+  const mainModule = String(meta.main_module);
+  form.append(mainModule, new File([bytes], mainModule, { type: "application/javascript+module" }));
+  const put = await cf(conn.token, "PUT", base, form);
+  if (put.status !== 200 || put.data?.success === false) {
+    const code = failure(put);
+    const msg = Array.isArray(put.data?.errors) && put.data.errors[0]?.message ? String(put.data.errors[0].message).slice(0, 160) : undefined;
+    return { ok: false, code, detail: msg };
+  }
+
+  // 5. Put the cron triggers back if the upload dropped them.
+  let restoredCrons = false;
+  if (crons.length) {
+    const after = await cf(conn.token, "GET", `${base}/schedules`);
+    const now = after.status === 200 && Array.isArray(after.data?.result?.schedules) ? after.data.result.schedules : null;
+    if (now !== null && now.length === 0) {
+      await cf(conn.token, "PUT", `${base}/schedules`, JSON.stringify(crons), "application/json");
+      restoredCrons = true;
+    }
+  }
+  return { ok: true, version: info.version, restoredCrons };
+}
+
+/** Raw link to the prebuilt Worker for the manual "paste into the dashboard" route. */
+export function manualWorkerUrl(env: UpdateEnv): string {
+  const { repo, branch } = upstreamOf(env);
+  return `https://github.com/${repo}/blob/${branch}/${WORKER_PATH}`;
+}
+
+export { VERSION };

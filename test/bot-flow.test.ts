@@ -123,9 +123,11 @@ describe("claim and onboarding through the webhook handler", () => {
     const env = fakeEnv();
     const { code } = await getOrCreateClaimCode(env);
     await handleTelegramUpdate(env, msg(`/start claim_${code}`, 42), logger, noScan);
+    const before = calls.length;
     await handleTelegramUpdate(env, msg(`/start claim_${code}`, 43), logger, noScan);
     expect((await loadSettings(env)).ownerId).toBe(42);
-    expect(lastText()).toContain("already has an owner");
+    // The stranger gets no answer at all.
+    expect(calls.slice(before)).toEqual([]);
   });
 
   it("buttons from non-owners are refused", async () => {
@@ -133,7 +135,7 @@ describe("claim and onboarding through the webhook handler", () => {
     await env.PAPER_KV.put("config:settings", JSON.stringify({ ownerId: 42 }));
     await handleTelegramUpdate(env, cb("s|p|blank", 99), logger, noScan);
     expect((await loadSettings(env)).field).toBeUndefined();
-    expect(calls.find(c => c.method === "answerCallbackQuery")?.body.text).toBe("Not authorised.");
+    expect(calls).toEqual([]);
   });
 
   it("after onboarding, changing the preset asks first", async () => {
@@ -191,5 +193,90 @@ describe("claim and onboarding through the webhook handler", () => {
     await env.PAPER_KV.put("config:settings", JSON.stringify({ ownerId: 42, onboarded: true }));
     await handleTelegramUpdate(env, msg("/export"), logger, noScan);
     expect(calls.some(c => c.method === "sendDocument")).toBe(true);
+  });
+});
+
+describe("owner-only bot", () => {
+  const owned = async (extra: Record<string, string> = {}) => {
+    const env: any = { ...fakeEnv(), ...extra };
+    await env.PAPER_KV.put("config:settings", JSON.stringify({ ownerId: 42, onboarded: true, delivery: "chat", field: "rf" }));
+    return env;
+  };
+
+  it("strangers get zero Telegram calls for messages, commands, claim links and buttons", async () => {
+    const env = await owned();
+    for (const u of [msg("hello", 99), msg("/start", 99), msg("/help", 99), msg("/settings", 99), msg("/start claim_abc", 99), msg("/scan", 99), cb("s|scan", 99), cb("u|go", 99)]) {
+      await handleTelegramUpdate(env, u, logger, noScan);
+    }
+    expect(calls).toEqual([]);
+  });
+
+  it("a group message from a stranger is ignored; so is one from the owner in a group", async () => {
+    const env = await owned();
+    await handleTelegramUpdate(env, msg("/help", 99, "group"), logger, noScan);
+    await handleTelegramUpdate(env, msg("/help", 42, "supergroup"), logger, noScan);
+    expect(calls).toEqual([]);
+  });
+
+  it("the owner still gets answers", async () => {
+    const env = await owned();
+    await handleTelegramUpdate(env, msg("/help", 42), logger, noScan);
+    expect(lastText()).toContain("Paperboy");
+  });
+
+  it("OWNER_ID set: owner works without a claim, strangers are ignored, claim codes are disabled", async () => {
+    const env: any = { ...fakeEnv(), OWNER_ID: "777" };
+    await handleTelegramUpdate(env, msg("/start", 99), logger, noScan);
+    expect(calls).toEqual([]);
+    const { code } = await getOrCreateClaimCode(env);
+    await handleTelegramUpdate(env, msg(`/start claim_${code}`, 99), logger, noScan);
+    expect(calls).toEqual([]);
+    expect((await loadSettings(env)).ownerId).toBeUndefined();
+    await handleTelegramUpdate(env, msg("/start", 777), logger, noScan);
+    expect(sent().some(c => String(c.body.text).includes("locked to your Telegram ID"))).toBe(true);
+    expect(lastText()).toContain("Step 1/3");
+    expect((await loadSettings(env)).onboarded).toBe(false);
+  });
+
+  it("OWNER_ID wins over an older claimed owner in storage", async () => {
+    const env = await owned({ OWNER_ID: "777" });
+    await handleTelegramUpdate(env, msg("/help", 42), logger, noScan);
+    expect(calls).toEqual([]);
+    await handleTelegramUpdate(env, msg("/help", 777), logger, noScan);
+    expect(lastText()).toContain("Paperboy");
+  });
+
+  it("empty, placeholder or non-numeric OWNER_ID counts as unset", async () => {
+    for (const v of ["", "none", "optional", " ", "12ab", "-5", "0"]) {
+      calls = [];
+      const env: any = { ...fakeEnv(), OWNER_ID: v };
+      const res = await handleSetupPage(new Request("https://bot.example.workers.dev/setup"), env, logger);
+      const html = await res.text();
+      expect(html).toContain("start=claim_");
+    }
+  });
+
+  it("/setup with OWNER_ID shows the locked page and no claim code", async () => {
+    const env: any = { ...fakeEnv(), OWNER_ID: "777" };
+    const res = await handleSetupPage(new Request("https://bot.example.workers.dev/setup"), env, logger);
+    const html = await res.text();
+    expect(html).toContain("Locked to your Telegram ID");
+    expect(html).not.toContain("claim_");
+    expect(await env.PAPER_KV.get(CLAIM_KEY)).toBeNull();
+  });
+
+  it("after a claim, the welcome shows the owner's ID and the OWNER_ID hint", async () => {
+    const env = fakeEnv();
+    const { code } = await getOrCreateClaimCode(env);
+    await handleTelegramUpdate(env, msg(`/start claim_${code}`, 4242), logger, noScan);
+    const welcome = sent().find(c => String(c.body.text).includes("Welcome to Paperboy"))!;
+    expect(welcome.body.text).toContain("<code>4242</code>");
+    expect(welcome.body.text).toContain("OWNER_ID");
+  });
+
+  it("/settings shows the owner ID", async () => {
+    const env = await owned();
+    await handleTelegramUpdate(env, msg("/settings", 42), logger, noScan);
+    expect(lastText()).toContain("<code>42</code>");
   });
 });

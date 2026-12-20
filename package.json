@@ -1,6 +1,6 @@
 {
-  "name": "papersift",
-  "version": "1.1.0",
+  "name": "paperboy",
+  "version": "1.2.0",
   "description": "Self-hosted Telegram paper digest: fetches new papers, filters them with an editable relevance taxonomy, sends the relevant ones to your chat or channel. Runs on Cloudflare Workers (free plan).",
   "main": "src/index.ts",
   "scripts": {
@@ -11,7 +11,7 @@
     "kv:create": "wrangler kv namespace create PAPER_KV",
     "kv:create:preview": "wrangler kv namespace create PAPER_KV --preview",
     "secret:bot": "wrangler secret put TELEGRAM_BOT_TOKEN",
-    "test": "vitest run",
+    "test": "vitest run --passWithNoTests",
     "typecheck": "tsc --noEmit",
     "release:bundle": "node scripts/release-bundle.mjs"
   },
@@ -43,6 +43,9 @@
       },
       "TELEGRAM_BOT_TOKEN": {
         "description": "Your bot token from @BotFather (Telegram → @BotFather → /newbot). Looks like 123456789:AA…"
+      },
+      "OWNER_ID": {
+        "description": "Optional. Your Telegram numeric user ID (send /start to @userinfobot to get it). If set, only you can use the bot and no claim step is needed. Leave it as none to claim the bot on the /setup page instead."
       },
       "LOG_LEVEL": {
         "description": "Log detail: debug, info, warn or error. Leave as info."

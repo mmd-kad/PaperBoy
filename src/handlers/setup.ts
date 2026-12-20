@@ -7,7 +7,8 @@
 import { Env } from "../types";
 import { Logger, expectedWebhookSecret, escapeHtml } from "../utils/helpers";
 import { callTelegram } from "../services/telegram_api";
-import { loadSettings, hasOwner, getOrCreateClaimCode, ORIGIN_KEY } from "../services/settings";
+import { loadSettings, hasOwner, getOrCreateClaimCode, envOwnerId, ORIGIN_KEY } from "../services/settings";
+import { BOT_NAME } from "../brand";
 import { setBotCommands } from "./telegram";
 
 export const WEBHOOK_MARKER_KEY = "setup:webhook";
@@ -23,7 +24,7 @@ function page(title: string, body: string, status = 200): Response {
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex">
-<title>${escapeHtml(title)} · Paper Sift</title>
+<title>${escapeHtml(title)} · ${BOT_NAME}</title>
 <style>
   :root { color-scheme: light dark; --bg:#f6f7f9; --card:#fff; --text:#1d2430; --muted:#5b6575; --accent:#2aabee; --ok:#1a7f37; --bad:#c62828; }
   @media (prefers-color-scheme: dark) { :root { --bg:#12151a; --card:#1c2128; --text:#e6e9ee; --muted:#9aa4b2; --ok:#4ac26b; --bad:#ff6b6b; } }
@@ -39,7 +40,7 @@ function page(title: string, body: string, status = 200): Response {
   ol { padding-left:20px; } li { margin:6px 0; }
 </style></head>
 <body><main><div class="card">${body}</div>
-<p class="muted" style="text-align:center">Paper Sift · <a href="https://github.com/mmd-kad/Paper-sift">GitHub</a></p></main></body></html>`;
+<p class="muted" style="text-align:center">${BOT_NAME} · <a href="https://github.com/mmd-kad/Paper-Boy">GitHub</a></p></main></body></html>`;
   return new Response(html, {
     status,
     headers: {
@@ -59,7 +60,7 @@ function errorPage(title: string, detail: string, status = 500): Response {
 export function rootPage(): Response {
   return page(
     "Running",
-    `<h1>Paper Sift is running</h1>
+    `<h1>${BOT_NAME} is running</h1>
      <p>Finish (or re-check) the setup on the <a href="/setup">setup page</a>.</p>
      <p class="muted">Health check: <a href="/health">/health</a></p>`
   );
@@ -128,10 +129,19 @@ export async function handleSetupPage(request: Request, env: Env, logger: Logger
   // 3. Owner already claimed: nothing secret to show.
   const settings = await loadSettings(env);
   const botLink = `https://t.me/${encodeURIComponent(username)}`;
+  if (envOwnerId(env) !== undefined) {
+    return page(
+      "Set up",
+      `<h1 class="ok">\u2713 Locked to your Telegram ID</h1>
+       <p>Bot: <b>@${escapeHtml(username)}</b> · ${escapeHtml(webhookNote)}</p>
+       <p>Open the bot and send <b>/start</b>. It answers only the Telegram account set in <code>OWNER_ID</code>; no claim step is needed.</p>
+       <a class="btn" href="${botLink}">Open in Telegram</a>`
+    );
+  }
   if (hasOwner(env, settings)) {
     return page(
       "Set up",
-      `<h1 class="ok">\u2713 Paper Sift is set up</h1>
+      `<h1 class="ok">\u2713 ${BOT_NAME} is set up</h1>
        <p>Bot: <b>@${escapeHtml(username)}</b> · ${escapeHtml(webhookNote)}</p>
        <p>This bot already has an owner. Change the field, delivery or daily time with <code>/settings</code> in the bot.</p>
        <a class="btn" href="${botLink}">Open @${escapeHtml(username)}</a>`

@@ -5,6 +5,16 @@ the owner is told an update is available. Keep them short and in plain English.
 Bullets under a "### Manual wrangler steps" heading are shown as a manual step
 (an update never changes your wrangler.toml).
 
+## 1.2.0 — 2026-12-20
+
+- Paper Sift is now Paperboy. Same bot, same settings and history; only the name changed.
+- Updates without GitHub: choose how the bot updates in /settings → Updates. "Cloudflare key" (recommended): paste a key once, then every update is one tap. "GitHub" works as before. "Just tell me" (the default) only sends the notice and the manual steps.
+- The bot now answers only its owner. Messages, commands and buttons from anyone else are ignored without a reply.
+- Optional OWNER_ID: set it to your Telegram user ID to lock the bot to you with no claim step. /settings shows your ID.
+
+### Manual wrangler steps
+- Terminal installs only: the default Worker name in wrangler.toml is now "paperboy". Keep name = "papersift" in your own wrangler.toml so `git pull && npm run deploy` updates your existing bot instead of creating a new one.
+
 ## 1.1.0 — 2026-12-20
 
 - Your own keywords now drive the search: put them under [include.keywords] in the topic file (/export, edit, send back). They are searched on every scan, and one mention in a title or abstract is enough.

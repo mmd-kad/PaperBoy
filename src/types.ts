@@ -66,6 +66,8 @@ export interface Env {
   TELEGRAM_BOT_TOKEN: string;
   /** Comma-separated numeric Telegram user IDs allowed to operate the bot. */
   AUTHORIZED_USER_IDS?: string;
+  /** Optional: the owner's numeric Telegram user ID. Locks the bot to it; no claim step. */
+  OWNER_ID?: string;
   TELEGRAM_CHANNEL_ID?: string; // optional legacy fixed channel; normally set from /settings
   LOG_LEVEL?: string;
   RUN_TOKEN?: string;
@@ -73,12 +75,16 @@ export interface Env {
   SEMANTIC_SCHOLAR_API_KEY?: string;
   IEEE_API_KEY?: string;
   CONTACT_EMAIL?: string;
-  /** Where updates come from (default mmd-kad/Paper-sift, branch main). */
+  /** Where updates come from (default mmd-kad/Paper-Boy, branch main). */
   UPSTREAM_REPO?: string;
   UPSTREAM_BRANCH?: string;
   /** Optional alternative to pasting a token in Telegram: the owner's repo + a token for it. */
   GITHUB_TOKEN?: string;
   GITHUB_REPO?: string;
+  /** Optional alternative to pasting a Cloudflare API token in Telegram (Settings → Updates). */
+  CF_API_TOKEN?: string;
+  CF_ACCOUNT_ID?: string;
+  CF_SCRIPT_NAME?: string;
 }
 
 export interface ScheduledEvent {

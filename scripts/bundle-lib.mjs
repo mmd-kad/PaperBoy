@@ -2,12 +2,14 @@
 // "Update now". Pure and deterministic, so a test can check the committed files
 // are current. No dependencies.
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readFileSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
 
-/** Never shipped in an update: the owner's own config, CI, and the update files themselves. */
+/** Never shipped in an update: the owner's own config, CI, tests and the update files themselves. */
 export function isManagedPath(path) {
+  if (path.startsWith("test/")) return false;
   if (path === "wrangler.toml" || path === "wrangler.jsonc" || path === "wrangler.json") return false;
   if (path.startsWith(".dev.vars")) return false;
   if (path.startsWith(".github/")) return false;
@@ -43,8 +45,42 @@ export function sha256(text) {
   return createHash("sha256").update(text, "utf8").digest("hex");
 }
 
-/** Returns the exact text of update/bundle.json, update/version.json and update/manifest.json. */
-export function buildRelease(root, files = trackedFiles(root)) {
+/** compatibility_date / compatibility_flags from wrangler.toml (simple one-line forms). */
+export function parseWranglerCompat(toml) {
+  const date = toml.match(/^\s*compatibility_date\s*=\s*"([^"]+)"/m)?.[1];
+  const flagsRaw = toml.match(/^\s*compatibility_flags\s*=\s*\[([^\]]*)\]/m)?.[1] ?? "";
+  const flags = [...flagsRaw.matchAll(/"([^"]+)"/g)].map(m => m[1]);
+  if (!date) throw new Error("wrangler.toml has no compatibility_date");
+  return { compatibility_date: date, compatibility_flags: flags };
+}
+
+/**
+ * The single-module Worker that "Cloudflare key" updates upload: exactly what
+ * `wrangler deploy` would upload, from `wrangler deploy --dry-run --outdir`.
+ */
+export function buildWorker(root) {
+  const out = mkdtempSync(join(tmpdir(), "paperboy-worker-"));
+  try {
+    execFileSync(join(root, "node_modules", ".bin", "wrangler"), ["deploy", "--dry-run", "--outdir", out], {
+      cwd: root,
+      stdio: ["ignore", "ignore", "pipe"],
+      env: { ...process.env, WRANGLER_SEND_METRICS: "false", CI: "1" },
+    });
+    const modules = readdirSync(out).filter(f => /\.(m?js|wasm)$/.test(f));
+    if (modules.length !== 1 || modules[0] !== "index.js") {
+      throw new Error(`expected a single index.js from wrangler, got: ${modules.join(", ")}`);
+    }
+    return readFileSync(join(out, "index.js"), "utf8");
+  } finally {
+    rmSync(out, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Returns the exact text of update/bundle.json, update/version.json,
+ * update/manifest.json and update/worker.js.
+ */
+export function buildRelease(root, files = trackedFiles(root), workerText = buildWorker(root)) {
   const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
   const log = parseChangelog(readFileSync(join(root, "CHANGELOG.md"), "utf8"));
   if (log.version !== pkg.version) {
@@ -67,9 +103,13 @@ export function buildRelease(root, files = trackedFiles(root)) {
     notes: log.notes,
     bundle: "update/bundle.json",
     sha256: sha256(bundleText),
+    worker: "update/worker.js",
+    worker_sha256: sha256(workerText),
+    main_module: "worker.js",
+    ...parseWranglerCompat(readFileSync(join(root, "wrangler.toml"), "utf8")),
   };
   if (log.wranglerChanges.length) version.wrangler_changes = log.wranglerChanges;
   const versionText = JSON.stringify(version, null, 2) + "\n";
   const manifestText = JSON.stringify(managed, null, 2) + "\n";
-  return { bundleText, versionText, manifestText, managed };
+  return { bundleText, versionText, manifestText, workerText, managed };
 }

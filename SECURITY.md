@@ -22,12 +22,21 @@ You will get a reply as soon as possible.
   bot right after deploying**; whoever redeems the link first becomes the owner. If someone
   else got there first, delete the `config:settings` key in your KV namespace and claim again.
 - Only the owner (plus any IDs in the optional `AUTHORIZED_USER_IDS`) can use commands and
-  buttons, and only the owner can connect a channel.
-- `/update` needs a GitHub token only if you use it. Make it fine-grained, limited to your
-  Paper Sift repository, with *Contents: read and write* and an expiry. The bot deletes the
-  pasted message at once, stores the token only in your KV (`secret:github_connection`),
-  never logs or exports it, and **Disconnect GitHub** in `/settings` removes it. Updates never
-  write `wrangler.toml`, `.dev.vars*` or `.github/`, only delete files an earlier release
-  added, and are refused if the downloaded bundle fails its sha256 check.
+  buttons, and only the owner can connect a channel. Everyone else gets no reply at all, and
+  group chats are ignored. Set the optional `OWNER_ID` secret (your Telegram numeric user ID) to
+  lock the bot to you without a claim step; it also survives a KV reset.
+- Updates are optional and use one of two keys, only if you choose that method in
+  `/settings` → Updates. For both, the bot deletes the pasted message at once, stores the key only
+  in your KV, never logs, echoes or exports it, and refuses any download that fails its sha256
+  check.
+  - **Cloudflare key**: an API token with only *Account → Workers Scripts → Edit*
+    (`secret:cloudflare_connection`). It can replace the code of the Workers in your account,
+    so treat it like a password; give it an expiry. Revoke it in Cloudflare → My Profile →
+    API Tokens, or with **Disconnect Cloudflare** in `/settings`. The upload keeps every
+    existing binding (KV, secrets, variables) by reference, so secret values are never sent.
+  - **GitHub token**: fine-grained, limited to your Paperboy repository, with
+    *Contents: read and write* and an expiry (`secret:github_connection`). **Disconnect GitHub**
+    in `/settings` removes it. GitHub updates never write `wrangler.toml`, `.dev.vars*`,
+    `.github/` or `test/`, and only delete files an earlier release added.
 - If the bot token leaks, revoke it in @BotFather (`/revoke`), update `TELEGRAM_BOT_TOKEN`,
   and open `/setup` again so the webhook uses the new derived secret.

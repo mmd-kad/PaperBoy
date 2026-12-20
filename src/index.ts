@@ -1,4 +1,4 @@
-// Main Cloudflare Worker entry point for Paper Sift
+// Main Cloudflare Worker entry point for Paperboy
 
 import { Env, Paper, SourceResult, ScheduledEvent, SourceRunStatus, LastRunData } from "./types";
 import { fetchFromArxiv } from "./services/arxiv";
