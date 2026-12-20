@@ -12,6 +12,9 @@ channel on your schedule — every day, twice a day or once a week. It ships wit
 **machine learning** and **biomedical engineering**, and the list is fully editable from
 Telegram, so you can point it at your own field.
 
+<img width="480" height="912" alt="demo" src="https://github.com/user-attachments/assets/293f9b61-7b8e-46f0-b0f9-ccdb969cb01e" />
+
+
 It runs entirely on **Cloudflare Workers** (free plan) with **KV** as its only storage, so
 there is no server to maintain. Papers come from arXiv and Crossref (plus Semantic Scholar
 with a free API key), every paper is scored against an editable topic taxonomy, duplicates
