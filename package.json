@@ -1,6 +1,6 @@
 {
   "name": "papersift",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Self-hosted Telegram paper digest: fetches new papers, filters them with an editable relevance taxonomy, sends the relevant ones to your chat or channel. Runs on Cloudflare Workers (free plan).",
   "main": "src/index.ts",
   "scripts": {
@@ -12,7 +12,8 @@
     "kv:create:preview": "wrangler kv namespace create PAPER_KV --preview",
     "secret:bot": "wrangler secret put TELEGRAM_BOT_TOKEN",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "release:bundle": "node scripts/release-bundle.mjs"
   },
   "keywords": [
     "cloudflare-workers",

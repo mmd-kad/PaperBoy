@@ -139,7 +139,7 @@ export async function fetchFromArxiv(
     const userAgent = `papersift/1.0 (+https://github.com/mmd-kad/Paper-sift${contactEmail ? `; mailto:${contactEmail}` : ""})`;
 
     const seen = new Set<string>();
-    const maxPages = logger.arxivPages ?? ARXIV_MAX_PAGES;
+    const maxPages = options.maxPages ?? logger.arxivPages ?? ARXIV_MAX_PAGES;
     let totalEntries = 0;
 
     for (let page = 0; page < maxPages; page++) {

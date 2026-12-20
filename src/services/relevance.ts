@@ -34,6 +34,8 @@ const EMPTY_ABSTRACT_PENALTY = 1;
 // The arXiv category gate is per field (config/presets.ts). RF keeps its original
 // sets; a custom taxonomy has no category gate at all.
 const STRICT_ARXIV_SCORE = 9;
+/** Minimum score when one of the owner's [include.keywords] matches (= the accept threshold). */
+const KEYWORD_FLOOR = THRESHOLD_ACCEPT;
 
 // British/American spellings and common ways of writing the same thing. Applied to
 // BOTH the paper text and the configured terms, so either spelling matches.
@@ -138,6 +140,9 @@ export function compileTaxonomy(
       case "titles":
         excludedTitles = excludedTitles.concat(compileTerms(section));
         break;
+      case "search":
+        // Search-only words: used to find papers, never scored.
+        break;
       default:
         groups.push({ name: section.name, role: section.role, terms: compileTerms(section) });
     }
@@ -191,6 +196,7 @@ export function scorePaper(paper: Paper, compiled: CompiledTaxonomy): ScoredPape
   let anchorFound = false;
   let coreInTitleOrAbstract = false;
   let conditionalMatched = false;
+  let keywordHit = false;
 
   for (const group of compiled.groups) {
     const isWeak = group.role === "weak_anchor";
@@ -215,6 +221,7 @@ export function scorePaper(paper: Paper, compiled: CompiledTaxonomy): ScoredPape
     if (group.role === "conditional") {
       conditionalMatched = true;
     } else {
+      if (group.role === "keyword" && best >= FIELD_WEIGHT_ABSTRACT) keywordHit = true;
       anchorFound = true;
     }
 
@@ -238,6 +245,9 @@ export function scorePaper(paper: Paper, compiled: CompiledTaxonomy): ScoredPape
 
   let total = groupScores.reduce((sum, group) => sum + group.score, 0);
   if (coreInTitleOrAbstract) total += CORE_BONUS;
+  // The owner's own keywords: one mention in the title or abstract is enough to deliver.
+  // Exclusions above (hard title, excluded titles) and the soft penalty below still apply.
+  if (keywordHit) total = Math.max(total, KEYWORD_FLOOR);
 
   const softHits = compiled.softAbstract.filter(term => phraseMatch(term.text, abstract));
   if (softHits.length > 0) {
@@ -272,6 +282,12 @@ export function scorePaper(paper: Paper, compiled: CompiledTaxonomy): ScoredPape
   // reviewed, never accepted, unless it scores above the strict bar.
   if (isStrictCategory && total < STRICT_ARXIV_SCORE) {
     decision = total >= THRESHOLD_REVIEW ? "review" : "reject";
+  }
+
+  // The owner asked for this keyword explicitly: deliver it even outside the field's
+  // arXiv categories or without an abstract, unless a soft penalty pulled it down.
+  if (keywordHit && total >= KEYWORD_FLOOR && (decision === "review" || decision === "reject")) {
+    decision = "accept";
   }
 
   const reason =

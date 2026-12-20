@@ -34,6 +34,15 @@ no code. The only thing you type is your bot's token.
 
 That's it. Change anything later with `/settings` in the bot.
 
+**Your own keywords.** Send `/export` to get your topic list as a `.txt`. Put your interests
+under `[include.keywords]`, one per line, save, and send the file back to the bot. Those
+words are searched on every scan, and a paper that mentions one in its title or abstract
+is delivered. See [Your keywords and the topic file](#your-keywords-and-the-topic-file).
+
+**Updates.** When a new version is out, the bot tells you. Tap **Update now** (or send
+`/update`): the first time it asks you to connect GitHub once, then it updates itself.
+See [Updating](#updating).
+
 > Claim the bot right after deploying: until someone taps the link on `/setup`, whoever opens
 > that page first can become the owner. See [Known limitations](#known-limitations).
 
@@ -48,6 +57,7 @@ Prefer the terminal? See [Manual setup (developers)](#manual-setup-developers).
 - [How a run works](#how-a-run-works)
 - [Paper sources](#paper-sources)
 - [Relevance gate](#relevance-gate)
+- [Your keywords and the topic file](#your-keywords-and-the-topic-file)
 - [Telegram commands](#telegram-commands)
 - [Inline buttons](#inline-buttons)
 - [Message format](#message-format)
@@ -55,6 +65,7 @@ Prefer the terminal? See [Manual setup (developers)](#manual-setup-developers).
 - [Project layout](#project-layout)
 - [Configuration](#configuration)
 - [Manual setup (developers)](#manual-setup-developers)
+- [Updating](#updating)
 - [Local development](#local-development)
 - [Where data is stored](#where-data-is-stored)
 - [Free-plan budget](#free-plan-budget)
@@ -194,16 +205,17 @@ RF defaults live in `config/taxonomy.ts` and the other presets in `config/preset
 
 **Presets.** `/settings` → *Field* switches between **RF / radar** (the default below),
 **Machine learning**, **Biomedical** and **Blank** (start from nothing: `/export`, fill in,
-send it back). The search queries follow the active topic list: RF keeps its hand-tuned
-keywords and arXiv categories, other presets query their own anchor terms (plus a few
-fitting arXiv categories), and an imported list queries its anchor terms with no category
-filter. The tables below describe the RF preset; the others use the same structure with
-their own `include.*_core` sections.
+send it back). In every field the search queries come from the active topic list, so an
+edited or imported list changes what is fetched (see
+[how searching works](#how-searching-works)). Presets add a few fitting arXiv categories;
+a list imported on top of *Blank* searches its own terms only. The tables below describe the
+RF preset; the others use the same structure with their own `include.*_core` sections.
 
 **Sections and roles**
 
 | Section | Role |
 |---|---|
+| `include.keywords` | **Your own keywords.** Always searched; one match in the title or abstract delivers the paper (exclusions still apply) |
 | `include.radar_core` | Anchor — a match makes a paper eligible on its own |
 | `include.rf_microwave` | Anchor |
 | `include.antennas` | Anchor |
@@ -214,6 +226,7 @@ their own `include.*_core` sections.
 | `exclude.hard_title` | Reject immediately if found in the title |
 | `exclude.soft_abstract` | Penalty if found in the abstract (empty by default) |
 | `exclude.titles` | Reject if the title contains this fragment |
+| `search.extra` | Search-only words: used to find papers, never scored (RF: `antenna`, `microwave`, …) |
 
 **Scoring** (per paper)
 
@@ -224,6 +237,8 @@ per group:  min( best field weight of its matches  + 0.5 if ≥2 distinct terms 
 total    =  Σ group scores
             + 2.0  if a *_core section (radar_core in RF) matched in title or abstract
             − 3.0 × (soft negatives in abstract, capped at 6.0)
+keywords:   a match from include.keywords in title/abstract lifts the total to at least 5.0
+            (accept), also outside the field's arXiv categories, unless a soft penalty applies
 ```
 
 **Decisions**
@@ -249,6 +264,41 @@ be changed two ways:
 
 ---
 
+## Your keywords and the topic file
+
+The topic list is one plain text file. `/export` sends it to you with a short
+"how to edit" block at the top; send the edited `.txt` back to replace it. The bot replies
+with what changed, and new terms are searched first on the very next scan.
+
+The simplest file is just your keywords:
+
+```
+[include.keywords]
+graph neural network
+protein folding
+spin qubit
+```
+
+- One keyword or phrase per line. Capital letters and plurals don't matter.
+- Lines starting with `#` are notes and are ignored.
+- To keep papers out, add words under `[exclude.hard_title]` (in the title = rejected).
+- `/add keywords <phrase>` and `/remove keywords <phrase>` edit one line without a file.
+- `/reset confirm` restores your field's preset.
+
+Importing on top of a preset (RF, ML, Biomedical) keeps that field's arXiv categories; importing
+on top of *Blank* makes it a custom field that searches only your words.
+
+### How searching works
+
+Every term in `[include.keywords]`, the `include.*` sections and `[search.*]` is searched. Each
+request carries up to 20 terms, and a run makes at most 3 requests per source (free-plan
+budget). Small lists (up to 60 terms) are searched completely on every run. Longer lists are
+split: your keywords, terms added since the last run and the first terms of each section go
+into every run, and the rest rotate, so every term is searched at least every few runs.
+`/config` shows the exact cycle for your list.
+
+---
+
 ## Telegram commands
 
 Private chat only, and only for the bot's owner (plus any IDs in the optional
@@ -264,13 +314,15 @@ Private chat only, and only for the bot's owner (plus any IDs in the optional
 | `/report [days]` | Per-day history: fetched → relevant → delivered, plus per-source counts. Default 14, max 60. |
 | `/feedback` | 👍/👎 tallies, overall and broken down by decision and by matched group. |
 | `/topics [section]` | Show the topic list, or one section. |
-| `/add`, `/remove <section> <term>` | Add or remove one term, e.g. `/add include.ml_core world model`. |
-| `/config` | Term counts per section and the active field. |
-| `/export` | Send the current taxonomy as `taxonomy.txt`. |
+| `/add`, `/remove <section> <term>` | Add or remove one term, e.g. `/add keywords world model`. |
+| `/config` | Term counts per section, the active field and how often each term is searched. |
+| `/export` | Send the topic list as `topics.txt`, with editing instructions at the top. |
 | *(send a `.txt`)* | Import a taxonomy file: validated, diffed, and saved only if valid (≤ 200 KB). |
 | `/reset` | Restore the active field's preset list (asks for `/reset confirm`). |
 | `/recent [n]` | Re-send the last run's papers (default 5, max 10). Ignores the dedupe ledger. |
 | `/status` | Time of the last run, papers found per source, errors, and how many papers are tracked. |
+| `/update` | Check for a new version; **Update now** installs it into your GitHub copy (see [Updating](#updating)). |
+| `/version` | Show the running version. |
 | `/help` | The in-chat command list. |
 
 > The command **menu** shown by Telegram is stored server-side. Opening `/setup` publishes it
@@ -363,6 +415,7 @@ src/
     telegram.ts            Webhook, commands, onboarding, review cards, delivery
     settings_ui.ts         Onboarding and /settings screens (text + buttons)
     setup.ts               GET /setup page and GET / status page
+    update_ui.ts           /update, /version, GitHub connect, one-tap update screens
   services/
     arxiv.ts               arXiv Atom API (paginated)
     crossref.ts            Crossref (JATS stripping, entity decoding)
@@ -374,17 +427,25 @@ src/
     review.ts              Review-card build + candidate-term extraction
     history.ts             KV persistence: run logs, review queue, feedback
     settings.ts            Owner, claim codes, delivery target, schedule (KV)
-    query.ts               Search terms + arXiv categories from the active taxonomy
+    query.ts               Search chunks + rotation + arXiv categories from the active taxonomy
+    update.ts              Version check, bundle verification, update plan, GitHub commits
     telegram_api.ts        Low-level Telegram Bot API calls
+  version.ts               The running version (from package.json)
   utils/
     helpers.ts             Logger, fetchWithRetry, escaping, KV batching, formatting
 config/
   keywords.ts              Sources, windows, caps, retry/timeout constants
   taxonomy.ts              Default (RF) taxonomy + section roles
   presets.ts               ML, Biomedical and Blank presets + arXiv category policies
+scripts/
+  release-bundle.mjs       npm run release:bundle (maintainers)
+  bundle-lib.mjs           Builds the update bundle (shared with a test)
+update/
+  version.json, bundle.json, manifest.json   What installed bots download on /update
+CHANGELOG.md               Release notes shown in Telegram
 docs/
   SELECTION.md             The relevance-gate specification
-test/                      Vitest suites (scoring, taxonomy, review, history, auth, setup flow, presets) + real API fixtures
+test/                      Vitest suites (scoring, taxonomy, review, history, auth, setup flow, presets, updates) + real API fixtures
 wrangler.toml              Worker config (no secrets, no IDs: KV is provisioned on deploy)
 .dev.vars.example          The secrets the Deploy button asks for
 ```
@@ -472,6 +533,45 @@ the `[[kv_namespaces]]` block in your copy of `wrangler.toml`.
 
 ---
 
+## Updating
+
+**Deploy-button installs (most people).** The Deploy to Cloudflare button put a copy of the code
+in your GitHub account and linked it to Cloudflare *Workers Builds*, which redeploys your bot
+whenever that copy changes. Updating means writing the new version into your copy:
+
+1. The bot checks once a day and tells you when a new version is out (with what's new), or send
+   `/update` / tap **Settings → Check for updates**.
+2. Tap **Update now**. The first time, the bot asks you to connect GitHub: it gives you a link
+   to a pre-filled token page. Choose **Only select repositories**, pick your copy, generate,
+   and paste the token into the chat. The bot deletes that message immediately and keeps the
+   token only in your Cloudflare KV.
+3. The bot writes the new files in one commit and Cloudflare redeploys it. A minute or two
+   later it says "now running vX".
+
+What an update touches: only the files in the release. It never changes your `wrangler.toml`
+(your KV id and Worker name), `.dev.vars*` or `.github/`, and it only deletes files that an
+earlier release added, never files you added yourself. Each download is checked against a
+sha256 hash before anything is written. **Disconnect GitHub** is in `/settings`. Instead of
+pasting a token you can set the secrets `GITHUB_TOKEN` and `GITHUB_REPO` (`owner/repo`).
+
+**Terminal installs.** If your Worker isn't linked to a GitHub repo, `/update` still writes the
+new version to a connected repo, but nothing redeploys it. Run `git pull && npm run deploy` in
+your copy instead (or link the repo under your Worker's *Settings → Build*).
+
+**Maintainers: making a release.** Bump `version` in `package.json`, add a `## x.y.z — date`
+entry at the top of `CHANGELOG.md` (its bullets are what users see), then:
+
+```bash
+git add -A && npm run release:bundle && git add -A && npm test
+```
+
+`release:bundle` writes `update/bundle.json`, `update/version.json` and `update/manifest.json`;
+a test fails if they are stale. Push to `main` and installed bots see it on their next daily check.
+Changes to `wrangler.toml` can't be shipped (each user has their own): list them under a
+`### Manual wrangler steps` heading in the changelog entry and the bot shows them as a manual step.
+
+---
+
 ## Local development
 
 ```bash
@@ -525,6 +625,9 @@ persisted in `PAPER_KV`:
 | `fb_agg` | Feedback rollup: totals, by decision, by group, last 100 votes | 60 days |
 | `undo:<tag>` | A pending taxonomy undo from a review card | 7 days |
 | `cooldown:<userId>` | Per-user command cooldown | minutes |
+| `query:state` | Search rotation cursor + the terms known at the last run (new terms go first) | — |
+| `secret:github_connection` | GitHub token + repo for `/update` (only if you connected; never exported) | — |
+| `update:notified`, `update:pending` | Last version you were told about; an update waiting for its redeploy | 180 / 7 days |
 
 Read them back with `/report`, `/review` and `/feedback` — you never have to open the
 dashboard. Writes are cheap: a handful of KV writes per run (dedupe marks are batched into
@@ -536,8 +639,9 @@ one pass), plus one per vote.
 
 The Worker is written to live inside the free tier:
 
-- **≤ 50 subrequests per invocation** — sequential fetching, one search per source (at most
-  20 OR-ed terms), and a per-run send cap (45 for cron, 10 for manual).
+- **≤ 50 subrequests per invocation** — sequential fetching, at most 3 searches per source
+  (20 OR-ed terms each; arXiv ≤ 5 pages in total), one update check a day, and a per-run send
+  cap (38 for cron, 10 for manual).
 - **Cron every 30 min** — 48 ticks a day; a tick that is not due reads one KV key and stops.
 - **KV writes** — batched (dedupe marks are written in one pass), not one call per paper.
 - **CPU** — the gate scores at most `MAX_SCORED_PAPERS` (400) papers per run.
@@ -553,6 +657,9 @@ The Worker is written to live inside the free tier:
   and in your git-ignored `.dev.vars`. `wrangler.toml` is committed and holds none.
 - The owner is set by a single-use, expiring claim code compared in constant time.
 - Every protected route fails closed when its secret is missing.
+- The optional GitHub token for `/update` is stored only in your KV, deleted from the chat as
+  soon as it is pasted, never logged or exported, and should be fine-grained to one repository
+  with *Contents: read and write*.
 - Found a vulnerability? See [SECURITY.md](SECURITY.md).
 
 ---
@@ -570,6 +677,8 @@ The Worker is written to live inside the free tier:
 | Channel not detected | Bot added by someone else, or without admin rights | Add it yourself, as an admin with *Post messages* |
 | Digest at the wrong time | Offset or hour | `/settings` → Time |
 | `/fetch` always `401` | `RUN_TOKEN` unset or < 16 chars | Optional: set a longer `RUN_TOKEN` to enable it |
+| `/update` says it updated, but the version doesn't change | Worker not linked to the GitHub copy, or the build failed | Cloudflare → your Worker → *Deployments*; terminal installs: `git pull && npm run deploy` |
+| A paper with my keyword wasn't sent | Keyword not under `[include.keywords]`, or an exclusion matched | `/export` and check the file; `/review` shows near misses |
 | Menu shows stale commands | Telegram stores the menu server-side | `POST /setup-commands` after changing the list |
 | `/scan` returns no report | HTTP invocation killed mid-run | It is budgeted now; check `/status` for what completed |
 | Abstract shows stray tags | Source returned double-encoded JATS/HTML | Handled in `crossref.ts` / `ieee.ts` cleaning |
@@ -615,6 +724,10 @@ Paper Sift یک ربات تلگرامی است که روی Cloudflare Workers (�
 ۳) آدرس `https://<your-worker>.workers.dev/setup` را باز کنید و Open in Telegram را بزنید.
 ۴) به سه سؤال با دکمه جواب دهید (حوزه، مقصد ارسال، ساعت روزانه) و Run first scan را بزنید.
 بلافاصله بعد از دیپلوی ربات را تصاحب کنید؛ تا آن موقع هر کس صفحه‌ی `/setup` را زودتر باز کند می‌تواند مالک شود.
+
+**کلیدواژه‌های خودتان:** با `/export` فایل `.txt` فهرست را بگیرید، کلیدواژه‌هایتان را زیر `[include.keywords]` (هر کدام در یک خط) بنویسید و فایل را برای ربات بفرستید. این کلمات در هر جست‌وجو استفاده می‌شوند و مقاله‌ای که یکی از آن‌ها را در عنوان یا چکیده داشته باشد فرستاده می‌شود.
+
+**به‌روزرسانی:** وقتی نسخه‌ی تازه بیاید ربات خبر می‌دهد؛ دکمه‌ی Update now (یا `/update`) را بزنید. بار اول یک توکن GitHub محدود به همان مخزن می‌خواهد (ربات پیام توکن را فوراً پاک می‌کند)، بعد خودش کد را در نسخه‌ی GitHub شما به‌روز می‌کند و Cloudflare دوباره دیپلوی می‌کند. فایل `wrangler.toml` شما هرگز تغییر نمی‌کند.
 
 دستورهای اصلی در چت خصوصی: `/settings` (حوزه، مقصد، ساعت)، `/scan` (اجرای فوری)،
 `/review` (مرور مقالات مرزی با 👍/👎)، `/report`، `/feedback`، `/status` و `/help`.

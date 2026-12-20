@@ -7,16 +7,19 @@ import { fetchFromSemanticScholar } from "./services/semantic_scholar";
 import { fetchFromCrossref } from "./services/crossref";
 import { fetchFromIEEE } from "./services/ieee";
 import { loadTaxonomy, anchorTermCount } from "./services/taxonomy";
-import { buildFetchPlan } from "./services/query";
+import { buildFetchPlan, loadQueryState, saveQueryState } from "./services/query";
 import {
   loadSettings,
   resolveDeliveryTarget,
   isDue,
   isDueHour,
   SCHEDULE_GUARD_KEY,
+  operatorIds,
 } from "./services/settings";
 import { categoryPolicyFor } from "../config/presets";
 import { handleSetupPage, rootPage } from "./handlers/setup";
+import { checkPendingUpdate, notifyIfUpdateAvailable } from "./handlers/update_ui";
+import { VERSION } from "./version";
 import { compileTaxonomy, scorePaper, countDecisions, isSendable } from "./services/relevance";
 import {
   saveReviewList,
@@ -53,6 +56,7 @@ import {
   MANUAL_RUN_BUDGET_MS,
   MAX_SCORED_PAPERS,
   REVIEW_LIST_CAP,
+  ARXIV_MAX_PAGES,
 } from "../config/keywords";
 import type { ExecutionContext } from "@cloudflare/workers-types";
 
@@ -160,16 +164,31 @@ async function fetchAndSendPapers(
     logger.warn("No delivery target: claim the bot on /setup first");
     return emptyResult("No owner or channel yet: open /setup on the Worker and claim the bot");
   }
-  const plan = buildFetchPlan(taxonomy, settings.field);
-  logger.info(`Field: ${settings.field || "rf (default)"} · ${plan.keywords.length} query terms · ${plan.categories.length} arXiv categories · delivering to ${target.kind}`);
+  const queryState = await loadQueryState(env);
+  const plan = buildFetchPlan(taxonomy, settings.field, queryState);
+  logger.info(
+    `Field: ${settings.field || "rf (default)"} · ${plan.chunks.length} query chunk(s), ${plan.keywords.length} of ${plan.totalTerms} terms this run · ` +
+    `${plan.categories.length} arXiv categories · delivering to ${target.kind}`
+  );
 
-  const fetchOptions = {
-    keywords: plan.keywords,
-    categories: plan.categories,
-    fromDate,
-    toDate,
-    maxResults: 200,
-  };
+  // One request per chunk per source (see services/query.ts for the budget).
+  // arXiv: the first chunk carries the field's categories and gets most of the pages.
+  const n = plan.chunks.length;
+  const otherPages = n >= 3 ? 1 : 2;
+  const firstPages = n <= 1 ? ARXIV_MAX_PAGES : Math.max(1, ARXIV_MAX_PAGES - otherPages * (n - 1));
+  const optionsFor = (sourceName: string) =>
+    plan.chunks
+      .map((chunk, i) => ({
+        keywords: chunk,
+        categories: i === 0 ? plan.categories : [],
+        fromDate,
+        toDate,
+        maxResults: 200,
+        maxPages: i === 0 ? firstPages : otherPages,
+      }))
+      // Semantic Scholar is rate limited and IEEE/OpenAlex are single-request
+      // sources: they get the priority chunk only.
+      .slice(0, sourceName === "Crossref" || sourceName === "arXiv" ? n : 1);
 
   const allPapers: Paper[] = [];
   const sourceStatuses: SourceRunStatus[] = [];
@@ -240,13 +259,18 @@ async function fetchAndSendPapers(
     }
 
     try {
-      const { name, result } = await fetchSource(
-        source.name,
-        source.fetcher,
-        fetchOptions,
-        logger,
-        source.apiKey
-      );
+      const name = source.name;
+      const result: SourceResult = { source: name, papers: [], errors: [] };
+      const requests = optionsFor(name);
+      for (let r = 0; r < requests.length; r++) {
+        if (r > 0 && fetchDeadline && Date.now() > fetchDeadline) {
+          result.errors.push(`skipped ${requests.length - r} query chunk(s): time budget`);
+          break;
+        }
+        const part = await fetchSource(name, source.fetcher, requests[r], logger, source.apiKey);
+        result.papers.push(...part.result.papers);
+        result.errors.push(...part.result.errors);
+      }
 
       papersFound += result.papers.length;
       allPapers.push(...result.papers);
@@ -264,7 +288,7 @@ async function fetchAndSendPapers(
         timestamp: new Date().toISOString(),
       });
 
-      logger.info(`${name} returned ${result.papers.length} papers`);
+      logger.info(`${name} returned ${result.papers.length} papers from ${requests.length} request(s)`);
 
     } catch (e) {
       const errorMsg = `${source.name} fetch failed: ${e}`;
@@ -285,6 +309,10 @@ async function fetchAndSendPapers(
       await sleep(opts.sourceDelayMs ?? SOURCE_DELAY_MS);
     }
   }
+
+  // Advance the rotation and remember which terms exist, so terms added later are
+  // searched first on the next run.
+  await saveQueryState(env, plan.nextState);
 
   // Deduplicate across sources
   const uniquePapers = deduplicatePapers(allPapers);
@@ -525,7 +553,7 @@ export default {
       return new Response(JSON.stringify({
         status: "ok",
         timestamp: new Date().toISOString(),
-        version: "1.0.0"
+        version: VERSION
       }), { headers: { "Content-Type": "application/json" } });
     }
 
@@ -586,6 +614,8 @@ export default {
 
       // Read body FIRST before returning response
       const update = await request.json();
+      // After a one-click update: confirm "now running vX" once (one KV read when idle).
+      ctx.waitUntil(checkPendingUpdate(env, logger).catch(e => logger.warn(`pending-update check failed: ${e}`)));
       const promise = handleTelegramUpdate(env, update, logger, () =>
               fetchAndSendPapers(env, logger, {
                               maxPapers: MANUAL_MAX_PAPERS,
@@ -611,6 +641,8 @@ export default {
   // The cron fires every 30 minutes; the digest runs once a day at the owner's
   // chosen local hour (see /settings). A tick that is not due costs one KV read.
   async scheduled(event: ScheduledEvent, env: Env, _ctx: ExecutionContext): Promise<void> {
+    const logger = createLogger(env);
+    await checkPendingUpdate(env, logger).catch(e => logger.warn(`pending-update check failed: ${e}`));
     const settings = await loadSettings(env);
     if (!isDueHour(event.scheduledTime, settings)) return;
     const lastRunDate = await env.PAPER_KV.get(SCHEDULE_GUARD_KEY);
@@ -619,5 +651,8 @@ export default {
     // Mark the day first, so an overlapping tick cannot start a second run.
     await env.PAPER_KV.put(SCHEDULE_GUARD_KEY, localDate, { expirationTtl: 3 * 86400 });
     await runScheduledFetch(env, event.scheduledTime);
+    // Once a day, after the digest: one request to see whether a new version exists.
+    const ownerChat = operatorIds(env, settings.ownerId)[0];
+    await notifyIfUpdateAvailable(env, ownerChat, logger).catch(e => logger.warn(`update check failed: ${e}`));
   },
 };

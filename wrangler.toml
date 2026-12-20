@@ -30,3 +30,6 @@ LOG_LEVEL = "info"
 # Optional, legacy: a fixed channel (starts with -100). Normally you connect a
 # channel from /settings by adding the bot to it as an admin.
 # TELEGRAM_CHANNEL_ID = "<-100xxxxxxxxxx>"
+# Optional: where one-tap updates come from (defaults shown).
+# UPSTREAM_REPO = "mmd-kad/Paper-sift"
+# UPSTREAM_BRANCH = "main"

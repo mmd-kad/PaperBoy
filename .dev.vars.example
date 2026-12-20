@@ -11,3 +11,5 @@ TELEGRAM_BOT_TOKEN=
 #   IEEE_API_KEY              enables IEEE Xplore as a source
 #   RUN_TOKEN                 16+ random chars; enables the admin routes /fetch, /run-cron, /setup-commands
 #   TELEGRAM_WEBHOOK_SECRET   16+ random chars; overrides the secret derived from the bot token
+#   GITHUB_TOKEN + GITHUB_REPO  optional instead of pasting a token in Telegram for /update:
+#                             a fine-grained token with Contents read & write on your copy, and "owner/repo"

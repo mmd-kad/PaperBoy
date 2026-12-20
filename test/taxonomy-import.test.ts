@@ -57,13 +57,17 @@ describe("validateImportedTaxonomy", () => {
     const noAnchors = parseTaxonomy("[exclude.titles]\nsome title\n[include.conditional]\n5g\n");
     const result = validateImportedTaxonomy(noAnchors);
     expect(result.ok).toBe(false);
-    expect(result.reason).toContain("anchor");
+    expect(result.reason).toContain("No keywords found");
   });
 
-  it("refuses a suspiciously small taxonomy", () => {
-    const tiny = parseTaxonomy("[include.radar_core]\nradar\nfmcw\n");
-    const result = validateImportedTaxonomy(tiny);
+  it("accepts a short list of the owner's own keywords", () => {
+    const tiny = parseTaxonomy("[include.keywords]\ngraph neural network\nprotein folding\n");
+    expect(validateImportedTaxonomy(tiny).ok).toBe(true);
+  });
+
+  it("explains a file with no section headers in plain words", () => {
+    const result = validateImportedTaxonomy(parseTaxonomy("graph neural network\nprotein folding\n"));
     expect(result.ok).toBe(false);
-    expect(result.reason).toContain("looks wrong");
+    expect(result.reason).toContain("[include.keywords]");
   });
 });

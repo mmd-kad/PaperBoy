@@ -39,6 +39,8 @@ export interface FetchOptions {
   fromDate: string;  // ISO 8601
   toDate: string;    // ISO 8601
   maxResults?: number;
+  /** arXiv only: pages to read for this request (default ARXIV_MAX_PAGES). */
+  maxPages?: number;
 }
 
 export interface TelegramMessage {
@@ -71,6 +73,12 @@ export interface Env {
   SEMANTIC_SCHOLAR_API_KEY?: string;
   IEEE_API_KEY?: string;
   CONTACT_EMAIL?: string;
+  /** Where updates come from (default mmd-kad/Paper-sift, branch main). */
+  UPSTREAM_REPO?: string;
+  UPSTREAM_BRANCH?: string;
+  /** Optional alternative to pasting a token in Telegram: the owner's repo + a token for it. */
+  GITHUB_TOKEN?: string;
+  GITHUB_REPO?: string;
 }
 
 export interface ScheduledEvent {

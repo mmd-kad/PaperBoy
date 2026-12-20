@@ -23,5 +23,11 @@ You will get a reply as soon as possible.
   else got there first, delete the `config:settings` key in your KV namespace and claim again.
 - Only the owner (plus any IDs in the optional `AUTHORIZED_USER_IDS`) can use commands and
   buttons, and only the owner can connect a channel.
+- `/update` needs a GitHub token only if you use it. Make it fine-grained, limited to your
+  Paper Sift repository, with *Contents: read and write* and an expiry. The bot deletes the
+  pasted message at once, stores the token only in your KV (`secret:github_connection`),
+  never logs or exports it, and **Disconnect GitHub** in `/settings` removes it. Updates never
+  write `wrangler.toml`, `.dev.vars*` or `.github/`, only delete files an earlier release
+  added, and are refused if the downloaded bundle fails its sha256 check.
 - If the bot token leaks, revoke it in @BotFather (`/revoke`), update `TELEGRAM_BOT_TOKEN`,
   and open `/setup` again so the webhook uses the new derived secret.

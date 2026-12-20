@@ -26,7 +26,7 @@ export interface Settings {
   /** False until the owner has answered the first-run questions. */
   onboarded?: boolean;
   /** Set while the bot waits for a typed answer (e.g. "+3:30"). */
-  awaiting?: "offset";
+  awaiting?: "offset" | "github_token";
   updatedAt?: string;
 }
 

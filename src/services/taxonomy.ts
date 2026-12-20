@@ -6,6 +6,8 @@ import {
   SECTION_ORDER,
   SectionRole,
   roleForSection,
+  EXPORT_GUIDE,
+  EXPORT_GUIDE_MARKER,
 } from "../../config/taxonomy";
 
 export interface TaxonomySection {
@@ -96,8 +98,17 @@ export async function saveTaxonomy(env: any, t: Taxonomy): Promise<Taxonomy> {
 }
 
 /** Add a term to a section (creating the section if needed). */
-export function addTerm(t: Taxonomy, section: string, term: string): { ok: boolean; message: string; taxonomy: Taxonomy } {
+/** "keywords" -> "include.keywords"; "radar_core" -> "include.radar_core" when that exists. */
+export function resolveSectionName(t: Taxonomy, section: string): string {
   const name = section.trim().toLowerCase();
+  if (name.includes(".")) return name;
+  if (name === "keywords" || name === "keyword") return "include.keywords";
+  const match = Object.keys(t.sections).find(n => n.endsWith("." + name));
+  return match || name;
+}
+
+export function addTerm(t: Taxonomy, section: string, term: string): { ok: boolean; message: string; taxonomy: Taxonomy } {
+  const name = resolveSectionName(t, section);
   const value = term.trim().toLowerCase().replace(/\s+/g, " ");
   if (!value) return { ok: false, message: "Empty term.", taxonomy: t };
 
@@ -115,7 +126,7 @@ export function addTerm(t: Taxonomy, section: string, term: string): { ok: boole
 
 /** Remove a term from a section. */
 export function removeTerm(t: Taxonomy, section: string, term: string): { ok: boolean; message: string; taxonomy: Taxonomy } {
-  const name = section.trim().toLowerCase();
+  const name = resolveSectionName(t, section);
   const value = term.trim().toLowerCase().replace(/\s+/g, " ");
   const target = t.sections[name];
   if (!target) return { ok: false, message: "Unknown section [" + name + "].", taxonomy: t };
@@ -189,23 +200,42 @@ export function diffTaxonomy(before: Taxonomy, after: Taxonomy): TaxonomyDiff {
  */
 export function validateImportedTaxonomy(tax: Taxonomy): { ok: boolean; reason?: string } {
   const names = Object.keys(tax.sections);
-  if (names.length === 0) return { ok: false, reason: "No [section] headers found." };
-
-  const anchors = names.filter(n => roleForSection(n) === "anchor");
-  if (anchors.length === 0) {
-    return { ok: false, reason: "No include.* anchor section found — refusing to import." };
+  if (names.length === 0) {
+    return {
+      ok: false,
+      reason:
+        "No [section] headers found. Put your keywords under a line that says [include.keywords] (use /export to get a file to start from).",
+    };
   }
 
-  const total = Object.values(tax.sections).reduce((sum, s) => sum + s.terms.length, 0);
-  if (total < 10) {
-    return { ok: false, reason: `Only ${total} terms found — that looks wrong, so nothing was changed.` };
+  const includeTerms = Object.values(tax.sections)
+    .filter(s => s.role === "anchor" || s.role === "keyword")
+    .reduce((sum, s) => sum + s.terms.length, 0);
+  if (includeTerms === 0) {
+    return {
+      ok: false,
+      reason:
+        "No keywords found. Add at least one line under [include.keywords] (or another [include.…] section). Lines starting with # are ignored.",
+    };
   }
 
   return { ok: true };
 }
+
+/** The /export file: a plain-words editing guide on top, then the list itself. */
+export function exportTaxonomyText(t: Taxonomy): string {
+  const body = t.raw && t.raw.trim() ? t.raw : serializeTaxonomy(t);
+  if (body.includes(EXPORT_GUIDE_MARKER)) return body;
+  // Make sure the owner always sees where their own keywords go.
+  const withKeywords = /^\s*\[include\.keywords\]\s*$/im.test(body)
+    ? body
+    : "[include.keywords]\n# Your own keywords, one per line.\n\n" + body;
+  return EXPORT_GUIDE + "\n" + withKeywords;
+}
+
 /** Number of terms in anchor sections: zero means "no topics yet" (e.g. the blank preset). */
 export function anchorTermCount(t: Taxonomy): number {
   return Object.values(t.sections)
-    .filter(s => s.role === "anchor")
+    .filter(s => s.role === "anchor" || s.role === "keyword")
     .reduce((sum, s) => sum + s.terms.length, 0);
 }

@@ -159,7 +159,7 @@ export const SCAN_COOLDOWN_SECONDS = 120;
 // was able to push a manual run past the limit. The rest arrives on the next cron.
 export const MANUAL_MAX_PAPERS = 10;
 // Cron runs may send up to this many (Workers free plan: 50 subrequests/invocation).
-export const SCHEDULED_MAX_PAPERS = 45;
+export const SCHEDULED_MAX_PAPERS = 38; // leaves room for ≤9 search requests + the update check (50-subrequest free plan)
 // Abort a single HTTP attempt after this long so one hung source cannot stall a run.
 export const REQUEST_TIMEOUT_MS = 12000;
 // Total pipeline time allowed for an HTTP-triggered run, leaving headroom for the

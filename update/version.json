@@ -1,0 +1,13 @@
+{
+  "version": "1.1.0",
+  "released": "2026-12-20",
+  "notes": [
+    "Your own keywords now drive the search: put them under [include.keywords] in the topic file (/export, edit, send back). They are searched on every scan, and one mention in a title or abstract is enough.",
+    "Every term in your topic list is now searched (long lists rotate over a few days), and newly added terms are searched on the very next scan.",
+    "The exported topic file explains how to edit it, and short keyword-only files import fine.",
+    "One-tap updates: /update (or Settings → Check for updates) installs new versions into your own GitHub copy, and Cloudflare redeploys the bot by itself.",
+    "New /version command."
+  ],
+  "bundle": "update/bundle.json",
+  "sha256": "73c78ca117258f434d93d92e9d8a773109c81b8ff32030ad20db3ed17d505b6f"
+}

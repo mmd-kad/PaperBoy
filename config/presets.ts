@@ -3,7 +3,7 @@
 // replaces the stored taxonomy; after that it can be edited like any other.
 
 import { DEFAULT_TAXONOMY } from "./taxonomy";
-import { ARXIV_CATEGORIES, ALL_KEYWORDS } from "./keywords";
+import { ARXIV_CATEGORIES } from "./keywords";
 
 export type PresetId = "rf" | "ml" | "biomedical" | "blank";
 /** "custom" = a taxonomy the owner imported themselves. */
@@ -23,8 +23,6 @@ export interface Preset {
   text: string;
   /** arXiv categories OR-ed into the arXiv query (empty = keyword-only search). */
   arxivCategories: string[];
-  /** Fixed query keywords; when absent they are derived from the taxonomy anchors. */
-  queryKeywords?: string[];
   /** arXiv category gate used by the relevance scorer (null = no category gate). */
   categoryPolicy: CategoryPolicy | null;
 }
@@ -55,6 +53,10 @@ const ML_TAXONOMY = `# Machine learning relevance taxonomy
 # exclude.hard_title    reject if found in the title
 # exclude.soft_abstract penalty if found in the abstract
 # exclude.titles        reject if the title contains this text
+
+[include.keywords]
+# Your own keywords, one per line. Always searched first; a paper that mentions
+# one of them in its title or abstract is delivered. Empty by default.
 
 [include.ml_core]
 machine learning
@@ -186,6 +188,10 @@ const BIOMEDICAL_TAXONOMY = `# Biomedical engineering relevance taxonomy
 # exclude.soft_abstract penalty if found in the abstract
 # exclude.titles        reject if the title contains this text
 
+[include.keywords]
+# Your own keywords, one per line. Always searched first; a paper that mentions
+# one of them in its title or abstract is delivered. Empty by default.
+
 [include.biomed_core]
 biomedical engineering
 biomedical signal
@@ -296,6 +302,7 @@ export const BLANK_TAXONOMY = `# Paper Sift relevance taxonomy (blank)
 # Lines starting with # are comments. Section headers are in [brackets];
 # one term per line.
 #
+# include.keywords      YOUR keywords: always searched; one match in title/abstract delivers
 # include.<name>        specific anchors (a match makes the paper relevant on its own).
 #                       A section whose name ends in _core also earns a bonus.
 # include.weak_anchor   ambiguous across fields; only counts with a context term present
@@ -305,6 +312,12 @@ export const BLANK_TAXONOMY = `# Paper Sift relevance taxonomy (blank)
 # exclude.soft_abstract penalty if found in the abstract
 # exclude.titles        reject if the title contains this text
 
+[include.keywords]
+# The simplest start: list your keywords here, one per line, e.g.
+#   graph neural network
+#   protein folding
+# A paper that mentions one of them in its title or abstract is delivered.
+
 [include.core]
 
 [include.weak_anchor]
@@ -312,6 +325,9 @@ export const BLANK_TAXONOMY = `# Paper Sift relevance taxonomy (blank)
 [include.conditional]
 
 [context.field]
+
+[search.extra]
+# Extra words used only to find papers; a match alone does not make a paper relevant.
 
 [exclude.hard_title]
 
@@ -327,7 +343,6 @@ export const PRESETS: Record<PresetId, Preset> = {
     description: "Radar, antennas, RF circuits and electromagnetics",
     text: DEFAULT_TAXONOMY,
     arxivCategories: ARXIV_CATEGORIES,
-    queryKeywords: ALL_KEYWORDS,
     categoryPolicy: RF_CATEGORY_POLICY,
   },
   ml: {

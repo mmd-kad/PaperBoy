@@ -34,6 +34,7 @@ import {
   addTerm,
   removeTerm,
   serializeTaxonomy,
+  exportTaxonomyText,
   sectionCounts,
   orderedSectionNames,
   defaultTaxonomy,
@@ -68,6 +69,7 @@ import {
   ORIGIN_KEY,
 } from "../services/settings";
 import { PRESETS, isPresetId, PresetId } from "../../config/presets";
+import { buildFetchPlan, loadQueryState, describeCoverage } from "../services/query";
 import { TAXONOMY_KEY, DEFAULT_TAXONOMY } from "../../config/taxonomy";
 import {
   nextOnboardingStep,
@@ -83,6 +85,14 @@ import {
 } from "./settings_ui";
 
 export { parseAuthorizedUserIds };
+import {
+  showUpdateCheck,
+  versionText,
+  handleTokenMessage,
+  handleUpdateCallback,
+  updateMenuRows,
+} from "./update_ui";
+import { looksLikeGitHubToken, redactSecrets } from "../services/update";
 
 /**
  * Operators allowed to use commands and buttons: the owner who claimed the bot
@@ -122,6 +132,8 @@ const BOT_COMMANDS: BotCommand[] = [
   { command: "import", description: "Send a .txt taxonomy file to replace the current one" },
   { command: "recent", description: "Re-post papers from last run (default 5, max 10)" },
   { command: "status", description: "Show last run status and statistics" },
+  { command: "update", description: "Check for a new Paper Sift version and update in one tap" },
+  { command: "version", description: "Show the running version" },
   { command: "help", description: "Show available commands" },
 ];
 
@@ -483,6 +495,7 @@ async function sendNextOnboardingScreen(env: Env, chatId: number, settings: Sett
 
 async function showSettingsMenu(env: Env, chatId: number, settings: Settings, logger: Logger, note = "", edit?: { messageId: number }): Promise<void> {
   const screen = settingsMenu(settings, resolveDeliveryTarget(settings, env), note);
+  screen.keyboard.inline_keyboard.push(...(await updateMenuRows(env)));
   if (edit) await editMessage(env, chatId, edit.messageId, screen.text, screen.keyboard, logger);
   else await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, screen.text, logger, screen.keyboard);
 }
@@ -733,7 +746,14 @@ async function handleTaxonomyCommand(env: Env, chatId: number, text: string, set
 
   if (command === "/export") {
     const taxonomy = await loadTaxonomy(env);
-    await sendDocument(env, chatId, "taxonomy.txt", taxonomy.raw, "Edit this file and send it back to import it.", logger);
+    await sendDocument(
+      env,
+      chatId,
+      "topics.txt",
+      exportTaxonomyText(taxonomy),
+      "Your topic list. Add your keywords under [include.keywords] (instructions at the top of the file), save it, and send the .txt back to me.",
+      logger
+    );
     return true;
   }
 
@@ -760,7 +780,7 @@ async function handleTaxonomyCommand(env: Env, chatId: number, text: string, set
     const [section, ...rest] = args.split(/\s+/);
     const term = rest.join(" ");
     if (!section || !term) {
-      await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, `Usage: ${command} &lt;section&gt; &lt;term&gt;\nExample: ${command} include.ml_core world model`, logger);
+      await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, `Usage: ${command} &lt;section&gt; &lt;term&gt;\nExample: ${command} keywords graph neural network\n\nOr use /export, edit the file and send it back.`, logger);
       return true;
     }
     const taxonomy = await loadTaxonomy(env);
@@ -775,6 +795,7 @@ async function handleTaxonomyCommand(env: Env, chatId: number, text: string, set
     let msg = "\u{1F9FE} <b>Taxonomy</b>\n";
     for (const s of sectionCounts(taxonomy)) msg += `• ${escapeHtml(s.name)} (${s.role}): ${s.count}\n`;
     msg += `\n<b>Field:</b> ${escapeHtml(settings.field || "rf (default)")}`;
+    msg += `\n<b>Search:</b> ${escapeHtml(describeCoverage(buildFetchPlan(taxonomy, settings.field, await loadQueryState(env))))}`;
     await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, msg, logger);
     return true;
   }
@@ -822,6 +843,7 @@ async function handleCallbackQuery(
     return new Response("OK");
   }
   if (parts[0] === "s") return handleSettingsCallback(env, query, parts, settings, logger, fetchAndSendPapers);
+  if (parts[0] === "u") return handleUpdateCallback(env, query, parts, settings, logger);
 
   if (parts[0] === "rc") return renderReviewCard(env, query, Number(parts[1]), logger);
   if (parts[0] === "rv") return voteReviewCard(env, query, parts[1] === "1", Number(parts[2]), logger);
@@ -988,7 +1010,7 @@ async function handleUpdateInner(
   const username = message.from?.username || "unknown";
 
   logger.info(
-    `Received ${message.document ? "document" : "message"} from @${username} (${userId}): ${text || message.document?.file_name || ""}`
+    `Received ${message.document ? "document" : "message"} from @${username} (${userId}): ${redactSecrets(text || message.document?.file_name || "")}`
   );
 
   // Only respond to commands in private chat from authorized users
@@ -1004,6 +1026,22 @@ async function handleUpdateInner(
 
   if (!isPrivateChat || !authorized) {
     logger.warn(`Ignored: private=${isPrivateChat}, authorized=${authorized}, userId=${userId}`);
+    return new Response("OK");
+  }
+
+  // A pasted GitHub token (asked for by "Update now"). Handled even if the bot was not
+  // waiting for one, so a token never sits in the chat.
+  if (text && !text.startsWith("/") && (settings.awaiting === "github_token" || looksLikeGitHubToken(text))) {
+    await handleTokenMessage(env, message, logger);
+    return new Response("OK");
+  }
+
+  if (text === "/update" || text.startsWith("/update@")) {
+    await showUpdateCheck(env, chatId, logger);
+    return new Response("OK");
+  }
+  if (text === "/version" || text.startsWith("/version@")) {
+    await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, versionText(env), logger);
     return new Response("OK");
   }
 
@@ -1070,11 +1108,15 @@ async function handleUpdateInner(
 
     const before = await loadTaxonomy(env);
     const saved = await saveTaxonomy(env, imported);
-    // An imported file is the owner's own field: search with its terms, no category gate.
-    await updateSettings(env, { field: "custom" });
+    // Searches always follow the imported terms. A preset field (RF/ML/Biomedical) keeps
+    // its arXiv categories, since an edited export is still that field; a list imported
+    // on top of Blank (or no field) becomes "custom": its terms only, no category gate.
+    if (settings.field === "blank") await updateSettings(env, { field: "custom" });
     const diff = diffTaxonomy(before, saved);
 
-    let msg = "\u2705 <b>Taxonomy imported</b>\n";
+    let msg = "\u2705 <b>Topic list updated</b>\n";
+    const ownKeywords = saved.sections["include.keywords"]?.terms.length ?? 0;
+    if (ownKeywords > 0) msg += `<b>Your keywords:</b> ${ownKeywords} — searched on every scan.\n`;
     msg += `<b>Terms:</b> ${diff.termCount} (was ${diff.previousTermCount}) \u00B7 <b>sections:</b> ${Object.keys(saved.sections).length}\n`;
 
     if (diff.sectionsAdded.length > 0) {
@@ -1096,7 +1138,7 @@ async function handleUpdateInner(
     if (diff.added.length === 0 && diff.removed.length === 0) {
       msg += "\n<i>No term changes — the file matched what was already stored.</i>";
     }
-    msg += "\n\n<i>Applies from the next run. /reset confirm restores the defaults.</i>";
+    msg += "\n\n<i>New terms are searched first on the next scan (/scan to run one now). /reset confirm restores the preset.</i>";
 
     await sendChunked(env, chatId, msg, logger);
     logger.info(
@@ -1378,7 +1420,7 @@ async function handleUpdateInner(
     return new Response("OK");
   }
 
-  if (text === "/help" || text === "/help@rf_paper_digest_bot") {
+  if (text === "/help" || text.startsWith("/help@")) {
     const helpMsg = "\u{1F916} <b>Paper Sift Commands</b>\n\n" +
       "/scan - Scan now: query the sources and deliver new papers.\n" +
       "/settings - Field, where papers go (this chat or a channel), daily time.\n" +
@@ -1386,11 +1428,13 @@ async function handleUpdateInner(
       "/report [days] - Run history: fetched -> relevant -> sent (default 14 days).\n" +
       "/feedback - Tally of the 👍/👎 buttons under delivered papers.\n" +
       "/topics [section] - Show the topic list.\n" +
-      "/add, /remove <section> <term> - Edit one term.\n" +
-      "/export - Get the topic list as a .txt; send a .txt back to import it.\n" +
+      "/export - Get your topic list as a .txt. Add your own keywords under [include.keywords], then send the file back.\n" +
+      "/add, /remove <section> <term> - Edit one term, e.g. /add keywords graph neural network.\n" +
       "/reset - Restore your field's preset topic list.\n" +
       "/recent [n] - Re-send papers from the last run (default 5, max 10).\n" +
       "/status - Last run time, papers per source, errors.\n" +
+      "/update - Check for a new version and update in one tap.\n" +
+      "/version - Show the running version.\n" +
       "/help - Show this message.\n\n" +
       "A digest runs automatically once a day at the time set in /settings.\n" +
       "Tap 👍/👎 under any paper — votes are kept for two weeks so thresholds can be tuned.";
