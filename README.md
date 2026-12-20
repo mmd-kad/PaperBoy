@@ -2,6 +2,10 @@
 
 *Formerly Paper Sift.*
 
+<p align="center">
+  <img src="docs/media/demo.gif" width="360" alt="Paperboy delivering new papers in Telegram">
+</p>
+
 A self-hosted Telegram bot that watches the research literature, filters out the noise with
 a configurable relevance model, and sends the genuinely relevant new papers to your chat or
 channel on your schedule — every day, twice a day or once a week. It ships with ready-made topic lists for **RF / microwave / radar**,

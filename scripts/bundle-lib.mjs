@@ -16,6 +16,8 @@ export function isManagedPath(path) {
   if (path.startsWith("update/")) return false;
   // The installer is a separate Worker; installed bots never need it.
   if (path.startsWith("installer/")) return false;
+  // README images and other media: binary, not needed to run the bot.
+  if (path.startsWith("docs/media/")) return false;
   return true;
 }
 
