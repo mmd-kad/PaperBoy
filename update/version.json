@@ -10,7 +10,7 @@
     "Faster and lighter searches: Crossref now returns only papers with abstracts, and only the fields the bot uses."
   ],
   "bundle": "update/bundle.json",
-  "sha256": "fc4c615890faa026752ee4227d996d4e51f30972bf351838e707674e0c998f8b",
+  "sha256": "d4414fe10225a3206a032a5444862a028c5d32e4a66d25a27dff5fd38cbf589e",
   "worker": "update/worker.js",
   "worker_sha256": "e58f4871310fc4cbe92e720529574f29e448be4634e032bb593dc1e99c956389",
   "main_module": "worker.js",

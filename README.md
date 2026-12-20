@@ -3,7 +3,7 @@
 *Formerly Paper Sift.*
 
 <p align="center">
-  <img src="docs/media/demo.gif" width="360" alt="Paperboy delivering new papers in Telegram">
+  <img src="docs/demo.gif" width="360" alt="Paperboy delivering new papers in Telegram">
 </p>
 
 A self-hosted Telegram bot that watches the research literature, filters out the noise with
