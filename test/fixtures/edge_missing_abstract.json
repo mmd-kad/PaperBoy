@@ -1,0 +1,30 @@
+{
+  "feed": {
+    "entry": [
+      {
+        "id": "http://arxiv.org/abs/2401.77777v1",
+        "title": "Paper Without Abstract",
+        "published": "2024-01-20T12:00:00Z",
+        "author": [
+          {
+            "name": "No, Abstract"
+          }
+        ],
+        "link": [
+          {
+            "href": "http://arxiv.org/abs/2401.77777v1",
+            "rel": "alternate"
+          }
+        ],
+        "arxiv:primary_category": {
+          "term": "eess.SP"
+        },
+        "category": [
+          {
+            "term": "eess.SP"
+          }
+        ]
+      }
+    ]
+  }
+}

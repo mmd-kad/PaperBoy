@@ -1,0 +1,38 @@
+{
+  "name": "papersift",
+  "version": "1.0.0",
+  "description": "Self-hosted Telegram paper digest: fetches new papers, filters them with an editable relevance taxonomy, posts the relevant ones to a channel. Runs on Cloudflare Workers (free plan).",
+  "main": "src/index.ts",
+  "scripts": {
+    "dev": "wrangler dev --test-scheduled",
+    "deploy": "wrangler deploy",
+    "deploy:dry": "wrangler deploy --dry-run",
+    "tail": "wrangler tail",
+    "kv:create": "wrangler kv namespace create PAPER_KV",
+    "kv:create:preview": "wrangler kv namespace create PAPER_KV --preview",
+    "secret:bot": "wrangler secret put TELEGRAM_BOT_TOKEN",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "keywords": [
+    "cloudflare-workers",
+    "telegram-bot",
+    "arxiv",
+    "crossref",
+    "semantic-scholar",
+    "research-papers",
+    "paper-digest"
+  ],
+  "author": "mmd-kad",
+  "license": "MIT",
+  "private": true,
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261103.1",
+    "typescript": "^5.6.0",
+    "vitest": "^2.1.0",
+    "wrangler": "^4.157.0"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

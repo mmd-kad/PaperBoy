@@ -1,0 +1,27 @@
+{
+  "data": [
+    {
+      "paperId": "abc123def456",
+      "title": "Terahertz Metasurface Antenna Design for 6G Communications",
+      "abstract": "We present a novel metasurface antenna operating at 0.3 THz for 6G communication systems. The design achieves 15 dBi gain with 3 dB bandwidth of 20 GHz. This enables high-data-rate links beyond 100 Gbps.",
+      "year": 2024,
+      "publicationDate": "2024-01-12",
+      "authors": [
+        {
+          "name": "Kim, Min-jun"
+        },
+        {
+          "name": "Park, Ji-hoon"
+        }
+      ],
+      "url": "https://www.semanticscholar.org/paper/abc123def456",
+      "venue": "Nature Electronics",
+      "externalIds": {
+        "DOI": "10.1038/s41928-024-01234-5",
+        "ArXiv": "2401.12347"
+      }
+    }
+  ],
+  "total": 1,
+  "next": "cursor123"
+}

@@ -1,0 +1,82 @@
+{
+  "status": "ok",
+  "message-type": "work-list",
+  "message-version": "1.0.0",
+  "message": {
+    "items": [
+      {
+        "DOI": "10.1109/ACCESS.2024.1234567",
+        "title": [
+          "Phased Array Beamforming Optimization Using Machine Learning & AI"
+        ],
+        "author": [
+          {
+            "given": "Robert",
+            "family": "Johnson"
+          },
+          {
+            "given": "Sarah",
+            "family": "Williams"
+          }
+        ],
+        "published-online": {
+          "date-parts": [
+            [
+              2024,
+              1,
+              8
+            ]
+          ]
+        },
+        "published-print": {
+          "date-parts": [
+            [
+              2024,
+              1,
+              15
+            ]
+          ]
+        },
+        "container-title": [
+          "IEEE Access"
+        ],
+        "ISSN": [
+          "2169-3536"
+        ],
+        "abstract": "<jats:p>This paper investigates <jats:bold>phased array beamforming</jats:bold> optimization using <jats:italic>machine learning</jats:italic> techniques. We propose a neural network approach that reduces sidelobe levels by <jats:bold>15 dB</jats:bold> compared to conventional methods. The <jats:underline>results</jats:underline> demonstrate <1&deg; pointing accuracy at 28 GHz.</jats:p>",
+        "URL": "https://doi.org/10.1109/ACCESS.2024.1234567",
+        "type": "journal-article"
+      },
+      {
+        "DOI": "10.1109/TAP.2024.1234568",
+        "title": [
+          "Sub-THz Waveguide Components for 6G Front-Ends"
+        ],
+        "author": [
+          {
+            "given": "Michael",
+            "family": "Brown"
+          }
+        ],
+        "published-online": {
+          "date-parts": [
+            [
+              2024,
+              1,
+              5
+            ]
+          ]
+        },
+        "container-title": [
+          "IEEE Transactions on Antennas and Propagation"
+        ],
+        "abstract": "<jats:p>We present novel waveguide components operating at 140 GHz. The design includes a <jats:bold>90&deg; E-plane bend</jats:bold> with insertion loss <0.5 dB and a magic-T with isolation >25 dB.</jats:p>",
+        "URL": "https://doi.org/10.1109/TAP.2024.1234568"
+      }
+    ],
+    "items-per-page": 20,
+    "query": {
+      "search-terms": "radar microwave"
+    }
+  }
+}

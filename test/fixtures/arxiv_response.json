@@ -1,0 +1,80 @@
+{
+  "feed": {
+    "entry": [
+      {
+        "id": "http://arxiv.org/abs/2401.12345v1",
+        "title": "FMCW Radar Signal Processing for Automotive Applications & 5G Integration",
+        "summary": "This paper presents a novel FMCW radar signal processing technique for automotive applications. The approach leverages mmWave radar and 5G integration for improved target detection. We demonstrate <30% improvement in range resolution.",
+        "published": "2024-01-15T10:30:00Z",
+        "updated": "2024-01-15T10:30:00Z",
+        "author": [
+          {
+            "name": "Smith, John"
+          },
+          {
+            "name": "Doe, Jane"
+          },
+          {
+            "name": "Brown, Bob"
+          }
+        ],
+        "link": [
+          {
+            "href": "http://arxiv.org/abs/2401.12345v1",
+            "rel": "alternate",
+            "type": "text/html"
+          },
+          {
+            "href": "http://arxiv.org/pdf/2401.12345v1.pdf",
+            "rel": "related",
+            "type": "application/pdf"
+          }
+        ],
+        "arxiv:primary_category": {
+          "term": "eess.SP"
+        },
+        "category": [
+          {
+            "term": "eess.SP"
+          },
+          {
+            "term": "cs.IT"
+          }
+        ]
+      },
+      {
+        "id": "http://arxiv.org/abs/2401.12346v1",
+        "title": "MIMO Phased Array Beamforming at 28 GHz for 6G Communications",
+        "summary": "We present a 28 GHz MIMO phased array with analog beamforming for 6G systems. The array achieves 64-beam coverage with <2 dB loss.",
+        "published": "2024-01-14T15:45:00Z",
+        "updated": "2024-01-14T15:45:00Z",
+        "author": [
+          {
+            "name": "Wilson, Alice"
+          },
+          {
+            "name": "Taylor, Mark"
+          }
+        ],
+        "link": [
+          {
+            "href": "http://arxiv.org/abs/2401.12346v1",
+            "rel": "alternate",
+            "type": "text/html"
+          }
+        ],
+        "arxiv:primary_category": {
+          "term": "eess.SP"
+        },
+        "category": [
+          {
+            "term": "eess.SP"
+          }
+        ]
+      }
+    ],
+    "opensearch:totalResults": "2",
+    "opensearch:startIndex": "0",
+    "opensearch:itemsPerPage": "50"
+  }
+}

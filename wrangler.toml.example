@@ -1,0 +1,32 @@
+# Copy this file to wrangler.toml and fill in your own values.
+# wrangler.toml is git-ignored so your IDs never end up in a commit.
+# Secrets are NOT set here: use `npx wrangler secret put <NAME>` (see README).
+
+name = "papersift"
+main = "src/index.ts"
+compatibility_date = "2024-11-01"
+compatibility_flags = ["nodejs_compat"]
+
+# KV namespace: create it with `npx wrangler kv namespace create PAPER_KV`
+# (and again with --preview), then paste the returned ids below.
+[[kv_namespaces]]
+binding = "PAPER_KV"
+id = "<your-kv-namespace-id>"
+preview_id = "<your-kv-preview-id>"
+
+# Daily run, in UTC. "30 2 * * *" = 02:30 UTC. Change to suit your timezone.
+[triggers]
+crons = ["30 2 * * *"]
+
+# Workers Logs: lets `wrangler tail` and the dashboard show log lines.
+[observability]
+enabled = true
+head_sampling_rate = 1
+
+[vars]
+# Numeric Telegram user IDs allowed to use commands (comma-separated).
+# Get yours from @userinfobot. Empty = nobody can operate the bot.
+AUTHORIZED_USER_IDS = "<your-telegram-user-id>"
+# The channel papers are posted to. Must start with -100.
+TELEGRAM_CHANNEL_ID = "<-100xxxxxxxxxx>"
+LOG_LEVEL = "info"

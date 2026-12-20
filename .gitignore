@@ -1,0 +1,33 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+build/
+*.tsbuildinfo
+
+# Local config and secrets: never commit
+wrangler.toml
+.dev.vars
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+.github-token
+
+# Wrangler state
+.wrangler/
+
+# Logs / coverage
+*.log
+npm-debug.log*
+coverage/
+
+# IDE / OS
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db

@@ -1,0 +1,208 @@
+// arXiv API fetcher
+
+import { Paper, FetchOptions, SourceResult } from "../types";
+import { ARXIV_CATEGORIES, ALL_KEYWORDS } from "../../config/keywords";
+import { generatePaperId } from "../utils/helpers";
+import { ARXIV_PAGE_SIZE, ARXIV_MAX_PAGES, ARXIV_POLITE_DELAY_MS } from "../../config/keywords";
+import { fetchWithRetry, sleep } from "../utils/helpers";
+
+// Must be https: arXiv redirects http:// away for API clients, which yielded a
+// body with zero <entry> elements and made arXiv look permanently empty.
+const ARXIV_API_BASE = "https://export.arxiv.org/api/query";
+
+function buildArxivQuery(keywords: string[], categories: string[], fromDate: string, toDate: string): string {
+  // Single combined query: (keywords OR categories) AND date range
+  // arXiv search uses "all:" for keywords and "cat:" for categories
+  const keywordQueries = keywords.map(k => `all:"${k}"`).join(" OR ");
+  const categoryQueries = categories.map(c => `cat:${c}`).join(" OR ");
+
+  // Combine with OR: (keywords) OR (categories)
+  const combinedQuery = `(${keywordQueries}) OR (${categoryQueries})`;
+
+  // Date range: submittedDate:[YYYYMMDD TO YYYYMMDD]
+  const from = fromDate.replace(/-/g, "").substring(0, 8);
+  const to = toDate.replace(/-/g, "").substring(0, 8);
+  const dateQuery = `submittedDate:[${from} TO ${to}]`;
+
+  // Combine all with AND
+  return `(${combinedQuery}) AND ${dateQuery}`;
+}
+
+function extractXmlContent(xml: string, tag: string): string | null {
+  const regex = new RegExp("<" + tag + "[^>]*>(.*?)</" + tag + ">", "is");
+  const match = xml.match(regex);
+  return match ? match[1].trim() : null;
+}
+
+function parseArxivEntry(entryXml: string): Paper | null {
+  const title = extractXmlContent(entryXml, "title");
+  const summary = extractXmlContent(entryXml, "summary");
+  const published = extractXmlContent(entryXml, "published");
+  const id = extractXmlContent(entryXml, "id");
+  const journalRef = extractXmlContent(entryXml, "arxiv:journal_ref") || extractXmlContent(entryXml, "journal_ref");
+  const primaryCategory = extractXmlContent(entryXml, "arxiv:primary_category");
+  // <arxiv:primary_category> is self-closing, so the value lives in the term attribute.
+  const categoryMatch = entryXml.match(/<arxiv:primary_category[^>]*term=["']([^"']+)["']/i);
+  const category = categoryMatch ? categoryMatch[1] : undefined;
+
+  if (!title || !summary || !published || !id) {
+      return null;
+    }
+
+  if (!summary.trim()) {
+    return null; // Skip papers without abstract
+  }
+
+  // Extract arXiv ID from URL like http://arxiv.org/abs/2301.12345v1
+  const arxivIdMatch = id.match(/arxiv\.org\/abs\/([^\/]+)/);
+  const arxivId = arxivIdMatch ? arxivIdMatch[1] : undefined;
+
+  // Find PDF link - parse link elements
+  const linkRegex = /<link[^>]*href=["']([^"']*)["'][^>]*rel=["']([^"']*)["'][^>]*>/gi;
+  let linkMatch;
+  let pdfUrl = "";
+  let alternateUrl = "";
+
+  while ((linkMatch = linkRegex.exec(entryXml)) !== null) {
+    const href = linkMatch[1];
+    const rel = linkMatch[2];
+    const typeMatch = entryXml.substring(linkMatch.index).match(/type=["']([^"']*)["']/);
+    const type = typeMatch ? typeMatch[1] : "";
+
+    if (type === "application/pdf" || rel === "alternate") {
+      if (type === "application/pdf") {
+        pdfUrl = href;
+      } else if (!pdfUrl) {
+        alternateUrl = href;
+      }
+    }
+  }
+
+  const url = pdfUrl || alternateUrl || id;
+
+  // Extract authors (inside author tags)
+  const authors: string[] = [];
+  const authorRegex = /<author[^>]*>[\s\S]*?<name[^>]*>([^<]*)<\/name>/gi;
+  let authorMatch;
+  while ((authorMatch = authorRegex.exec(entryXml)) !== null) {
+    authors.push(authorMatch[1].trim());
+  }
+
+  // Determine journal/conference info
+  const journalName = journalRef || (primaryCategory ? `arXiv: ${primaryCategory}` : "arXiv");
+  const journalUrl = journalRef ? undefined : `https://arxiv.org/abs/${arxivId}`;
+
+  const paperData = {
+    title,
+    source: journalName,
+    url,
+    abstract: summary,
+    publishedAt: published,
+    arxivId,
+  };
+
+  return {
+    id: generatePaperId(paperData),
+    title: title.replace(/\s+/g, " ").trim(),
+    source: journalName,
+    url,
+    abstract: summary.replace(/\s+/g, " ").trim(),
+    publishedAt: published,
+    authors,
+    arxivId,
+        category,
+        journal: journalName,
+    journalUrl,
+  };
+}
+
+export async function fetchFromArxiv(
+  options: FetchOptions,
+  logger: any,
+  _apiKey?: string
+): Promise<SourceResult> {
+  const papers: Paper[] = [];
+  const errors: string[] = [];
+
+  const query = buildArxivQuery(
+    options.keywords || ALL_KEYWORDS,
+    options.categories || ARXIV_CATEGORIES,
+    options.fromDate,
+    options.toDate
+  );
+
+  try {
+    // Build User-Agent with contact email from environment
+    const contactEmail = logger.env?.CONTACT_EMAIL || "";
+    const userAgent = `papersift/1.0 (+https://github.com/mmd-kad/Paper-sift${contactEmail ? `; mailto:${contactEmail}` : ""})`;
+
+    const seen = new Set<string>();
+    const maxPages = logger.arxivPages ?? ARXIV_MAX_PAGES;
+    let totalEntries = 0;
+
+    for (let page = 0; page < maxPages; page++) {
+      if (logger.deadlineAt && Date.now() > logger.deadlineAt) {
+        logger.warn(`arXiv stopped before page ${page + 1} — fetch budget reached`);
+        break;
+      }
+      const start = page * ARXIV_PAGE_SIZE;
+      const url = `${ARXIV_API_BASE}?search_query=${encodeURIComponent(query)}&start=${start}` +
+        `&max_results=${ARXIV_PAGE_SIZE}&sortBy=submittedDate&sortOrder=descending`;
+
+      const response = await fetchWithRetry(url, {
+        headers: { "User-Agent": userAgent },
+      }, logger, `arXiv page ${page + 1}`);
+
+      if (!response) {
+        errors.push(`arXiv page ${page + 1} failed after retries`);
+        break;
+      }
+      if (!response.ok) {
+        errors.push(`arXiv API error on page ${page + 1}: ${response.status} ${response.statusText}`);
+        break;
+      }
+
+      const text = await response.text();
+      const entryRegex = /<entry>([\s\S]*?)<\/entry>/gi;
+      let entryMatch;
+      let pageEntries = 0;
+
+      while ((entryMatch = entryRegex.exec(text)) !== null) {
+        pageEntries++;
+        totalEntries++;
+        try {
+          const paper = parseArxivEntry(entryMatch[1]);
+          if (paper && !seen.has(paper.id)) {
+            seen.add(paper.id);
+            papers.push(paper);
+          }
+        } catch (e) {
+          errors.push(`Failed to parse arXiv entry: ${e}`);
+        }
+      }
+
+      logger.debug(`arXiv page ${page + 1}: ${pageEntries} entries, ${papers.length} papers so far`);
+
+      // A short page means the result set is exhausted.
+      if (pageEntries < ARXIV_PAGE_SIZE) break;
+
+      // Stop early if the run's fetch slice is spent, so later sources (and the
+      // report) still get their time.
+      if (logger.deadlineAt && Date.now() > logger.deadlineAt) {
+        logger.warn(`arXiv stopped at page ${page + 1} — fetch budget reached`);
+        break;
+      }
+
+      // Respect arXiv's 1 request / 3 s guidance between pages.
+      if (page < maxPages - 1) await sleep(ARXIV_POLITE_DELAY_MS);
+    }
+
+    logger.info(`arXiv: ${papers.length} papers from ${totalEntries} entries`);
+
+  } catch (e) {
+    errors.push(`arXiv fetch failed: ${e}`);
+    logger.error(`arXiv fetch error: ${e}`);
+  }
+
+  return { source: "arXiv", papers, errors };
+}

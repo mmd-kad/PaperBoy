@@ -1,0 +1,31 @@
+{
+  "feed": {
+    "entry": [
+      {
+        "id": "http://arxiv.org/abs/2401.99999v1",
+        "title": "MIMO & Phased Array < 30 GHz: A Comparative Study",
+        "summary": "Comparison of MIMO and phased array architectures below 30 GHz.",
+        "published": "2024-01-20T12:00:00Z",
+        "author": [
+          {
+            "name": "Test, Author"
+          }
+        ],
+        "link": [
+          {
+            "href": "http://arxiv.org/abs/2401.99999v1",
+            "rel": "alternate"
+          }
+        ],
+        "arxiv:primary_category": {
+          "term": "eess.SP"
+        },
+        "category": [
+          {
+            "term": "eess.SP"
+          }
+        ]
+      }
+    ]
+  }
+}

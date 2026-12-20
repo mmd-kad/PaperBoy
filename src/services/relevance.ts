@@ -1,0 +1,287 @@
+// Relevance gate: decide whether a fetched paper is actually on-topic.
+// Design and thresholds: docs/SELECTION.md. All logic here is pure (no I/O) so it
+// can be unit tested directly.
+
+import { Paper } from "../types";
+import { Taxonomy, TaxonomySection } from "./taxonomy";
+
+export type Decision = "strong_accept" | "accept" | "review" | "reject";
+
+export interface ScoredPaper extends Paper {
+  score: number;
+  decision: Decision;
+  matchedGroups: string[];
+  reason: string;
+}
+
+const FIELD_WEIGHT_TITLE = 3;
+const FIELD_WEIGHT_ABSTRACT = 2;
+const FIELD_WEIGHT_VENUE = 0.5;
+
+const CORE_BONUS = 2;
+const DISTINCT_TERM_BONUS = 0.5;
+const MAX_GROUP_SCORE = 5;
+
+const SOFT_PENALTY_PER_TERM = 3;
+const SOFT_PENALTY_CAP = 6;
+
+const THRESHOLD_STRONG = 8;
+const THRESHOLD_ACCEPT = 5;
+const THRESHOLD_REVIEW = 3;
+const EMPTY_ABSTRACT_PENALTY = 1;
+
+const PRIORITY_ARXIV = new Set(["eess.sp", "eess.iv", "cs.it"]);
+const CONDITIONAL_ARXIV = new Set([
+  "cs.lg",
+  "cs.ai",
+  "physics.app-ph",
+  "physics.optics",
+  "physics.comp-ph",
+  "math.na",
+  "eess.sy",
+  "physics.ins-det",
+  "physics.acc-ph",
+]);
+const STRICT_ARXIV_SCORE = 9;
+
+// British/American spellings and common ways of writing the same thing. Applied to
+// BOTH the paper text and the configured terms, so either spelling matches.
+const WORD_SYNONYMS: Record<string, string> = {
+  mmwave: "mm wave",
+  millimetre: "millimeter",
+  micrometre: "micrometer",
+  metre: "meter",
+  centre: "center",
+  fibre: "fiber",
+  modelling: "modeling",
+  optimisation: "optimization",
+  analyse: "analyze",
+  thz: "terahertz",
+  tHz: "terahertz",
+};
+
+/** Crude plural folding: arrays -> array, metasurfaces -> metasurface, rf -> rf. */
+function stemWord(word: string): string {
+  if (word.length <= 3) return word;
+  if (/(ss|us|is|ics)$/.test(word)) return word;
+  if (word.endsWith("ies")) return word.slice(0, -3) + "y";
+  if (word.endsWith("s")) return word.slice(0, -1);
+  return word;
+}
+
+export function normalizeText(input: string | undefined): string {
+  if (!input) return " ";
+  const cleaned = input
+    .toLowerCase()
+    .replace(/[-_/]/g, " ")
+    .replace(/[^a-z0-9 ]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) return " ";
+
+  const words = cleaned.split(" ").map(word => {
+    const synonym = WORD_SYNONYMS[word] ?? word;
+    return synonym.split(" ").map(stemWord).join(" ");
+  });
+  return " " + words.join(" ") + " ";
+}
+
+/** Whole-word phrase match against already-normalized text. */
+function phraseMatch(term: string, normalizedText: string): boolean {
+  return normalizedText.includes(" " + term + " ");
+}
+
+interface CompiledTerm {
+  raw: string;
+  text: string;
+}
+
+interface CompiledGroup {
+  name: string;
+  role: TaxonomySection["role"];
+  terms: CompiledTerm[];
+}
+
+export interface CompiledTaxonomy {
+  groups: CompiledGroup[];
+  context: CompiledTerm[];
+  hardTitle: CompiledTerm[];
+  softAbstract: CompiledTerm[];
+  excludedTitles: CompiledTerm[];
+}
+
+function compileTerms(section?: TaxonomySection): CompiledTerm[] {
+  if (!section) return [];
+  return section.terms.map(term => ({ raw: term, text: normalizeText(term).trim() }));
+}
+
+/** Build the matcher once per invocation, then score every paper against it. */
+export function compileTaxonomy(taxonomy: Taxonomy): CompiledTaxonomy {
+  const groups: CompiledGroup[] = [];
+  const context: CompiledTerm[] = [];
+  let hardTitle: CompiledTerm[] = [];
+  let softAbstract: CompiledTerm[] = [];
+  let excludedTitles: CompiledTerm[] = [];
+
+  for (const section of Object.values(taxonomy.sections)) {
+    switch (section.role) {
+      case "context":
+        context.push(...compileTerms(section));
+        break;
+      case "hard_title":
+        hardTitle = hardTitle.concat(compileTerms(section));
+        break;
+      case "soft_abstract":
+        softAbstract = softAbstract.concat(compileTerms(section));
+        break;
+      case "titles":
+        excludedTitles = excludedTitles.concat(compileTerms(section));
+        break;
+      default:
+        groups.push({ name: section.name, role: section.role, terms: compileTerms(section) });
+    }
+  }
+
+  return { groups, context, hardTitle, softAbstract, excludedTitles };
+}
+
+function bestFieldWeight(term: CompiledTerm, title: string, abstract: string, venue: string): number {
+  let weight = 0;
+  if (phraseMatch(term.text, title)) weight = Math.max(weight, FIELD_WEIGHT_TITLE);
+  if (phraseMatch(term.text, abstract)) weight = Math.max(weight, FIELD_WEIGHT_ABSTRACT);
+  if (phraseMatch(term.text, venue)) weight = Math.max(weight, FIELD_WEIGHT_VENUE);
+  return weight;
+}
+
+/** Score one paper. Pure: same input, same verdict. */
+export function scorePaper(paper: Paper, compiled: CompiledTaxonomy): ScoredPaper {
+  const title = normalizeText(paper.title);
+  const abstract = normalizeText(paper.abstract);
+  const venue = normalizeText(paper.journal || paper.source);
+
+  // 1. Hard negatives and excluded titles come first.
+  for (const term of compiled.hardTitle) {
+    if (phraseMatch(term.text, title)) {
+      return reject(paper, 0, [], "hard negative in title: " + term.raw);
+    }
+  }
+  for (const term of compiled.excludedTitles) {
+    if (title.includes(term.text)) {
+      return reject(paper, 0, [], "excluded title: " + term.raw);
+    }
+  }
+
+  // 2. Is there RF context at all? Needed to legitimise weak anchors.
+  const rfContext =
+    compiled.context.some(term => phraseMatch(term.text, title)) ||
+    compiled.context.some(term => phraseMatch(term.text, abstract)) ||
+    compiled.context.some(term => phraseMatch(term.text, venue));
+
+  // 3. Score each group.
+  const groupScores: Array<{ name: string; score: number; matched: string[] }> = [];
+  let anchorFound = false;
+  let coreInTitleOrAbstract = false;
+  let conditionalMatched = false;
+
+  for (const group of compiled.groups) {
+    const isWeak = group.role === "weak_anchor";
+    if (isWeak && !rfContext) continue;
+
+    const matched: string[] = [];
+    let best = 0;
+
+    for (const term of group.terms) {
+      const weight = bestFieldWeight(term, title, abstract, venue);
+      if (weight > 0) {
+        matched.push(term.raw);
+        best = Math.max(best, weight);
+        if (group.name === "include.radar_core" && weight >= FIELD_WEIGHT_ABSTRACT) {
+          coreInTitleOrAbstract = true;
+        }
+      }
+    }
+
+    if (best === 0) continue;
+
+    if (group.role === "conditional") {
+      conditionalMatched = true;
+    } else {
+      anchorFound = true;
+    }
+
+    const bonus = matched.length >= 2 ? DISTINCT_TERM_BONUS : 0;
+    groupScores.push({
+      name: group.name,
+      score: Math.min(best + bonus, MAX_GROUP_SCORE),
+      matched,
+    });
+  }
+
+  // 4. Conditional topics can never carry a paper on their own.
+  if (!anchorFound) {
+    return reject(
+      paper,
+      0,
+      [],
+      conditionalMatched ? "only conditional topics matched, no specific anchor" : "no specific anchor matched"
+    );
+  }
+
+  let total = groupScores.reduce((sum, group) => sum + group.score, 0);
+  if (coreInTitleOrAbstract) total += CORE_BONUS;
+
+  const softHits = compiled.softAbstract.filter(term => phraseMatch(term.text, abstract));
+  if (softHits.length > 0) {
+    total -= Math.min(SOFT_PENALTY_PER_TERM * softHits.length, SOFT_PENALTY_CAP);
+  }
+
+  total = Math.round(total * 10) / 10;
+  const matchedGroups = groupScores.map(group => group.name.replace(/^include\./, ""));
+
+  // 5. arXiv category gate.
+  const category = (paper.category || "").toLowerCase();
+  const isArxiv = paper.source.toLowerCase().includes("arxiv") && !!category;
+  const isStrictCategory = isArxiv && !PRIORITY_ARXIV.has(category) && !CONDITIONAL_ARXIV.has(category);
+  // A conditional category cannot reach strong_accept without a core radar hit.
+  const strongBlocked = isArxiv && CONDITIONAL_ARXIV.has(category) && !coreInTitleOrAbstract;
+
+  let acceptThreshold = THRESHOLD_ACCEPT;
+  if (paper.abstract.trim() === "") acceptThreshold += EMPTY_ABSTRACT_PENALTY;
+  if (strongBlocked) acceptThreshold = Math.max(acceptThreshold, THRESHOLD_STRONG);
+
+  let decision: Decision;
+  if (total >= THRESHOLD_STRONG) decision = "strong_accept";
+  else if (total >= acceptThreshold) decision = "accept";
+  else if (total >= THRESHOLD_REVIEW) decision = "review";
+  else decision = "reject";
+
+  if (strongBlocked && decision === "strong_accept") decision = "accept";
+
+  // An unrelated arXiv category is not part of this reader's field at all: it can be
+  // reviewed, never accepted, unless it scores above the strict bar.
+  if (isStrictCategory && total < STRICT_ARXIV_SCORE) {
+    decision = total >= THRESHOLD_REVIEW ? "review" : "reject";
+  }
+
+  const reason =
+    decision === "reject"
+      ? "low score"
+      : matchedGroups.join(", ") + (softHits.length ? " (penalty: " + softHits.map(t => t.raw).join(", ") + ")" : "");
+
+  return { ...paper, score: total, decision, matchedGroups, reason };
+}
+
+function reject(paper: Paper, score: number, matchedGroups: string[], reason: string): ScoredPaper {
+  return { ...paper, score, decision: "reject", matchedGroups, reason };
+}
+
+/** True for the decisions that are worth sending to Telegram. */
+export function isSendable(scored: ScoredPaper): boolean {
+  return scored.decision === "strong_accept" || scored.decision === "accept";
+}
+
+export function countDecisions(scored: ScoredPaper[]): Record<Decision, number> {
+  const counts: Record<Decision, number> = { strong_accept: 0, accept: 0, review: 0, reject: 0 };
+  for (const paper of scored) counts[paper.decision] += 1;
+  return counts;
+}

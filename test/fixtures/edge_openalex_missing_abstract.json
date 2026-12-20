@@ -1,0 +1,25 @@
+{
+  "results": [
+    {
+      "id": "https://openalex.org/W999999999",
+      "title": "OpenAlex Paper Missing Abstract",
+      "publication_year": 2024,
+      "publication_date": "2024-01-15",
+      "authorships": [
+        {
+          "author": {
+            "display_name": "Missing, Abstract"
+          }
+        }
+      ],
+      "host_venue": {
+        "display_name": "Test Journal"
+      },
+      "doi": "https://doi.org/10.1234/test.2024.001",
+      "abstract_inverted_index": null
+    }
+  ],
+  "meta": {
+    "count": 1
+  }
+}

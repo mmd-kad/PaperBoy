@@ -1,0 +1,117 @@
+{
+  "results": [
+    {
+      "id": "https://openalex.org/W1234567890",
+      "title": "Millimeter-Wave Radar Cross Section Analysis for Autonomous Vehicles",
+      "publication_year": 2024,
+      "publication_date": "2024-01-10",
+      "authorships": [
+        {
+          "author": {
+            "display_name": "Chen, Wei"
+          }
+        },
+        {
+          "author": {
+            "display_name": "Liu, Yang"
+          }
+        },
+        {
+          "author": {
+            "display_name": "Zhang, Ming"
+          }
+        }
+      ],
+      "host_venue": {
+        "id": "https://openalex.org/V123456789",
+        "display_name": "IEEE Transactions on Microwave Theory and Techniques",
+        "issn_l": "0018-9480"
+      },
+      "doi": "https://doi.org/10.1109/TMTT.2024.1234567",
+      "abstract_inverted_index": {
+        "This": [
+          0
+        ],
+        "paper": [
+          1
+        ],
+        "analyzes": [
+          2
+        ],
+        "the": [
+          3,
+          15
+        ],
+        "radar": [
+          14
+        ],
+        "cross": [
+          5
+        ],
+        "section": [
+          6
+        ],
+        "RCS": [
+          7,
+          20
+        ],
+        "of": [
+          8,
+          18
+        ],
+        "autonomous": [
+          9
+        ],
+        "vehicles": [
+          10
+        ],
+        "using": [
+          11
+        ],
+        "mmWave": [
+          12
+        ],
+        "FMCW": [
+          13
+        ],
+        "at": [
+          16
+        ],
+        "77": [
+          17
+        ],
+        "GHz": [
+          19
+        ],
+        ".Results": [
+          21
+        ],
+        "show": [
+          22
+        ],
+        "significant": [
+          23
+        ],
+        "improvement": [
+          24
+        ],
+        "in": [
+          25
+        ],
+        "target": [
+          26
+        ],
+        "detection": [
+          27
+        ],
+        "accuracy": [
+          28
+        ]
+      }
+    }
+  ],
+  "meta": {
+    "count": 1,
+    "db_response_time_ms": 45
+  }
+}
