@@ -3,7 +3,7 @@
 *Formerly Paper Sift.*
 
 <p align="center">
-  <img src="docs/demo.gif" width="360" alt="Paperboy delivering new papers in Telegram">
+  <img src="https://github.com/user-attachments/assets/293f9b61-7b8e-46f0-b0f9-ccdb969cb01e" width="320" alt="Paperboy delivering new papers in Telegram">
 </p>
 
 A self-hosted Telegram bot that watches the research literature, filters out the noise with
@@ -11,9 +11,6 @@ a configurable relevance model, and sends the genuinely relevant new papers to y
 channel on your schedule — every day, twice a day or once a week. It ships with ready-made topic lists for **RF / microwave / radar**,
 **machine learning** and **biomedical engineering**, and the list is fully editable from
 Telegram, so you can point it at your own field.
-
-<img width="480" height="912" alt="demo" src="https://github.com/user-attachments/assets/293f9b61-7b8e-46f0-b0f9-ccdb969cb01e" />
-
 
 It runs entirely on **Cloudflare Workers** (free plan) with **KV** as its only storage, so
 there is no server to maintain. Papers come from arXiv and Crossref (plus Semantic Scholar
