@@ -11,6 +11,7 @@ export const SCHEDULE_GUARD_KEY = "schedule:last_local_date";
 export const CLAIM_TTL_SECONDS = 3600;
 
 export type DeliveryMode = "chat" | "channel";
+export type SchedulePeriod = "daily" | "twice" | "weekly";
 export type UpdateMethod = "notify" | "cloudflare" | "github";
 
 export interface Settings {
@@ -23,7 +24,16 @@ export interface Settings {
   channelId?: number;
   channelTitle?: string;
   utcOffsetMinutes?: number;
+  /** Local hour of the (first) delivery. "twice" also delivers 12 hours later. */
   hour?: number;
+  /** How often papers are delivered (default: every day). */
+  period?: SchedulePeriod;
+  /** Local weekday for "weekly": 0 = Sunday … 6 = Saturday. */
+  weekday?: number;
+  /** Most papers per scheduled delivery; 0 = as many as the free plan allows. */
+  maxPapers?: number;
+  /** The first-run topics step was answered (file sent, ready list picked, or skipped). */
+  topicsAsked?: boolean;
   /** False until the owner has answered the first-run questions. */
   onboarded?: boolean;
   /** Set while the bot waits for a typed answer (e.g. "+3:30"). */
@@ -298,30 +308,53 @@ export function formatUtcOffset(minutes: number): string {
   return `UTC${sign}${h}${mm ? ":" + String(mm).padStart(2, "0") : ""}`;
 }
 
-export function scheduleOf(settings: Settings): { offset: number; hour: number } {
+export const WEEKDAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+export function scheduleOf(settings: Settings): { offset: number; hour: number; period: SchedulePeriod; weekday: number } {
   const offset = typeof settings.utcOffsetMinutes === "number" ? settings.utcOffsetMinutes : DEFAULT_UTC_OFFSET_MINUTES;
   const hour = typeof settings.hour === "number" && settings.hour >= 0 && settings.hour <= 23 ? settings.hour : DEFAULT_HOUR;
-  return { offset, hour };
+  const period: SchedulePeriod = settings.period === "twice" || settings.period === "weekly" ? settings.period : "daily";
+  const weekday = typeof settings.weekday === "number" && settings.weekday >= 0 && settings.weekday <= 6 ? settings.weekday : 1;
+  return { offset, hour, period, weekday };
 }
 
-export function localParts(nowMs: number, offsetMinutes: number): { date: string; hour: number; minute: number } {
+/** The local delivery hours: one, or two 12 hours apart for "twice a day". */
+export function deliveryHours(settings: Settings): number[] {
+  const { hour, period } = scheduleOf(settings);
+  return period === "twice" ? [hour, (hour + 12) % 24].sort((a, b) => a - b) : [hour];
+}
+
+export function localParts(nowMs: number, offsetMinutes: number): { date: string; hour: number; minute: number; weekday: number } {
   const local = new Date(nowMs + offsetMinutes * 60 * 1000);
-  return { date: local.toISOString().slice(0, 10), hour: local.getUTCHours(), minute: local.getUTCMinutes() };
+  return { date: local.toISOString().slice(0, 10), hour: local.getUTCHours(), minute: local.getUTCMinutes(), weekday: local.getUTCDay() };
 }
 
 /**
- * The cron fires every 30 minutes. A run is due during the chosen local hour, once
- * per local date. Two ticks fall inside any hour, whatever the offset (including
- * half- and quarter-hour offsets), so a single missed tick does not skip a day.
+ * The delivery slot the current moment falls in, or null when nothing is scheduled
+ * now. A slot is the local date (plus the hour for "twice a day"), so the per-slot
+ * KV guard lets each delivery run exactly once.
  */
-export function isDue(nowMs: number, settings: Settings, lastRunLocalDate: string | null): { due: boolean; localDate: string } {
-  const { offset, hour } = scheduleOf(settings);
+export function dueSlot(nowMs: number, settings: Settings): string | null {
+  const { offset, period, weekday } = scheduleOf(settings);
   const local = localParts(nowMs, offset);
-  return { due: local.hour === hour && lastRunLocalDate !== local.date, localDate: local.date };
+  if (!deliveryHours(settings).includes(local.hour)) return null;
+  if (period === "weekly" && local.weekday !== weekday) return null;
+  return period === "twice" ? `${local.date}@${String(local.hour).padStart(2, "0")}` : local.date;
 }
 
-/** Cheap check used by the hourly tick: only touches the guard key when the hour matches. */
+/**
+ * The cron fires every 30 minutes. A run is due during a chosen local hour, once per
+ * slot. Two ticks fall inside any hour, whatever the offset (including half- and
+ * quarter-hour offsets), so a single missed tick does not skip a delivery.
+ * `localDate` is the slot id to store in the guard key.
+ */
+export function isDue(nowMs: number, settings: Settings, lastSlot: string | null): { due: boolean; localDate: string } {
+  const slot = dueSlot(nowMs, settings);
+  if (slot === null) return { due: false, localDate: localParts(nowMs, scheduleOf(settings).offset).date };
+  return { due: lastSlot !== slot, localDate: slot };
+}
+
+/** Cheap check used by the tick: only touches the guard key when a delivery hour matches. */
 export function isDueHour(nowMs: number, settings: Settings): boolean {
-  const { offset, hour } = scheduleOf(settings);
-  return localParts(nowMs, offset).hour === hour;
+  return dueSlot(nowMs, settings) !== null;
 }

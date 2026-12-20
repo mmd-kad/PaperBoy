@@ -14,6 +14,8 @@ export function isManagedPath(path) {
   if (path.startsWith(".dev.vars")) return false;
   if (path.startsWith(".github/")) return false;
   if (path.startsWith("update/")) return false;
+  // The installer is a separate Worker; installed bots never need it.
+  if (path.startsWith("installer/")) return false;
   return true;
 }
 
@@ -58,10 +60,12 @@ export function parseWranglerCompat(toml) {
  * The single-module Worker that "Cloudflare key" updates upload: exactly what
  * `wrangler deploy` would upload, from `wrangler deploy --dry-run --outdir`.
  */
-export function buildWorker(root) {
+export function buildWorker(root, config) {
   const out = mkdtempSync(join(tmpdir(), "paperboy-worker-"));
   try {
-    execFileSync(join(root, "node_modules", ".bin", "wrangler"), ["deploy", "--dry-run", "--outdir", out], {
+    const args = ["deploy", "--dry-run", "--outdir", out];
+    if (config) args.push("--config", config);
+    execFileSync(join(root, "node_modules", ".bin", "wrangler"), args, {
       cwd: root,
       stdio: ["ignore", "ignore", "pipe"],
       env: { ...process.env, WRANGLER_SEND_METRICS: "false", CI: "1" },
@@ -74,6 +78,11 @@ export function buildWorker(root) {
   } finally {
     rmSync(out, { recursive: true, force: true });
   }
+}
+
+/** installer/worker.js: the stateless installer Worker, pasted into a new dashboard Worker. */
+export function buildInstaller(root) {
+  return buildWorker(root, join(root, "installer", "wrangler.toml"));
 }
 
 /**

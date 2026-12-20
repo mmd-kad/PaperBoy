@@ -13,13 +13,8 @@ import { setBotCommands } from "./telegram";
 import { loadCfConnection } from "../services/cf_update";
 import { ensureSchedule } from "../services/cf_install";
 
-export const WEBHOOK_MARKER_KEY = "setup:webhook";
-export const ALLOWED_UPDATES = ["message", "callback_query", "my_chat_member"];
-
-async function sha256Hex(text: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
-  return [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, "0")).join("");
-}
+import { WEBHOOK_MARKER_KEY, ALLOWED_UPDATES, webhookMarker } from "../bot_wiring";
+export { WEBHOOK_MARKER_KEY, ALLOWED_UPDATES };
 
 export function page(title: string, body: string, status = 200, head = ""): Response {
   const html = `<!doctype html>
@@ -104,7 +99,7 @@ export async function handleSetupPage(request: Request, env: Env, logger: Logger
   // 2. Point the webhook at this Worker — skipped when it is already exactly right.
   const webhookUrl = `${origin}/webhook`;
   const secret = await expectedWebhookSecret(env);
-  const marker = (await sha256Hex(`${webhookUrl}|${secret}|${ALLOWED_UPDATES.join(",")}`)).slice(0, 32);
+  const marker = await webhookMarker(webhookUrl, secret);
   const info = await callTelegram(env.TELEGRAM_BOT_TOKEN, "getWebhookInfo");
   const storedMarker = await env.PAPER_KV.get(WEBHOOK_MARKER_KEY);
   let webhookNote = "Webhook already connected.";
@@ -156,7 +151,7 @@ export async function handleSetupPage(request: Request, env: Env, logger: Logger
       "Set up",
       `<h1 class="ok">\u2713 ${BOT_NAME} is set up</h1>
        <p>Bot: <b>@${escapeHtml(username)}</b> · ${escapeHtml(webhookNote)}</p>
-       <p>This bot already has an owner. Change the field, delivery or daily time with <code>/settings</code> in the bot.</p>
+       <p>This bot already has an owner. Change your topics, delivery or schedule with <code>/settings</code> in the bot.</p>
        <a class="btn" href="${botLink}">Open @${escapeHtml(username)}</a>`
     );
   }
@@ -171,7 +166,7 @@ export async function handleSetupPage(request: Request, env: Env, logger: Logger
      <p class="ok">\u2713 Bot <b>@${escapeHtml(username)}</b> found · ${escapeHtml(webhookNote)}</p>
      <ol>
        <li>Tap the button to open the bot in Telegram, then tap <b>Start</b>. That makes you its owner.</li>
-       <li>Answer three quick questions with buttons: your field, where papers go, and the daily time.</li>
+       <li>Follow the five quick setup steps in the bot: updates, your topics, where papers go, when, and how many.</li>
      </ol>
      <a class="btn" href="${claimLink}">Open in Telegram</a>
      <p class="muted">The link works once and expires in about ${minutes} min. Whoever opens it first becomes the owner, so do it now and don't share this page.

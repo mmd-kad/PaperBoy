@@ -2,53 +2,96 @@
 // No I/O here, so the flow can be unit tested.
 
 import { PRESETS, PRESET_IDS, FieldId } from "../../config/presets";
-import { Settings, DeliveryTarget, formatUtcOffset, scheduleOf } from "../services/settings";
+import { Settings, DeliveryTarget, formatUtcOffset, scheduleOf, deliveryHours, WEEKDAY_NAMES } from "../services/settings";
 import { escapeHtml } from "../utils/helpers";
 import type { InlineKeyboard } from "../services/telegram_api";
 import { cloudflareTokenUrl } from "../services/cf_update";
 
-export type OnboardingStep = "field" | "delivery" | "offset" | "hour" | "updates" | "done";
+export type OnboardingStep = "updates" | "topics" | "delivery" | "period" | "weekday" | "offset" | "hour" | "max" | "done";
+
+export const ONBOARDING_STEPS = 5;
 
 /** Which first-run question comes next. Only used while settings.onboarded === false. */
 export function nextOnboardingStep(settings: Settings): OnboardingStep {
-  if (!settings.field) return "field";
+  if (!settings.updatesAsked) return "updates";
+  if (!settings.topicsAsked) return "topics";
   if (!settings.delivery) return "delivery";
+  if (!settings.period) return "period";
+  if (settings.period === "weekly" && typeof settings.weekday !== "number") return "weekday";
   if (typeof settings.utcOffsetMinutes !== "number") return "offset";
   if (typeof settings.hour !== "number") return "hour";
-  if (!settings.updatesAsked) return "updates";
+  if (typeof settings.maxPapers !== "number") return "max";
   return "done";
+}
+
+/** "Step 2 of 5" number shown on each first-run screen. */
+export function stepNumber(step: OnboardingStep): number {
+  if (step === "updates") return 1;
+  if (step === "topics") return 2;
+  if (step === "delivery") return 3;
+  if (step === "max") return 5;
+  return 4;
+}
+
+/** Settings fields cleared by "Back" so the flow shows that step again. */
+export const BACK_CLEARS: Record<string, Array<keyof Settings>> = {
+  updates: ["updatesAsked"],
+  topics: ["topicsAsked"],
+  delivery: ["delivery"],
+  period: ["period", "weekday"],
+  offset: ["utcOffsetMinutes"],
+  hour: ["hour"],
+};
+
+function stepTitle(step: OnboardingStep | undefined, title: string): string {
+  return step ? `<b>Step ${stepNumber(step)} of ${ONBOARDING_STEPS} \u00B7 ${title}</b>\n` : `<b>${title}</b>\n`;
+}
+
+function backRow(onboarding: boolean, to: string): InlineKeyboard["inline_keyboard"] {
+  return onboarding ? [[{ text: "\u2B05 Back", callback_data: `s|bk|${to}` }]] : [[{ text: "\u2B05 Settings", callback_data: "s|m|menu" }]];
 }
 
 export const COMMON_OFFSETS: number[] = [-480, -300, -180, 0, 60, 120, 180, 210, 240, 270, 330, 480];
 
 export function fieldLabel(field: FieldId | undefined): string {
   if (!field) return "RF / microwave / radar (default)";
-  if (field === "custom") return "Custom (imported taxonomy)";
+  if (field === "custom") return "Your own list (topics.txt)";
   return PRESETS[field].name;
 }
 
-export function fieldScreen(step?: number): { text: string; keyboard: InlineKeyboard } {
-  const prefix = step ? `<b>Step ${step}/3 · Your field</b>\n` : "<b>Your field</b>\n";
-  const lines = PRESET_IDS.map(id => `• <b>${escapeHtml(PRESETS[id].name)}</b> — ${escapeHtml(PRESETS[id].description)}`);
+/** Topics: the .txt template, or a ready list to start from. */
+export function topicsScreen(onboarding: boolean, keywordCount?: number): { text: string; keyboard: InlineKeyboard } {
+  const current = !onboarding && typeof keywordCount === "number" ? `<b>Topic terms now:</b> ${keywordCount}\n\n` : "";
+  const rows: InlineKeyboard["inline_keyboard"] = [
+    [
+      { text: "RF / radar", callback_data: "s|p|rf" },
+      { text: "Machine learning", callback_data: "s|p|ml" },
+      { text: "Biomedical", callback_data: "s|p|biomedical" },
+    ],
+  ];
+  if (onboarding) {
+    rows.push([{ text: "Skip for now", callback_data: "s|tskip" }]);
+    rows.push(...backRow(true, "updates"));
+  } else {
+    rows.push([{ text: "\u{1F4C4} Send me my topic file", callback_data: "s|tx" }]);
+    rows.push([{ text: "Start empty (Blank)", callback_data: "s|p|blank" }]);
+    rows.push(...backRow(false, ""));
+  }
   return {
     text:
-      prefix +
-      "Which papers should I look for?\n\n" +
-      lines.join("\n") +
-      "\n\n<i>You can fine-tune the topic list later: /export, edit the .txt, send it back.</i>",
-    keyboard: {
-      inline_keyboard: [
-        [
-          { text: "RF / radar", callback_data: "s|p|rf" },
-          { text: "Machine learning", callback_data: "s|p|ml" },
-        ],
-        [
-          { text: "Biomedical", callback_data: "s|p|biomedical" },
-          { text: "Blank", callback_data: "s|p|blank" },
-        ],
-      ],
-    },
+      stepTitle(onboarding ? "topics" : undefined, "Your topics") +
+      current +
+      (onboarding
+        ? "I've sent you a topics file (<b>topics.txt</b>). Open it, write your keywords under <b>[include.keywords]</b>, one per line, and <b>send the file back</b> here.\n\n"
+        : "To change your topics, send me an edited <b>.txt</b> file at any time. Tap below to get your current one.\n\n") +
+      "Or start from a ready list (I'll send it as a .txt so you can edit it):",
+    keyboard: { inline_keyboard: rows },
   };
+}
+
+/** Kept for older callers: the settings Topics page. */
+export function fieldScreen(): { text: string; keyboard: InlineKeyboard } {
+  return topicsScreen(false);
 }
 
 export function presetConfirmScreen(presetId: string, currentTerms: number): { text: string; keyboard: InlineKeyboard } {
@@ -69,8 +112,8 @@ export function presetConfirmScreen(presetId: string, currentTerms: number): { t
   };
 }
 
-export function deliveryScreen(step?: number, channelTitle?: string): { text: string; keyboard: InlineKeyboard } {
-  const prefix = step ? `<b>Step ${step}/3 · Where to send papers</b>\n` : "<b>Where to send papers</b>\n";
+export function deliveryScreen(onboarding: boolean, channelTitle?: string): { text: string; keyboard: InlineKeyboard } {
+  const prefix = stepTitle(onboarding ? "delivery" : undefined, "Where to send papers");
   const channelLine = channelTitle
     ? `\n<i>Channel already connected: ${escapeHtml(channelTitle)}</i>`
     : "";
@@ -86,6 +129,37 @@ export function deliveryScreen(step?: number, channelTitle?: string): { text: st
           { text: "This chat", callback_data: "s|d|chat" },
           { text: "A channel", callback_data: "s|d|channel" },
         ],
+        ...backRow(onboarding, "topics"),
+      ],
+    },
+  };
+}
+
+export function periodScreen(onboarding: boolean): { text: string; keyboard: InlineKeyboard } {
+  return {
+    text: stepTitle(onboarding ? "period" : undefined, "How often") + "How often should I send you new papers?",
+    keyboard: {
+      inline_keyboard: [
+        [
+          { text: "Every day", callback_data: "s|pr|daily" },
+          { text: "Twice a day", callback_data: "s|pr|twice" },
+          { text: "Every week", callback_data: "s|pr|weekly" },
+        ],
+        ...backRow(onboarding, "delivery"),
+      ],
+    },
+  };
+}
+
+export function weekdayScreen(onboarding: boolean): { text: string; keyboard: InlineKeyboard } {
+  const order = [1, 2, 3, 4, 5, 6, 0];
+  return {
+    text: stepTitle(onboarding ? "weekday" : undefined, "Which day") + "Which day of the week?",
+    keyboard: {
+      inline_keyboard: [
+        order.slice(0, 4).map(d => ({ text: WEEKDAY_NAMES[d].slice(0, 3), callback_data: `s|wd|${d}` })),
+        order.slice(4).map(d => ({ text: WEEKDAY_NAMES[d].slice(0, 3), callback_data: `s|wd|${d}` })),
+        ...backRow(onboarding, "period"),
       ],
     },
   };
@@ -100,8 +174,8 @@ export function channelInstructions(botUsername: string | undefined): string {
   );
 }
 
-export function offsetScreen(step?: number): { text: string; keyboard: InlineKeyboard } {
-  const prefix = step ? `<b>Step ${step}/3 · Daily time</b>\n` : "<b>Daily time</b>\n";
+export function offsetScreen(onboarding = false): { text: string; keyboard: InlineKeyboard } {
+  const prefix = stepTitle(onboarding ? "offset" : undefined, "Your time zone");
   const rows: InlineKeyboard["inline_keyboard"] = [];
   for (let i = 0; i < COMMON_OFFSETS.length; i += 4) {
     rows.push(
@@ -112,12 +186,12 @@ export function offsetScreen(step?: number): { text: string; keyboard: InlineKey
     );
   }
   return {
-    text: prefix + "First, your time zone (UTC offset).\n<i>Not listed? Type it, e.g. <code>+3:30</code>, <code>-5</code> or <code>+5:45</code>.</i>",
-    keyboard: { inline_keyboard: rows },
+    text: prefix + "Your time zone (UTC offset).\n<i>Not listed? Type it, e.g. <code>+3:30</code>, <code>-5</code> or <code>+5:45</code>.</i>",
+    keyboard: { inline_keyboard: [...rows, ...backRow(onboarding, "period")] },
   };
 }
 
-export function hourScreen(offsetMinutes: number): { text: string; keyboard: InlineKeyboard } {
+export function hourScreen(offsetMinutes: number, settings: Settings = {}, onboarding = false): { text: string; keyboard: InlineKeyboard } {
   const rows: InlineKeyboard["inline_keyboard"] = [];
   for (let start = 0; start < 24; start += 6) {
     const row = [];
@@ -126,9 +200,33 @@ export function hourScreen(offsetMinutes: number): { text: string; keyboard: Inl
     }
     rows.push(row);
   }
+  const what =
+    settings.period === "twice"
+      ? "the <b>first</b> delivery time; the second comes 12 hours later"
+      : settings.period === "weekly"
+        ? `the time on ${escapeHtml(WEEKDAY_NAMES[scheduleOf(settings).weekday])}`
+        : "the time of day";
   return {
-    text: `Now the hour for the daily digest (your time, ${escapeHtml(formatUtcOffset(offsetMinutes))}):`,
-    keyboard: { inline_keyboard: rows },
+    text: stepTitle(onboarding ? "hour" : undefined, "Delivery time") + `Pick ${what} (your time, ${escapeHtml(formatUtcOffset(offsetMinutes))}):`,
+    keyboard: { inline_keyboard: [...rows, ...backRow(onboarding, "offset")] },
+  };
+}
+
+export function maxPapersScreen(onboarding: boolean): { text: string; keyboard: InlineKeyboard } {
+  return {
+    text:
+      stepTitle(onboarding ? "max" : undefined, "Papers per delivery") +
+      "At most how many papers per delivery? The best matches come first; the rest wait for the next one.",
+    keyboard: {
+      inline_keyboard: [
+        [
+          { text: "10", callback_data: "s|mx|10" },
+          { text: "20", callback_data: "s|mx|20" },
+          { text: "All", callback_data: "s|mx|0" },
+        ],
+        ...backRow(onboarding, "hour"),
+      ],
+    },
   };
 }
 
@@ -140,8 +238,14 @@ export function describeDelivery(settings: Settings, target: DeliveryTarget | nu
 }
 
 export function describeSchedule(settings: Settings): string {
-  const { offset, hour } = scheduleOf(settings);
-  return `${String(hour).padStart(2, "0")}:00 ${formatUtcOffset(offset)}`;
+  const { offset, period, weekday } = scheduleOf(settings);
+  const times = deliveryHours(settings).map(h => `${String(h).padStart(2, "0")}:00`).join(" and ");
+  const when = period === "weekly" ? `every ${WEEKDAY_NAMES[weekday]} at ${times}` : period === "twice" ? `twice a day, ${times}` : `every day at ${times}`;
+  return `${when} (${formatUtcOffset(offset)})`;
+}
+
+export function describeMaxPapers(settings: Settings): string {
+  return settings.maxPapers ? `up to ${settings.maxPapers}` : "all (up to the free-plan limit)";
 }
 
 export function settingsMenu(settings: Settings, target: DeliveryTarget | null, note = ""): { text: string; keyboard: InlineKeyboard } {
@@ -149,28 +253,48 @@ export function settingsMenu(settings: Settings, target: DeliveryTarget | null, 
     text:
       (note ? note + "\n\n" : "") +
       "\u2699\uFE0F <b>Settings</b>\n" +
-      `<b>Field:</b> ${escapeHtml(fieldLabel(settings.field))}\n` +
+      `<b>Topics:</b> ${escapeHtml(fieldLabel(settings.field))}\n` +
       `<b>Papers go to:</b> ${describeDelivery(settings, target)}\n` +
-      `<b>Daily digest:</b> ${escapeHtml(describeSchedule(settings))}`,
+      `<b>Schedule:</b> ${escapeHtml(describeSchedule(settings))}\n` +
+      `<b>Per delivery:</b> ${escapeHtml(describeMaxPapers(settings))}`,
     keyboard: {
       inline_keyboard: [
         [
-          { text: "Field", callback_data: "s|m|field" },
+          { text: "Topics", callback_data: "s|m|field" },
           { text: "Delivery", callback_data: "s|m|delivery" },
-          { text: "Time", callback_data: "s|m|time" },
+        ],
+        [
+          { text: "Schedule", callback_data: "s|m|time" },
+          { text: "Papers per delivery", callback_data: "s|m|max" },
         ],
         [{ text: "\u{1F50D} Run a scan now", callback_data: "s|scan" }],
+        [{ text: "\u{1F4E6} Backup & restore", callback_data: "b|menu" }],
       ],
     },
   };
 }
 
-/** Optional last first-run step: send a Cloudflare token for one-tap updates, or skip. */
-export function updatesStepScreen(): { text: string; keyboard: InlineKeyboard } {
+/** Step 1. With a Cloudflare token already connected (setup form): keep it or not. */
+export function updatesStepScreen(connected: boolean): { text: string; keyboard: InlineKeyboard } {
+  if (connected) {
+    return {
+      text:
+        stepTitle("updates", "Updates") +
+        "When I get a new version, I can install it myself with one tap, using the Cloudflare token you gave at install.\n\n" +
+        "Keep one-tap updates on?\n\n" +
+        "<i>If you say no, I forget the token and only tell you when a new version is out. You can turn it back on in /settings → Updates.</i>",
+      keyboard: {
+        inline_keyboard: [
+          [{ text: "Yes, keep it", callback_data: "s|upd|keep" }],
+          [{ text: "No, just notify me", callback_data: "s|upd|drop" }],
+        ],
+      },
+    };
+  }
   return {
     text:
-      "<b>Optional · One-tap updates</b>\n" +
-      "Send me a Cloudflare API token once, and every future update is a single tap. No GitHub needed.\n\n" +
+      stepTitle("updates", "Updates") +
+      "Want new versions installed with one tap? Send me a Cloudflare API token once.\n\n" +
       "1. Tap <b>Create token on Cloudflare</b> (log in if asked). Everything is pre-filled.\n" +
       "2. Scroll down, tap <b>Continue to summary</b>, then <b>Create Token</b>.\n" +
       "3. Copy the token and paste it here. I delete your message right away.\n\n" +
@@ -178,37 +302,39 @@ export function updatesStepScreen(): { text: string; keyboard: InlineKeyboard } 
     keyboard: {
       inline_keyboard: [
         [{ text: "Create token on Cloudflare", url: cloudflareTokenUrl("update") }],
-        [{ text: "Skip", callback_data: "s|upd|skip" }],
+        [{ text: "Skip for now", callback_data: "s|upd|skip" }],
       ],
     },
   };
 }
 
-export function doneScreen(settings: Settings, target: DeliveryTarget | null, blank: boolean): { text: string; keyboard: InlineKeyboard } {
+export interface DoneInfo {
+  updates: string;
+  keywords: number;
+  blank: boolean;
+}
+
+export function doneScreen(settings: Settings, target: DeliveryTarget | null, info: DoneInfo): { text: string; keyboard: InlineKeyboard } {
   const summary =
-    "\u2705 <b>All set!</b>\n" +
-    `<b>Field:</b> ${escapeHtml(fieldLabel(settings.field))}\n` +
+    "\u2705 <b>All set! Here's your setup:</b>\n" +
+    `<b>Updates:</b> ${escapeHtml(info.updates)}\n` +
+    `<b>Topics:</b> ${escapeHtml(fieldLabel(settings.field))}${info.keywords ? ` · ${info.keywords} terms` : ""}\n` +
     `<b>Papers go to:</b> ${describeDelivery(settings, target)}\n` +
-    `<b>Daily digest:</b> ${escapeHtml(describeSchedule(settings))}\n\n` +
+    `<b>Schedule:</b> ${escapeHtml(describeSchedule(settings))}\n` +
+    `<b>Per delivery:</b> ${escapeHtml(describeMaxPapers(settings))}\n\n` +
     "Change any of this with /settings. /help lists every command.";
-  if (blank) {
+  const change = [{ text: "Change something", callback_data: "s|m|menu" }];
+  if (info.blank) {
     return {
-      text:
-        summary +
-        "\n\n<b>No topics yet.</b> Pick a preset in /settings, or /export the blank file, fill it in and send it back as a .txt.",
-      keyboard: { inline_keyboard: [[{ text: "Settings", callback_data: "s|m|menu" }]] },
+      text: summary + "\n\n<b>No topics yet.</b> Send me a .txt with your keywords, or pick a ready list in /settings → Topics.",
+      keyboard: { inline_keyboard: [change] },
     };
   }
   return {
     text: summary,
-    keyboard: {
-      inline_keyboard: [
-        [{ text: "\u{1F50D} Run first scan", callback_data: "s|scan" }],
-        [{ text: "Settings", callback_data: "s|m|menu" }],
-      ],
-    },
+    keyboard: { inline_keyboard: [[{ text: "\u{1F50D} Run first scan", callback_data: "s|scan" }], change] },
   };
 }
 
 export const NO_TOPICS_MESSAGE =
-  "\u{1F4ED} <b>No topics yet.</b>\nChoose a field with /settings, or /export the topic file, fill it in and send it back as a .txt.";
+  "\u{1F4ED} <b>No topics yet.</b>\nPick a ready list in /settings → Topics, or /export the topic file, fill it in and send it back as a .txt.";

@@ -1,5 +1,6 @@
 // Telegram Bot handler for manual triggers and message sending
 
+import { handleBackupCallback, handleBackupDocument, sendBackup } from "./backup_ui";
 import { Env, TelegramMessage, TelegramResponse, SourceRunStatus } from "../types";
 import {
   truncateForTelegram,
@@ -68,20 +69,25 @@ import {
   DeliveryTarget,
   ORIGIN_KEY,
 } from "../services/settings";
-import { PRESETS, isPresetId, PresetId } from "../../config/presets";
+import { describeSchedule, describeMaxPapers } from "./settings_ui";
+import { PRESETS, isPresetId, PresetId, BLANK_TAXONOMY } from "../../config/presets";
 import { buildFetchPlan, loadQueryState, describeCoverage } from "../services/query";
 import { TAXONOMY_KEY, DEFAULT_TAXONOMY } from "../../config/taxonomy";
 import {
   nextOnboardingStep,
-  fieldScreen,
+  topicsScreen,
   presetConfirmScreen,
   deliveryScreen,
   channelInstructions,
   offsetScreen,
   hourScreen,
+  periodScreen,
+  weekdayScreen,
+  maxPapersScreen,
   settingsMenu,
   doneScreen,
   updatesStepScreen,
+  BACK_CLEARS,
   NO_TOPICS_MESSAGE,
 } from "./settings_ui";
 
@@ -95,7 +101,8 @@ import {
 } from "./update_ui";
 import { looksLikeGitHubToken, redactSecrets } from "../services/update";
 import { handleCloudflareTokenMessage } from "./update_ui";
-import { loadCfConnection } from "../services/cf_update";
+import { loadCfConnection, forgetCfToken } from "../services/cf_update";
+import { effectiveUpdateMethod, methodLabel } from "./update_ui";
 import { envOwnerId } from "../services/settings";
 import { BOT_NAME } from "../brand";
 
@@ -117,30 +124,7 @@ export function isAuthorizedUser(env: Env, userId: unknown, logger?: Logger, own
   return typeof userId === "number" && ids.includes(userId);
 }
 
-interface BotCommand {
-  command: string;
-  description: string;
-}
-
-const BOT_COMMANDS: BotCommand[] = [
-  { command: "scan", description: "Run a scan now — fetch and deliver new papers immediately" },
-  { command: "settings", description: "Field, where papers go, and the daily time" },
-  { command: "review", description: "Review cards for papers scored 3.0–5.0 (👍 sends, 👎 keeps out)" },
-  { command: "report", description: "Run history for the last N days (default 14)" },
-  { command: "feedback", description: "👍/👎 tallies collected from the buttons" },
-  { command: "topics", description: "Show the relevance taxonomy (optionally one section)" },
-  { command: "add", description: "Add a term: /add <section> <term>" },
-  { command: "remove", description: "Remove a term: /remove <section> <term>" },
-  { command: "config", description: "Section sizes and when the taxonomy was last edited" },
-  { command: "reset", description: "Restore the default taxonomy (/reset confirm)" },
-  { command: "export", description: "Send the taxonomy as a .txt file" },
-  { command: "import", description: "Send a .txt taxonomy file to replace the current one" },
-  { command: "recent", description: "Re-post papers from last run (default 5, max 10)" },
-  { command: "status", description: "Show last run status and statistics" },
-  { command: "update", description: "Check for a new Paperboy version and update in one tap" },
-  { command: "version", description: "Show the running version" },
-  { command: "help", description: "Show available commands" },
-];
+import { BOT_COMMANDS } from "../bot_wiring";
 
 /**
  * Publish the command menu. Telegram stores this server-side, so a deploy alone does
@@ -479,27 +463,46 @@ export async function applyPreset(env: Env, presetId: PresetId): Promise<Setting
   return updateSettings(env, { field: presetId });
 }
 
+const TEMPLATE_CAPTION =
+  "Your topics file. Write your keywords under [include.keywords], one per line (instructions at the top), save it, and send the .txt back to me.";
+
+/** Send a topic list as an editable topics.txt. */
+async function sendTopicsFile(env: Env, chatId: number, text: string, caption: string, logger: Logger): Promise<void> {
+  await sendDocument(env, chatId, "topics.txt", exportTaxonomyText(parseTaxonomy(text)), caption, logger);
+}
+
 /** Show the screen for the next first-run question, or the summary when all are answered. */
 async function sendNextOnboardingScreen(env: Env, chatId: number, settings: Settings, logger: Logger, edit?: { messageId: number }): Promise<void> {
   const step = nextOnboardingStep(settings);
   let screen: { text: string; keyboard: InlineKeyboard };
-  if (step === "field") screen = fieldScreen(1);
-  else if (step === "delivery") screen = deliveryScreen(2, settings.channelTitle);
+  if (step === "updates") {
+    const connected = !!(await loadCfConnection(env));
+    screen = updatesStepScreen(connected);
+    const awaiting = connected ? undefined : "cloudflare_token";
+    if (settings.awaiting !== awaiting) settings = await updateSettings(env, { awaiting });
+  } else if (step === "topics") {
+    if (settings.awaiting) settings = await updateSettings(env, { awaiting: undefined });
+    // The template first, so the buttons end up below it.
+    await sendTopicsFile(env, chatId, BLANK_TAXONOMY, TEMPLATE_CAPTION, logger);
+    screen = topicsScreen(true);
+    edit = undefined;
+  } else if (step === "delivery") screen = deliveryScreen(true, settings.channelTitle);
+  else if (step === "period") screen = periodScreen(true);
+  else if (step === "weekday") screen = weekdayScreen(true);
   else if (step === "offset") {
-    screen = offsetScreen(3);
+    screen = offsetScreen(true);
     if (settings.awaiting !== "offset") settings = await updateSettings(env, { awaiting: "offset" });
-  } else if (step === "hour") screen = hourScreen(settings.utcOffsetMinutes ?? 0);
-  else if (step === "updates" && (await loadCfConnection(env))) {
-    // Already connected (installed from the setup form, or CF_API_TOKEN set): nothing to ask.
-    settings = await updateSettings(env, { updatesAsked: true });
-    return sendNextOnboardingScreen(env, chatId, settings, logger, edit);
-  } else if (step === "updates") {
-    screen = updatesStepScreen();
-    if (settings.awaiting !== "cloudflare_token") settings = await updateSettings(env, { awaiting: "cloudflare_token" });
-  } else {
+  } else if (step === "hour") screen = hourScreen(settings.utcOffsetMinutes ?? 0, settings, true);
+  else if (step === "max") screen = maxPapersScreen(true);
+  else {
     settings = await updateSettings(env, { onboarded: true, awaiting: undefined });
     const taxonomy = await loadTaxonomy(env);
-    screen = doneScreen(settings, resolveDeliveryTarget(settings, env), anchorTermCount(taxonomy) === 0);
+    const keywords = anchorTermCount(taxonomy);
+    screen = doneScreen(settings, resolveDeliveryTarget(settings, env), {
+      updates: methodLabel(await effectiveUpdateMethod(env, settings)),
+      keywords,
+      blank: keywords === 0,
+    });
   }
   if (edit) await editMessage(env, chatId, edit.messageId, screen.text, screen.keyboard, logger);
   else await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, screen.text, logger, screen.keyboard);
@@ -548,14 +551,16 @@ async function handleSettingsCallback(
   if (action === "m") {
     // Show one settings page
     if (value === "field") {
-      const s = fieldScreen();
+      const s = topicsScreen(false, anchorTermCount(await loadTaxonomy(env)));
       await editMessage(env, chatId, messageId, s.text, s.keyboard, logger);
     } else if (value === "delivery") {
-      const s = deliveryScreen(undefined, settings.channelTitle);
+      const s = deliveryScreen(false, settings.channelTitle);
       await editMessage(env, chatId, messageId, s.text, s.keyboard, logger);
     } else if (value === "time") {
-      await updateSettings(env, { awaiting: "offset" });
-      const s = offsetScreen();
+      const s = periodScreen(false);
+      await editMessage(env, chatId, messageId, s.text, s.keyboard, logger);
+    } else if (value === "max") {
+      const s = maxPapersScreen(false);
       await editMessage(env, chatId, messageId, s.text, s.keyboard, logger);
     } else {
       if (settings.awaiting) settings = await updateSettings(env, { awaiting: undefined });
@@ -580,10 +585,25 @@ async function handleSettingsCallback(
       await answerCallbackQuery(env, query.id, "", logger);
       return new Response("OK");
     }
-    const next = await applyPreset(env, value);
+    let next = await applyPreset(env, value);
     logger.info(`field preset set to ${value}`);
     await answerCallbackQuery(env, query.id, `${PRESETS[value].name} selected`, logger);
-    await afterSettingChange(env, chatId, messageId, next, `\u2705 Field set to <b>${escapeHtml(PRESETS[value].name)}</b>.`, logger);
+    if (value !== "blank") {
+      await sendTopicsFile(
+        env,
+        chatId,
+        PRESETS[value].text,
+        `The ${PRESETS[value].name} list. It's active now. To fine-tune it, add your own keywords under [include.keywords], save, and send the .txt back any time.`,
+        logger
+      );
+    }
+    if (next.onboarded === false) {
+      next = await updateSettings(env, { topicsAsked: true });
+      // The file went out below the old screen: continue with a fresh message.
+      await sendNextOnboardingScreen(env, chatId, next, logger);
+      return new Response("OK");
+    }
+    await afterSettingChange(env, chatId, messageId, next, `\u2705 Topics set to <b>${escapeHtml(PRESETS[value].name)}</b>.`, logger);
     return new Response("OK");
   }
 
@@ -614,9 +634,8 @@ async function handleSettingsCallback(
     }
     const next = await updateSettings(env, { utcOffsetMinutes: minutes, awaiting: undefined });
     await answerCallbackQuery(env, query.id, formatUtcOffset(minutes), logger);
-    const s = hourScreen(minutes);
+    const s = hourScreen(minutes, next, next.onboarded === false);
     await editMessage(env, chatId, messageId, s.text, s.keyboard, logger);
-    void next;
     return new Response("OK");
   }
 
@@ -628,14 +647,111 @@ async function handleSettingsCallback(
     }
     const next = await updateSettings(env, { hour, awaiting: undefined });
     await answerCallbackQuery(env, query.id, `${String(hour).padStart(2, "0")}:00`, logger);
-    await afterSettingChange(env, chatId, messageId, next, `\u2705 Daily digest at <b>${String(hour).padStart(2, "0")}:00 ${escapeHtml(formatUtcOffset(next.utcOffsetMinutes ?? 0))}</b>.`, logger);
+    await afterSettingChange(env, chatId, messageId, next, `\u2705 Schedule: <b>${escapeHtml(describeSchedule(next))}</b>.`, logger);
+    return new Response("OK");
+  }
+
+  if (action === "pr") {
+    if (value !== "daily" && value !== "twice" && value !== "weekly") {
+      await answerCallbackQuery(env, query.id, "Unknown option.", logger);
+      return new Response("OK");
+    }
+    const next = await updateSettings(env, { period: value });
+    await answerCallbackQuery(env, query.id, "", logger);
+    if (next.onboarded === false) {
+      await sendNextOnboardingScreen(env, chatId, next, logger, { messageId });
+    } else if (value === "weekly") {
+      const s = weekdayScreen(false);
+      await editMessage(env, chatId, messageId, s.text, s.keyboard, logger);
+    } else {
+      await updateSettings(env, { awaiting: "offset" });
+      const s = offsetScreen(false);
+      await editMessage(env, chatId, messageId, s.text, s.keyboard, logger);
+    }
+    return new Response("OK");
+  }
+
+  if (action === "wd") {
+    const day = Number(value);
+    if (!Number.isInteger(day) || day < 0 || day > 6) {
+      await answerCallbackQuery(env, query.id, "Invalid day.", logger);
+      return new Response("OK");
+    }
+    const next = await updateSettings(env, { weekday: day });
+    await answerCallbackQuery(env, query.id, "", logger);
+    if (next.onboarded === false) {
+      await sendNextOnboardingScreen(env, chatId, next, logger, { messageId });
+    } else {
+      await updateSettings(env, { awaiting: "offset" });
+      const s = offsetScreen(false);
+      await editMessage(env, chatId, messageId, s.text, s.keyboard, logger);
+    }
+    return new Response("OK");
+  }
+
+  if (action === "mx") {
+    const max = Number(value);
+    if (![0, 10, 20].includes(max)) {
+      await answerCallbackQuery(env, query.id, "Invalid option.", logger);
+      return new Response("OK");
+    }
+    const next = await updateSettings(env, { maxPapers: max });
+    await answerCallbackQuery(env, query.id, "", logger);
+    await afterSettingChange(env, chatId, messageId, next, `\u2705 Papers per delivery: <b>${escapeHtml(describeMaxPapers(next))}</b>.`, logger);
+    return new Response("OK");
+  }
+
+  if (action === "bk") {
+    const fields = BACK_CLEARS[value];
+    if (!fields || settings.onboarded !== false) {
+      await answerCallbackQuery(env, query.id, "", logger);
+      return new Response("OK");
+    }
+    const patch: Partial<Settings> = { awaiting: undefined };
+    for (const f of fields) (patch as any)[f] = undefined;
+    const next = await updateSettings(env, patch);
+    await answerCallbackQuery(env, query.id, "", logger);
+    await sendNextOnboardingScreen(env, chatId, next, logger, { messageId });
+    return new Response("OK");
+  }
+
+  if (action === "tskip") {
+    // Skipping topics leaves an empty list, so nothing unrelated is delivered.
+    let next = settings;
+    if (!settings.field) next = await applyPreset(env, "blank");
+    next = await updateSettings(env, { topicsAsked: true });
+    await answerCallbackQuery(env, query.id, "Skipped", logger);
+    await sendNextOnboardingScreen(env, chatId, next, logger, { messageId });
+    return new Response("OK");
+  }
+
+  if (action === "tx") {
+    const taxonomy = await loadTaxonomy(env);
+    await answerCallbackQuery(env, query.id, "", logger);
+    await sendDocument(env, chatId, "topics.txt", exportTaxonomyText(taxonomy), TEMPLATE_CAPTION, logger);
     return new Response("OK");
   }
 
   if (action === "upd") {
-    const next = await updateSettings(env, { updatesAsked: true, awaiting: undefined });
-    await answerCallbackQuery(env, query.id, "Skipped", logger);
-    await afterSettingChange(env, chatId, messageId, next, "OK — I'll just tell you about new versions.", logger);
+    let note = "OK — I'll just tell you about new versions.";
+    const patch: Partial<Settings> = { updatesAsked: true, awaiting: undefined };
+    if (value === "keep") {
+      patch.updateMethod = "cloudflare";
+      note = "\u2705 One-tap updates stay on.";
+    } else if (value === "drop") {
+      patch.updateMethod = "notify";
+      const result = await forgetCfToken(env);
+      note =
+        result.secret === "failed"
+          ? "I stopped using the Cloudflare token, but couldn't delete it from the Worker. Remove <code>CF_API_TOKEN</code> in Cloudflare → your Worker → Settings → Variables and Secrets."
+          : "\u2705 Done: I forgot the Cloudflare token and will only tell you about new versions. To remove it on Cloudflare too: My Profile → API Tokens → Paperboy → Delete.";
+      await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, note, logger);
+    } else {
+      patch.updateMethod = "notify";
+    }
+    const next = await updateSettings(env, patch);
+    await answerCallbackQuery(env, query.id, value === "keep" ? "Kept" : value === "drop" ? "Token forgotten" : "Skipped", logger);
+    await afterSettingChange(env, chatId, messageId, next, note, logger);
     return new Response("OK");
   }
 
@@ -663,9 +779,8 @@ async function handleOffsetText(env: Env, chatId: number, text: string, settings
   }
   const next = await updateSettings(env, { utcOffsetMinutes: minutes, awaiting: undefined });
   void settings;
-  const s = hourScreen(minutes);
+  const s = hourScreen(minutes, next, next.onboarded === false);
   await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, s.text, logger, s.keyboard);
-  void next;
 }
 
 /** /start, including the one-time /start claim_<code> deep link from the setup page. */
@@ -689,7 +804,7 @@ async function handleStart(env: Env, message: any, settings: Settings, logger: L
       await sendTelegramMessage(
         env.TELEGRAM_BOT_TOKEN,
         chatId,
-        `\u{1F44B} <b>Welcome to ${BOT_NAME}!</b>\nYou are now the owner of this bot; it answers nobody else. Three quick questions and you're done.\n\n` +
+        `\u{1F44B} <b>Welcome to ${BOT_NAME}!</b>\nYou are now the owner of this bot; it answers nobody else. Five quick steps and you're done.\n\n` +
           `Your Telegram ID: <code>${userId}</code>\n` +
           "<i>Optional: to lock the bot to you even if its storage is ever reset, add <code>OWNER_ID</code> = this number in Cloudflare → your Worker → Settings → Variables and Secrets (type Secret).</i>",
         logger
@@ -713,7 +828,7 @@ async function handleStart(env: Env, message: any, settings: Settings, logger: L
       await sendTelegramMessage(
         env.TELEGRAM_BOT_TOKEN,
         chatId,
-        `\u{1F44B} <b>Welcome to ${BOT_NAME}!</b>\nThis bot is locked to your Telegram ID, so it answers nobody else. Three quick questions and you're done.`,
+        `\u{1F44B} <b>Welcome to ${BOT_NAME}!</b>\nThis bot is locked to your Telegram ID, so it answers nobody else. Five quick steps and you're done.`,
         logger
       );
       await sendNextOnboardingScreen(env, chatId, next, logger);
@@ -884,6 +999,7 @@ async function handleCallbackQuery(
   }
   if (parts[0] === "s") return handleSettingsCallback(env, query, parts, settings, logger, fetchAndSendPapers);
   if (parts[0] === "u") return handleUpdateCallback(env, query, parts, settings, logger);
+  if (parts[0] === "b") return handleBackupCallback(env, query, parts, logger);
 
   if (parts[0] === "rc") return renderReviewCard(env, query, Number(parts[1]), logger);
   if (parts[0] === "rv") return voteReviewCard(env, query, parts[1] === "1", Number(parts[2]), logger);
@@ -1115,6 +1231,18 @@ async function handleUpdateInner(
     return new Response("OK");
   }
 
+  if (text === "/backup" || text.startsWith("/backup@")) {
+    const r = await sendBackup(env, chatId, logger, "manual");
+    if (!r.ok) await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "I couldn't send the backup just now. Try again in a minute.", logger);
+    return new Response("OK");
+  }
+
+  // A backup file (.json) sent back: offer to restore it.
+  if (message.document && (String(message.document.file_name || "").toLowerCase().endsWith(".json") || message.document.mime_type === "application/json")) {
+    await handleBackupDocument(env, chatId, message.document, logger);
+    return new Response("OK");
+  }
+
   // A .txt file from an authorised user replaces the taxonomy (the /export round trip).
   if (message.document) {
     const doc = message.document;
@@ -1165,7 +1293,8 @@ async function handleUpdateInner(
     // Searches always follow the imported terms. A preset field (RF/ML/Biomedical) keeps
     // its arXiv categories, since an edited export is still that field; a list imported
     // on top of Blank (or no field) becomes "custom": its terms only, no category gate.
-    if (settings.field === "blank") await updateSettings(env, { field: "custom" });
+    const inTopicsStep = settings.onboarded === false && nextOnboardingStep(settings) === "topics";
+    if (settings.field === "blank" || (inTopicsStep && !settings.field)) await updateSettings(env, { field: "custom" });
     const diff = diffTaxonomy(before, saved);
 
     let msg = "\u2705 <b>Topic list updated</b>\n";
@@ -1194,7 +1323,19 @@ async function handleUpdateInner(
     }
     msg += "\n\n<i>New terms are searched first on the next scan (/scan to run one now). /reset confirm restores the preset.</i>";
 
-    await sendChunked(env, chatId, msg, logger);
+    if (inTopicsStep) {
+      // First-run setup: a short confirmation, then the next step.
+      await sendTelegramMessage(
+        env.TELEGRAM_BOT_TOKEN,
+        chatId,
+        `\u2705 <b>Got your topics.</b> ${ownKeywords > 0 ? `${ownKeywords} keyword${ownKeywords === 1 ? "" : "s"}` : `${diff.termCount} terms`} saved. Edit the file and send it again any time.`,
+        logger
+      );
+      const next = await updateSettings(env, { topicsAsked: true });
+      await sendNextOnboardingScreen(env, chatId, next, logger);
+    } else {
+      await sendChunked(env, chatId, msg, logger);
+    }
     logger.info(
       `taxonomy imported by @${username}: +${diff.added.length} -${diff.removed.length} (${diff.termCount} terms)`
     );
@@ -1477,7 +1618,7 @@ async function handleUpdateInner(
   if (text === "/help" || text.startsWith("/help@")) {
     const helpMsg = "\u{1F916} <b>Paperboy Commands</b>\n\n" +
       "/scan - Scan now: query the sources and deliver new papers.\n" +
-      "/settings - Field, where papers go (this chat or a channel), daily time.\n" +
+      "/settings - Topics, where papers go (this chat or a channel), schedule, papers per delivery, updates.\n" +
       "/review [list] - Borderline papers (score 3.0-5.0) that were not sent; 👍 publishes.\n" +
       "/report [days] - Run history: fetched -> relevant -> sent (default 14 days).\n" +
       "/feedback - Tally of the 👍/👎 buttons under delivered papers.\n" +
@@ -1487,7 +1628,8 @@ async function handleUpdateInner(
       "/reset - Restore your field's preset topic list.\n" +
       "/recent [n] - Re-send papers from the last run (default 5, max 10).\n" +
       "/status - Last run time, papers per source, errors.\n" +
-      "/update - Check for a new version and update in one tap.\n" +
+      "/update - Check for a new version and update in one tap (I send you a backup first).\n" +
+      "/backup - Get a backup file of your settings and topics. Send it back to restore.\n" +
       "/version - Show the running version.\n" +
       "/help - Show this message.\n\n" +
       "A digest runs automatically once a day at the time set in /settings.\n" +

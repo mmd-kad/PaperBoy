@@ -10,9 +10,11 @@ import {
   applyCloudflareUpdate,
   loadCfConnection,
   CF_KEY,
+  liveVersionId,
 } from "../src/services/cf_update";
 import { parseVersionInfo, redactSecrets, sha256Hex, UPDATE_PENDING_KEY } from "../src/services/update";
 import { handleTelegramUpdate } from "../src/handlers/telegram";
+import { checkPendingUpdate, UNDO_KEY } from "../src/handlers/update_ui";
 import { saveSettings, loadSettings, ORIGIN_KEY } from "../src/services/settings";
 import { VERSION } from "../src/version";
 import { Logger } from "../src/utils/helpers";
@@ -41,6 +43,7 @@ interface World {
   putStatus: number;
 }
 
+const PREV_VERSION_ID = "22222222-2222-4222-8222-222222222222";
 const WORKER = "export default { fetch() { return new Response('new'); } };\n" + "// pad\n".repeat(20);
 
 function install(world: World) {
@@ -100,6 +103,17 @@ function install(world: World) {
       }
       if (path === `${base}/schedules` && method === "PUT") return json({ success: true, result: { schedules: [] } });
       if (path === base && method === "PUT") return json({ success: world.putStatus === 200, result: {} }, world.putStatus);
+      if (path === `${base}/deployments` && method === "GET")
+        return json({
+          success: true,
+          result: {
+            deployments: [
+              { id: "d1", created_on: "2026-12-01T00:00:00Z", versions: [{ version_id: "11111111-1111-4111-8111-111111111111", percentage: 100 }] },
+              { id: "d2", created_on: "2026-12-10T00:00:00Z", versions: [{ version_id: PREV_VERSION_ID, percentage: 100 }] },
+            ],
+          },
+        });
+      if (path === `${base}/deployments` && method === "POST") return json({ success: true, result: { id: "d3" } });
       return json({ success: false }, 404);
     }
     throw new Error("unexpected fetch " + url);
@@ -192,7 +206,7 @@ describe("applyCloudflareUpdate", () => {
   it("uploads the verified worker with inherited bindings and keeps crons", async () => {
     await connect();
     const r = await applyCloudflareUpdate(env, (await loadCfConnection(env))!);
-    expect(r).toEqual({ ok: true, version: NEXT, restoredCrons: false });
+    expect(r).toEqual({ ok: true, version: NEXT, restoredCrons: false, previousVersionId: PREV_VERSION_ID });
     const put = world.cf.find(c => c.method === "PUT" && c.path.endsWith("/scripts/paperboy"))!;
     const meta = JSON.parse(await (put.form!.get("metadata") as Blob).text());
     expect(meta.bindings.map((b: any) => b.name)).toEqual(["PAPER_KV", "TELEGRAM_BOT_TOKEN", "LOG_LEVEL"]);
@@ -263,19 +277,83 @@ describe("through the bot", () => {
     expect(s.updateMethod).toBe("cloudflare");
     expect(s.awaiting).toBeUndefined();
     expect(JSON.stringify(world.telegram)).not.toContain(CF_TOKEN);
-    expect(world.cf.some(c => c.method === "PUT" && c.path.endsWith("/scripts/paperboy"))).toBe(true);
+    // Connecting never updates on its own: it asks.
+    expect(world.cf.some(c => c.method === "PUT" && c.path.endsWith("/scripts/paperboy"))).toBe(false);
+    expect(texts().at(-1)).toContain(`Paperboy ${NEXT} is available`);
+    expect(texts().at(-1)).toContain("Nothing changes until you tap Update now");
+    // Update now: backup file first, then the upload.
+    await handleTelegramUpdate(env, cb("u|go"), logger, noScan);
+    const backupAt = world.seq.indexOf("tg:sendDocument");
+    const putAt = world.seq.findIndex(x => x === "cf:PUT /accounts/" + ACCOUNT + "/workers/scripts/paperboy");
+    expect(backupAt).toBeGreaterThan(-1);
+    expect(backupAt).toBeLessThan(putAt);
     expect(texts().some(t => t.includes(`Version ${NEXT} is installed`))).toBe(true);
     expect(JSON.parse((await env.PAPER_KV.get(UPDATE_PENDING_KEY))!).method).toBe("cloudflare");
   });
 
-  it("first run: pasting the key in the optional updates step connects it and finishes setup", async () => {
-    await saveSettings(env, { ownerId: 42, onboarded: false, field: "rf", delivery: "chat", utcOffsetMinutes: 0, hour: 7, awaiting: "cloudflare_token" });
+  it("backup send fails → nothing is updated; the owner can retry or update without backup", async () => {
+    await connect();
+    await saveSettings(env, { ownerId: 42, onboarded: true, delivery: "chat", updateMethod: "cloudflare" });
+    const real = globalThis.fetch;
+    vi.stubGlobal("fetch", async (input: string, init?: any) => {
+      if (String(input).includes("/sendDocument")) {
+        world.seq.push("tg:sendDocument");
+        return new Response(JSON.stringify({ ok: false, description: "Bad Request" }), { status: 400 });
+      }
+      return real(input, init);
+    });
+    await handleTelegramUpdate(env, cb("u|go"), logger, noScan);
+    expect(world.cf.some(c => c.method === "PUT")).toBe(false);
+    expect(texts().at(-1)).toContain("couldn't send you a backup");
+    const last = world.telegram.filter(c => c.method === "sendMessage").pop()!;
+    expect(JSON.stringify(last.body.reply_markup)).toContain("u|gonb");
+    await handleTelegramUpdate(env, cb("u|gonb"), logger, noScan);
+    expect(world.cf.some(c => c.method === "PUT" && c.path.endsWith("/scripts/paperboy"))).toBe(true);
+  });
+
+  it("Undo update: remembers the live version before the upload and rolls back to it", async () => {
+    await connect();
+    await saveSettings(env, { ownerId: 42, onboarded: true, delivery: "chat", updateMethod: "cloudflare" });
+    await handleTelegramUpdate(env, cb("u|go"), logger, noScan);
+    const undo = JSON.parse((await env.PAPER_KV.get(UNDO_KEY))!);
+    expect(undo).toMatchObject({ versionId: PREV_VERSION_ID, from: VERSION, to: NEXT });
+    // The deployments list is read before the upload.
+    expect(world.seq.indexOf(`cf:GET /accounts/${ACCOUNT}/workers/scripts/paperboy/deployments`)).toBeLessThan(
+      world.seq.indexOf(`cf:PUT /accounts/${ACCOUNT}/workers/scripts/paperboy`)
+    );
+    // Pretend we're now running NEXT: the confirmation offers Undo.
+    await env.PAPER_KV.put(UNDO_KEY, JSON.stringify({ ...undo, to: VERSION, from: "1.0.0" }));
+    await env.PAPER_KV.put(UPDATE_PENDING_KEY, JSON.stringify({ method: "cloudflare", target: VERSION, from: "1.0.0", requestedAt: Date.now(), chatId: 42 }));
+    await checkPendingUpdate(env, logger);
+    const confirm = world.telegram.filter(c => c.method === "sendMessage").pop()!;
+    expect(confirm.body.text).toContain("now running");
+    expect(JSON.stringify(confirm.body.reply_markup)).toContain("u|undo");
+    await handleTelegramUpdate(env, cb("u|undo"), logger, noScan);
+    expect(texts().at(-1)).toContain("Go back to 1.0.0?");
+    await handleTelegramUpdate(env, cb("u|undo2"), logger, noScan);
+    const post = world.cf.find(c => c.method === "POST" && c.path.endsWith("/deployments"))!;
+    expect(post.body).toMatchObject({ strategy: "percentage", versions: [{ version_id: PREV_VERSION_ID, percentage: 100 }] });
+    expect(texts().at(-1)).toContain("Going back to 1.0.0");
+    expect(await env.PAPER_KV.get(UNDO_KEY)).toBeNull();
+  });
+
+  it("liveVersionId picks the newest deployment's 100% version", () => {
+    expect(liveVersionId({ result: { deployments: [] } })).toBeUndefined();
+    expect(liveVersionId(null)).toBeUndefined();
+    expect(
+      liveVersionId({ result: { deployments: [{ created_on: "2026-01-02", versions: [{ version_id: PREV_VERSION_ID, percentage: 100 }] }, { created_on: "2026-01-01", versions: [{ version_id: "x", percentage: 100 }] }] } })
+    ).toBe(PREV_VERSION_ID);
+    expect(liveVersionId({ result: { deployments: [{ created_on: "z", versions: [{ version_id: PREV_VERSION_ID, percentage: 50 }] }] } })).toBeUndefined();
+  });
+
+  it("first run, no token yet: pasting one in step 1 connects it and moves on to topics", async () => {
+    await saveSettings(env, { ownerId: 42, onboarded: false, awaiting: "cloudflare_token" });
     await handleTelegramUpdate(env, msg(CF_TOKEN, 42, 77), logger, noScan);
     expect(world.telegram.find(c => c.method === "deleteMessage")!.body.message_id).toBe(77);
     expect((await loadCfConnection(env))!.scriptName).toBe("paperboy");
     const s = await loadSettings(env);
-    expect(s).toMatchObject({ onboarded: true, updatesAsked: true, updateMethod: "cloudflare" });
-    expect(texts().some(t => t.includes("All set"))).toBe(true);
+    expect(s).toMatchObject({ onboarded: false, updatesAsked: true, updateMethod: "cloudflare" });
+    expect(texts().some(t => t.includes("Step 2 of 5"))).toBe(true);
     expect(JSON.stringify(world.telegram)).not.toContain(CF_TOKEN);
   });
 

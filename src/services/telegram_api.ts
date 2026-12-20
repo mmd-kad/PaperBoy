@@ -116,3 +116,43 @@ export async function editMessage(
   }
 }
 
+
+/**
+ * Send a file as a Telegram document. Returns whether Telegram accepted it, so callers
+ * (the pre-update backup) can wait for a confirmed delivery. Never throws.
+ */
+export async function sendTelegramDocument(
+  token: string,
+  chatId: string | number,
+  filename: string,
+  content: string,
+  caption: string,
+  mimeType = "application/json"
+): Promise<{ ok: boolean; description?: string }> {
+  try {
+    const form = new FormData();
+    form.append("chat_id", String(chatId));
+    form.append("caption", caption.slice(0, 1024));
+    form.append("parse_mode", "HTML");
+    form.append("document", new Blob([content], { type: mimeType }) as any, filename);
+    const response = await fetch(`${TELEGRAM_API_BASE}${token}/sendDocument`, { method: "POST", body: form });
+    const result: any = await response.json().catch(() => null);
+    if (result?.ok) return { ok: true };
+    return { ok: false, description: String(result?.description || `HTTP ${response.status}`).slice(0, 200) };
+  } catch (e) {
+    return { ok: false, description: "network error" };
+  }
+}
+
+/** Download a file the user sent (getFile → file URL) as text; null on any failure. */
+export async function downloadTelegramFileText(token: string, fileId: string): Promise<string | null> {
+  try {
+    const info: any = await callTelegram(token, "getFile", { file_id: fileId });
+    if (!info?.ok || !info.result?.file_path) return null;
+    const res = await fetch(`https://api.telegram.org/file/bot${token}/${info.result.file_path}`);
+    if (!res.ok) return null;
+    return await res.text();
+  } catch {
+    return null;
+  }
+}

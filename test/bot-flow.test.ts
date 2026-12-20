@@ -7,17 +7,22 @@ import { loadTaxonomy, anchorTermCount } from "../src/services/taxonomy";
 import { deriveWebhookSecret, Logger } from "../src/utils/helpers";
 import { fakeEnv, FAKE_TOKEN } from "./fakes";
 
-type Call = { method: string; body: any };
+type Call = { method: string; body: any; url: string; http: string };
 let calls: Call[];
 let webhookUrl = "";
+let fileText = "";
 
 beforeEach(() => {
   calls = [];
   webhookUrl = "";
+  fileText = "";
   vi.stubGlobal("fetch", async (url: string, init?: any) => {
-    const method = String(url).split("/").pop()!;
+    const u = String(url);
+    const method = u.split("?")[0].split("/").pop()!;
     const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
-    calls.push({ method, body });
+    calls.push({ method, body, url: u, http: init?.method || "GET" });
+    if (u.startsWith("https://api.telegram.org/file/")) return new Response(fileText);
+    if (method === "getFile") return new Response(JSON.stringify({ ok: true, result: { file_path: "documents/topics.txt" } }));
     let result: any = true;
     if (method === "getMe") result = { id: 1, is_bot: true, username: "test_paper_bot" };
     if (method === "getWebhookInfo") result = { url: webhookUrl };
@@ -40,6 +45,16 @@ const cb = (data: string, from = 42) => ({
 });
 const sent = () => calls.filter(c => c.method === "sendMessage" || c.method === "editMessageText");
 const lastText = () => sent().at(-1)?.body.text as string;
+const documents = () => calls.filter(c => c.method === "sendDocument");
+const doc = (from = 42) => ({
+  update_id: 3,
+  message: {
+    message_id: 6,
+    document: { file_id: "f1", file_name: "topics.txt", mime_type: "text/plain", file_size: 400 },
+    from: { id: from, username: "u" },
+    chat: { id: from, type: "private" },
+  },
+});
 
 describe("/setup page", () => {
   it("connects the webhook with the derived secret and shows a claim link", async () => {
@@ -92,20 +107,44 @@ describe("claim and onboarding through the webhook handler", () => {
     expect(sent().length).toBe(0);
   });
 
-  it("/start claim_<code> → owner, then field → delivery → offset → hour → done", async () => {
+  it("/start claim_<code> → five steps: updates, topics, delivery, schedule, papers → summary", async () => {
     const env = fakeEnv();
     const { code } = await getOrCreateClaimCode(env);
     await handleTelegramUpdate(env, msg(`/start claim_${code}`), logger, noScan);
     expect((await loadSettings(env)).ownerId).toBe(42);
-    expect(lastText()).toContain("Step 1/3");
+    // Step 1: no Cloudflare token connected (manual install) → token link + Skip.
+    expect(lastText()).toContain("Step 1 of 5 · Updates");
+    expect(JSON.stringify(sent().at(-1)!.body.reply_markup)).toContain("dash.cloudflare.com/profile/api-tokens");
+    expect(JSON.stringify(sent().at(-1)!.body.reply_markup)).toContain("s|upd|skip");
+    expect((await loadSettings(env)).awaiting).toBe("cloudflare_token");
+
+    await handleTelegramUpdate(env, cb("s|upd|skip"), logger, noScan);
+    expect((await loadSettings(env)).updateMethod).toBe("notify");
+    // Step 2: the template file, then preset buttons.
+    expect(documents().length).toBe(1);
+    expect(lastText()).toContain("Step 2 of 5 · Your topics");
+    expect(lastText()).toContain("send the file back");
+    const buttons = JSON.stringify(sent().at(-1)!.body.reply_markup);
+    expect(buttons).toContain("s|p|rf");
+    expect(buttons).toContain("s|p|ml");
+    expect(buttons).toContain("s|p|biomedical");
+    expect(buttons).toContain("s|tskip");
+    expect(buttons).toContain("s|bk|updates");
 
     await handleTelegramUpdate(env, cb("s|p|ml"), logger, noScan);
     expect((await loadSettings(env)).field).toBe("ml");
     expect((await loadTaxonomy(env)).sections["include.ml_core"]).toBeTruthy();
-    expect(lastText()).toContain("Step 2/3");
+    expect(documents().length).toBe(2); // the preset, as an editable .txt
+    expect(lastText()).toContain("Step 3 of 5 · Where to send papers");
 
     await handleTelegramUpdate(env, cb("s|d|chat"), logger, noScan);
-    expect(lastText()).toContain("Step 3/3");
+    expect(lastText()).toContain("Step 4 of 5 · How often");
+    expect(lastText()).toContain("How often");
+
+    await handleTelegramUpdate(env, cb("s|pr|weekly"), logger, noScan);
+    expect(lastText()).toContain("Which day");
+    await handleTelegramUpdate(env, cb("s|wd|3"), logger, noScan);
+    expect(lastText()).toContain("time zone");
     expect((await loadSettings(env)).awaiting).toBe("offset");
 
     await handleTelegramUpdate(env, msg("+3:30"), logger, noScan); // typed offset
@@ -113,29 +152,73 @@ describe("claim and onboarding through the webhook handler", () => {
     expect(lastText()).toContain("UTC+3:30");
 
     await handleTelegramUpdate(env, cb("s|h|7"), logger, noScan);
-    // Optional step: one-tap updates with a Cloudflare token, or Skip.
-    expect(lastText()).toContain("One-tap updates");
-    expect(JSON.stringify(sent().at(-1)!.body.reply_markup)).toContain("dash.cloudflare.com/profile/api-tokens");
-    expect((await loadSettings(env)).awaiting).toBe("cloudflare_token");
+    expect(lastText()).toContain("Step 5 of 5 · Papers per delivery");
 
-    await handleTelegramUpdate(env, cb("s|upd|skip"), logger, noScan);
+    await handleTelegramUpdate(env, cb("s|mx|20"), logger, noScan);
     const s = await loadSettings(env);
-    expect(s).toMatchObject({ delivery: "chat", hour: 7, onboarded: true, updatesAsked: true });
+    expect(s).toMatchObject({ delivery: "chat", period: "weekly", weekday: 3, hour: 7, maxPapers: 20, onboarded: true, updatesAsked: true, topicsAsked: true });
     expect(s.awaiting).toBeUndefined();
     expect(lastText()).toContain("All set");
-    expect(JSON.stringify(sent().at(-1)!.body.reply_markup)).toContain("s|scan");
+    expect(lastText()).toContain("every Wednesday at 07:00 (UTC+3:30)");
+    expect(lastText()).toContain("tell me only");
+    expect(lastText()).toContain("up to 20");
+    const summary = JSON.stringify(sent().at(-1)!.body.reply_markup);
+    expect(summary).toContain("s|scan");
+    expect(summary).toContain("s|m|menu");
+
+    await handleTelegramUpdate(env, cb("s|m|menu"), logger, noScan);
+    expect(lastText()).toContain("Settings");
+    expect(JSON.stringify(sent().at(-1)!.body.reply_markup)).toContain("s|m|max");
   });
 
-  it("onboarding skips the updates step when a Cloudflare key is already configured", async () => {
-    const env = fakeEnv({ CF_API_TOKEN: "c".repeat(40), CF_ACCOUNT_ID: "a".repeat(32), CF_SCRIPT_NAME: "paperboy" });
-    await env.PAPER_KV.put(
-      "config:settings",
-      JSON.stringify({ ownerId: 42, onboarded: false, field: "rf", delivery: "chat", utcOffsetMinutes: 0 })
-    );
-    await handleTelegramUpdate(env, cb("s|h|7"), logger, noScan);
-    expect(lastText()).toContain("All set");
-    expect(lastText()).not.toContain("One-tap updates");
-    expect((await loadSettings(env)).updatesAsked).toBe(true);
+  it("step 1 with a connected token: keep one-tap updates", async () => {
+    const env: any = { ...fakeEnv(), OWNER_ID: "42", CF_API_TOKEN: "cf" + "K".repeat(38), CF_ACCOUNT_ID: "a".repeat(32), CF_SCRIPT_NAME: "paperboy" };
+    await handleTelegramUpdate(env, msg("/start"), logger, noScan);
+    expect(lastText()).toContain("Keep one-tap updates on?");
+    expect(JSON.stringify(sent().at(-1)!.body.reply_markup)).toContain("s|upd|keep");
+    await handleTelegramUpdate(env, cb("s|upd|keep"), logger, noScan);
+    expect((await loadSettings(env)).updateMethod).toBe("cloudflare");
+    expect(lastText()).toContain("Step 2 of 5 · Your topics");
+    expect(calls.some(c => c.url.includes("api.cloudflare.com"))).toBe(false);
+  });
+
+  it("step 1 with a connected token: no → the secret is deleted and only notifications remain", async () => {
+    const env: any = { ...fakeEnv(), OWNER_ID: "42", CF_API_TOKEN: "cf" + "K".repeat(38), CF_ACCOUNT_ID: "a".repeat(32), CF_SCRIPT_NAME: "paperboy" };
+    await handleTelegramUpdate(env, msg("/start"), logger, noScan);
+    await handleTelegramUpdate(env, cb("s|upd|drop"), logger, noScan);
+    const del = calls.find(c => c.url.includes("api.cloudflare.com"));
+    expect(del?.http).toBe("DELETE");
+    expect(del?.url).toBe(`https://api.cloudflare.com/client/v4/accounts/${"a".repeat(32)}/workers/scripts/paperboy/secrets/CF_API_TOKEN`);
+    expect((await loadSettings(env)).updateMethod).toBe("notify");
+    expect(sent().some(c => String(c.body.text).includes("forgot the Cloudflare token"))).toBe(true);
+    expect(lastText()).toContain("Step 2 of 5 · Your topics");
+  });
+
+  it("step 2: sending the topics .txt back imports it and moves on", async () => {
+    const env = fakeEnv();
+    await env.PAPER_KV.put("config:settings", JSON.stringify({ ownerId: 42, onboarded: false, updatesAsked: true }));
+    fileText = ["[include.keywords]", "antenna arrays", "metamaterials", "", "[exclude]", "patent", ""].join("\n");
+    await handleTelegramUpdate(env, doc(), logger, noScan);
+    const s = await loadSettings(env);
+    expect(s).toMatchObject({ field: "custom", topicsAsked: true });
+    expect(anchorTermCount(await loadTaxonomy(env))).toBeGreaterThan(0);
+    expect(sent().some(c => String(c.body.text).includes("2 keywords"))).toBe(true);
+    expect(lastText()).toContain("Step 3 of 5 · Where to send papers");
+  });
+
+  it("step 2: Skip leaves an empty list; Back goes to the previous step", async () => {
+    const env = fakeEnv();
+    await env.PAPER_KV.put("config:settings", JSON.stringify({ ownerId: 42, onboarded: false, updatesAsked: true }));
+    await handleTelegramUpdate(env, cb("s|tskip"), logger, noScan);
+    expect((await loadSettings(env)).field).toBe("blank");
+    expect(anchorTermCount(await loadTaxonomy(env))).toBe(0);
+    expect(lastText()).toContain("Step 3 of 5 · Where to send papers");
+    await handleTelegramUpdate(env, cb("s|bk|topics"), logger, noScan);
+    expect(lastText()).toContain("Step 2 of 5 · Your topics");
+    expect((await loadSettings(env)).topicsAsked).toBeUndefined();
+    await handleTelegramUpdate(env, cb("s|bk|updates"), logger, noScan);
+    expect(lastText()).toContain("Step 1 of 5 · Updates");
+    expect((await loadSettings(env)).updatesAsked).toBeUndefined();
   });
 
   it("a second /start claim from someone else does not take over", async () => {
@@ -253,7 +336,7 @@ describe("owner-only bot", () => {
     expect((await loadSettings(env)).ownerId).toBeUndefined();
     await handleTelegramUpdate(env, msg("/start", 777), logger, noScan);
     expect(sent().some(c => String(c.body.text).includes("locked to your Telegram ID"))).toBe(true);
-    expect(lastText()).toContain("Step 1/3");
+    expect(lastText()).toContain("Step 1 of 5 · Updates");
     expect((await loadSettings(env)).onboarded).toBe(false);
   });
 

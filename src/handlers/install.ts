@@ -43,7 +43,7 @@ export function resetAttempts(): void {
 const MESSAGES: Record<InstallFail, string> = {
   bad_input_bot: "That bot token doesn't look right. Copy it again from @BotFather (it looks like <code>123456789:AA…</code>).",
   bad_input_cf: "That Cloudflare token doesn't look right. Copy the whole token Cloudflare showed after <b>Create Token</b>.",
-  bad_input_owner: "The Telegram user ID should be digits only (or leave it empty).",
+  bad_input_owner: "The Telegram user ID should be digits only, the Id number @userinfobot shows (or leave it empty).",
   bad_bot_token: "Telegram rejected the bot token. Copy it again from @BotFather.",
   bad_cf_token: "Cloudflare rejected that token (wrong, expired or revoked). Create a new one with the button below.",
   not_workers_dev: "Open this page on the Worker's own <code>…workers.dev</code> address, not a custom domain.",
@@ -67,22 +67,24 @@ function formPage(origin: string, error?: { message: string; step?: string }, st
     "Install",
     `<h1>Set up ${BOT_NAME}</h1>
      ${err}
-     <p>Two tokens and you're done. Do this right after creating the Worker.</p>
+     <p>Three fields and you're done. Do this right after creating the Worker.</p>
      <form method="post" action="/setup" autocomplete="off">
        <label for="bot_token">1. Telegram bot token</label>
        <input id="bot_token" name="bot_token" type="password" required spellcheck="false" placeholder="123456789:AA...">
-       <p class="hint">From @BotFather: <code>/newbot</code>, then copy the token it gives you.</p>
+       <p class="hint">From @BotFather: send <code>/newbot</code>, then copy the token it gives you.</p>
 
-       <label for="cf_token">2. Cloudflare API token</label>
-       <input id="cf_token" name="cf_token" type="password" required spellcheck="false">
-       <p class="hint"><a href="${cloudflareTokenUrl("install")}" target="_blank" rel="noopener noreferrer">Create the token on Cloudflare</a>
-       (everything is pre-filled): scroll down → <b>Continue to summary</b> → <b>Create Token</b> → copy it here.
-       It lets ${BOT_NAME} set itself up now and install updates with one tap later.</p>
-
-       <label for="owner_id">3. Your Telegram user ID <span class="muted">(optional)</span></label>
+       <label for="owner_id">2. Your Telegram user ID <span class="muted">(optional, recommended)</span></label>
        <input id="owner_id" name="owner_id" type="text" inputmode="numeric" spellcheck="false" placeholder="e.g. 123456789">
-       <p class="hint">Send /start to @userinfobot to get it. If you fill it in, the bot answers only you from the start.
-       Leave it empty to claim the bot with one tap on the next page.</p>
+       <p class="hint"><b>Recommended:</b> it locks the bot to you from the first second. Without it, the bot gives you a one-time claim link and whoever opens it first becomes the owner.
+       To find it: open @userinfobot in Telegram, send <code>/start</code> and copy the <b>Id</b> number.</p>
+
+       <label for="cf_token">3. Cloudflare API token</label>
+       <input id="cf_token" name="cf_token" type="password" required spellcheck="false">
+       <p class="hint">This is what lets ${BOT_NAME} create its own storage, secrets and schedule in your account (no Git account needed), and install updates with one tap later.
+       <a href="${cloudflareTokenUrl("install")}" target="_blank" rel="noopener noreferrer">Create the token on Cloudflare</a>
+       (everything is pre-filled): scroll down → <b>Continue to summary</b> → <b>Create Token</b> → copy it here.</p>
+       <p class="hint">It can edit Workers and Workers storage in your account, and see the account name; it can't touch your domains, DNS, billing or anything else.
+       You can turn off one-tap updates in the bot later (it then forgets the token), and revoke it any time: Cloudflare → My Profile → API Tokens.</p>
 
        <button class="btn" type="submit">Install ${BOT_NAME}</button>
      </form>

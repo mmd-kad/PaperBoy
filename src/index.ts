@@ -17,7 +17,7 @@ import {
   operatorIds,
 } from "./services/settings";
 import { categoryPolicyFor } from "../config/presets";
-import { handleSetupPage, rootPage } from "./handlers/setup";
+import { handleSetupPage } from "./handlers/setup";
 import { needsInstall, installPage, handleInstallPost } from "./handlers/install";
 import { checkPendingUpdate, notifyIfUpdateAvailable } from "./handlers/update_ui";
 import { VERSION } from "./version";
@@ -524,6 +524,11 @@ async function runScheduledFetch(
 }
 
 // HTTP handler for webhook and manual triggers
+/** "Papers per delivery" from /settings (0 = all), never above the free-plan-safe cap. */
+export function scheduledMaxPapers(settings: { maxPapers?: number }): number {
+  return settings.maxPapers && settings.maxPapers > 0 ? Math.min(settings.maxPapers, SCHEDULED_MAX_PAPERS) : SCHEDULED_MAX_PAPERS;
+}
+
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const logger = createLogger(env);
@@ -645,7 +650,9 @@ export default {
     }
 
     // Default response: a small status page that points at /setup
-    if (url.pathname === "/" && request.method === "GET") return rootPage();
+    // Opening the Worker's address runs the same idempotent setup as /setup
+    // (connects the webhook and shows the Open in Telegram button).
+    if (url.pathname === "/" && (request.method === "GET" || request.method === "HEAD")) return handleSetupPage(request, env, logger);
     return new Response("Not found", { status: 404 });
   },
 
@@ -655,8 +662,9 @@ export default {
   // exists, and every cron firing then dies instantly with
   // "Handler does not export a scheduled() function" (0 subrequests, KV untouched).
   //
-  // The cron fires every 30 minutes; the digest runs once a day at the owner's
-  // chosen local hour (see /settings). A tick that is not due costs one KV read.
+  // The cron fires every 30 minutes; deliveries run at the owner's chosen local
+  // times (every day, twice a day or weekly; see /settings). A tick that is not due
+  // costs one KV read.
   async scheduled(event: ScheduledEvent, env: Env, _ctx: ExecutionContext): Promise<void> {
     if (needsInstall(env) || !env.PAPER_KV) return;
     const logger = createLogger(env);
@@ -667,8 +675,10 @@ export default {
     const { due, localDate } = isDue(event.scheduledTime, settings, lastRunDate);
     if (!due) return;
     // Mark the day first, so an overlapping tick cannot start a second run.
-    await env.PAPER_KV.put(SCHEDULE_GUARD_KEY, localDate, { expirationTtl: 3 * 86400 });
-    await runScheduledFetch(env, event.scheduledTime);
+    await env.PAPER_KV.put(SCHEDULE_GUARD_KEY, localDate, { expirationTtl: 9 * 86400 });
+    // "Papers per delivery" from /settings, never above the free-plan-safe cap.
+    const maxPapers = scheduledMaxPapers(settings);
+    await runScheduledFetch(env, event.scheduledTime, { maxPapers });
     // Once a day, after the digest: one request to see whether a new version exists.
     const ownerChat = operatorIds(env, settings.ownerId)[0];
     await notifyIfUpdateAvailable(env, ownerChat, logger).catch(e => logger.warn(`update check failed: ${e}`));

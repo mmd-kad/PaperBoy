@@ -10,14 +10,18 @@ import {
   loadCfConnection,
   saveCfConnection,
   deleteCfConnection,
+  forgetCfToken,
   discoverCfTarget,
   applyCloudflareUpdate,
+  rollbackCloudflare,
   cloudflareTokenUrl,
   looksLikeCloudflareToken,
   manualWorkerUrl,
   CF_CHOICES_KEY,
 } from "../services/cf_update";
 import { VERSION } from "../version";
+import { sendBackup } from "./backup_ui";
+import { BOT_COMMANDS } from "../bot_wiring";
 import {
   VersionInfo,
   fetchLatestVersion,
@@ -41,6 +45,32 @@ import {
   REPO_CHOICES_KEY,
 } from "../services/update";
 
+/** Remembered after a Cloudflare-key update so "Undo update" can go back (7 days). */
+export const UNDO_KEY = "update:undo";
+export const UNDO_TTL_SECONDS = 7 * 86400;
+export interface UndoRecord {
+  versionId: string;
+  from: string;
+  to: string;
+  at: number;
+}
+
+export async function loadUndo(env: Env, now: number = Date.now()): Promise<UndoRecord | null> {
+  const raw = await env.PAPER_KV.get(UNDO_KEY);
+  if (!raw) return null;
+  try {
+    const r = JSON.parse(raw);
+    if (typeof r?.versionId === "string" && typeof r?.from === "string" && typeof r?.to === "string" && now - Number(r.at) < UNDO_TTL_SECONDS * 1000) return r;
+  } catch {
+    // fall through
+  }
+  return null;
+}
+
+function undoButton(u: UndoRecord): InlineKeyboard["inline_keyboard"][number] {
+  return [{ text: `\u21A9\uFE0F Undo update (back to ${u.from})`, callback_data: "u|undo" }];
+}
+
 export function updateAvailableScreen(info: VersionInfo, method: UpdateMethod = "github"): { text: string; keyboard: InlineKeyboard } {
   let text = `\u{1F195} <b>${BOT_NAME} ${escapeHtml(info.version)} is available</b> (you have ${escapeHtml(VERSION)})`;
   if (info.notes.length) text += "\n\n" + info.notes.map(n => "• " + escapeHtml(n)).join("\n");
@@ -61,6 +91,7 @@ export function updateAvailableScreen(info: VersionInfo, method: UpdateMethod = 
       },
     };
   }
+  text += "\n\n<i>Nothing changes until you tap Update now. I'll send you a backup file first.</i>";
   return {
     text,
     keyboard: {
@@ -90,14 +121,14 @@ export function methodScreen(current: UpdateMethod): { text: string; keyboard: I
   return {
     text:
       "<b>How should I install updates?</b>\n\n" +
-      "<b>Cloudflare key</b> (recommended): you create a key that can only edit your Workers, paste it here once, and every update is one tap. No GitHub needed.\n\n" +
-      "<b>GitHub</b>: if you deployed with the Deploy button and want your GitHub copy kept up to date too. Needs a GitHub token for that one repository.\n\n" +
+      "<b>Cloudflare key</b> (recommended): the token from the setup page, or a new one pasted here once. Every update is one tap. No GitHub needed.\n\n" +
+      "<b>GitHub</b> (developers): if your Worker is built from your own GitHub repository (Worker → Settings → Build). Needs a GitHub token for that one repository.\n\n" +
       "<b>Just tell me</b>: no keys at all. I only tell you when there's a new version and show you the manual steps.\n\n" +
       `Now: <b>${escapeHtml(methodLabel(current))}</b>`,
     keyboard: {
       inline_keyboard: [
         [{ text: mark("cloudflare") + "Cloudflare key (recommended)", callback_data: "u|m|cloudflare" }],
-        [{ text: mark("github") + "GitHub", callback_data: "u|m|github" }],
+        [{ text: mark("github") + "GitHub (developers)", callback_data: "u|m|github" }],
         [{ text: mark("notify") + "Just tell me", callback_data: "u|m|notify" }],
       ],
     },
@@ -131,10 +162,7 @@ export function manualStepsText(env: Env): string {
     "2. Cloudflare dashboard → <b>Workers &amp; Pages</b> → your bot's Worker → <b>Edit code</b>.\n" +
     "3. Select everything in the editor, paste, and tap <b>Deploy</b>.\n" +
     "Your settings, keys and stored topics stay; they live outside the code.\n" +
-    "<i>Clicking Deploy to Cloudflare again is not an update: it makes a second, empty bot.</i>\n\n" +
-    "<b>Terminal setup:</b> <code>git pull &amp;&amp; npm run deploy</code> in your copy.\n\n" +
-    "<i>If you deployed with the Deploy button, Cloudflare also rebuilds from your GitHub copy whenever it changes, " +
-    "and that copy still has the older code. That's harmless unless you push to it; then pull the new version into it first.</i>"
+    "<b>Terminal setup (developers):</b> <code>git pull &amp;&amp; npm run deploy</code> in your copy."
   );
 }
 
@@ -147,7 +175,7 @@ export function connectScreen(): { text: string; keyboard: InlineKeyboard } {
   return {
     text:
       "<b>Connect GitHub once so I can update myself</b>\n\n" +
-      "When you deployed me with the Deploy button, Cloudflare put a copy of my code in your GitHub account and redeploys me whenever that copy changes. " +
+      "If your Worker is built from your own GitHub repository (Worker → Settings → Build), Cloudflare redeploys me whenever that repository changes. " +
       "To update, I write the new version into that copy. For that I need a GitHub token that can only touch that one repository.\n\n" +
       "1. Tap <b>Create token</b> (name, permission and 1-year expiry are already filled in).\n" +
       "2. Under <b>Repository access</b> choose <b>Only select repositories</b> and pick your Paperboy repository.\n" +
@@ -200,7 +228,19 @@ export async function checkPendingUpdate(env: Env, logger: Logger, now: number =
   if (action.kind === "none") return;
   if (action.kind === "confirm") {
     await env.PAPER_KV.delete(UPDATE_PENDING_KEY);
-    await send(env, action.pending.chatId, `\u2705 ${BOT_NAME} is now running <b>${escapeHtml(VERSION)}</b>.`, logger);
+    // A new version may add commands (e.g. /backup); refresh the menu once.
+    const cmds = await callTelegram(env.TELEGRAM_BOT_TOKEN, "setMyCommands", { commands: BOT_COMMANDS });
+    if (!cmds?.ok) logger.warn("update: could not refresh the command menu");
+    const undo = action.pending.method === "cloudflare" ? await loadUndo(env) : null;
+    const canUndo = !!undo && undo.to === VERSION;
+    await send(
+      env,
+      action.pending.chatId,
+      `\u2705 ${BOT_NAME} is now running <b>${escapeHtml(VERSION)}</b>.` +
+        (canUndo ? `\n\nSomething wrong? <b>Undo update</b> goes back to ${escapeHtml(undo!.from)} (available for 7 days, also in /settings). Your settings and topics aren't affected.` : ""),
+      logger,
+      canUndo ? { inline_keyboard: [undoButton(undo!)] } : undefined
+    );
   } else if (action.kind === "hint" && action.pending.method === "cloudflare") {
     await setPendingUpdate(env, { ...action.pending, hinted: true });
     await send(
@@ -216,7 +256,7 @@ export async function checkPendingUpdate(env: Env, logger: Logger, now: number =
       env,
       action.pending.chatId,
       `I'm still running ${escapeHtml(VERSION)}, although version ${escapeHtml(action.pending.target)} was written to your GitHub repository.\n\n` +
-        "If you set me up with the Deploy to Cloudflare button, check Cloudflare → Workers &amp; Pages → your Worker → <b>Deployments</b> for a failed build.\n" +
+        "If your Worker is built from that repository, check Cloudflare → Workers &amp; Pages → your Worker → <b>Deployments</b> for a failed build.\n" +
         "If you set me up from a terminal, your Worker isn't linked to GitHub: run <code>git pull &amp;&amp; npm run deploy</code> in your copy, " +
         "or link the repository under your Worker's Settings → Build.",
       logger
@@ -226,9 +266,28 @@ export async function checkPendingUpdate(env: Env, logger: Logger, now: number =
   }
 }
 
-async function runUpdate(env: Env, chatId: number, logger: Logger): Promise<void> {
+/**
+ * Before any update is applied: send the owner a backup file and wait for Telegram to
+ * confirm it. If that fails, nothing is updated and the owner decides.
+ */
+async function backupBeforeUpdate(env: Env, chatId: number, logger: Logger): Promise<boolean> {
+  const info = await fetchLatestVersion(env);
+  const sent = await sendBackup(env, chatId, logger, "update", info?.version);
+  if (sent.ok) return true;
+  await send(env, chatId, "\u26A0\uFE0F I couldn't send you a backup file, so I didn't update anything.", logger, {
+    inline_keyboard: [
+      [{ text: "Try again", callback_data: "u|go" }],
+      [{ text: "Update without backup", callback_data: "u|gonb" }],
+      [{ text: "Later", callback_data: "u|later" }],
+    ],
+  });
+  return false;
+}
+
+/** Only ever runs after the owner tapped Update now (or "Update without backup"). */
+async function runUpdate(env: Env, chatId: number, logger: Logger, skipBackup = false): Promise<void> {
   const method = await effectiveUpdateMethod(env);
-  if (method === "cloudflare") return runCloudflareUpdate(env, chatId, logger);
+  if (method === "cloudflare") return runCloudflareUpdate(env, chatId, logger, skipBackup);
   if (method === "notify") {
     await send(env, chatId, manualStepsText(env), logger, {
       inline_keyboard: [[{ text: "\u26A1 Set up one-tap updates", callback_data: "u|m" }]],
@@ -242,6 +301,7 @@ async function runUpdate(env: Env, chatId: number, logger: Logger): Promise<void
     await send(env, chatId, s.text, logger, s.keyboard);
     return;
   }
+  if (!skipBackup && !(await backupBeforeUpdate(env, chatId, logger))) return;
   await send(env, chatId, "\u23F3 Updating… this takes a few seconds.", logger);
   let result;
   try {
@@ -283,7 +343,7 @@ async function runUpdate(env: Env, chatId: number, logger: Logger): Promise<void
   logger.warn(`update not applied: ${result.code}`);
 }
 
-async function runCloudflareUpdate(env: Env, chatId: number, logger: Logger): Promise<void> {
+async function runCloudflareUpdate(env: Env, chatId: number, logger: Logger, skipBackup = false): Promise<void> {
   const conn = await loadCfConnection(env);
   if (!conn) {
     await updateSettings(env, { awaiting: "cloudflare_token" });
@@ -291,6 +351,7 @@ async function runCloudflareUpdate(env: Env, chatId: number, logger: Logger): Pr
     await send(env, chatId, s.text, logger, s.keyboard);
     return;
   }
+  if (!skipBackup && !(await backupBeforeUpdate(env, chatId, logger))) return;
   await send(env, chatId, "\u23F3 Updating… this takes a few seconds.", logger);
   let result;
   try {
@@ -301,6 +362,10 @@ async function runCloudflareUpdate(env: Env, chatId: number, logger: Logger): Pr
   }
   if (result.ok) {
     await setPendingUpdate(env, { method: "cloudflare", target: result.version, from: VERSION, requestedAt: Date.now(), chatId });
+    if (result.previousVersionId) {
+      const undo: UndoRecord = { versionId: result.previousVersionId, from: VERSION, to: result.version, at: Date.now() };
+      await env.PAPER_KV.put(UNDO_KEY, JSON.stringify(undo), { expirationTtl: UNDO_TTL_SECONDS });
+    }
     await send(
       env,
       chatId,
@@ -373,8 +438,16 @@ async function finishCfConnect(env: Env, chatId: number, token: string, accountI
   await updateSettings(env, { awaiting: undefined, updateMethod: "cloudflare" });
   await send(env, chatId, `\u{1F511} Connected to your Worker <b>${escapeHtml(scriptName)}</b>. Updates are now one tap.`, logger);
   logger.info("Cloudflare connected for updates");
+  await offerUpdateIfAvailable(env, chatId, logger);
+}
+
+/** After connecting a key: if a newer version exists, ASK (never apply on its own). */
+async function offerUpdateIfAvailable(env: Env, chatId: number, logger: Logger): Promise<void> {
   const info = await fetchLatestVersion(env);
-  if (info && isNewer(info.version)) await runCloudflareUpdate(env, chatId, logger);
+  if (!info || !isNewer(info.version)) return;
+  const screen = updateAvailableScreen(info, await effectiveUpdateMethod(env));
+  await send(env, chatId, screen.text, logger, screen.keyboard);
+  await markNotified(env, info.version);
 }
 
 /** The owner pasted a token. Delete it first, then validate and store. */
@@ -428,9 +501,9 @@ async function finishConnect(env: Env, chatId: number, token: string, repo: stri
   await saveConnection(env, token, repo);
   await env.PAPER_KV.delete(REPO_CHOICES_KEY);
   await updateSettings(env, { awaiting: undefined, updateMethod: "github" });
-  await send(env, chatId, `\u{1F517} Connected to <b>${escapeHtml(repo)}</b>.`, logger);
+  await send(env, chatId, `\u{1F517} Connected to <b>${escapeHtml(repo)}</b>. Updates are now one tap.`, logger);
   logger.info("GitHub connected for updates");
-  await runUpdate(env, chatId, logger);
+  await offerUpdateIfAvailable(env, chatId, logger);
 }
 
 /** Buttons whose callback_data starts with "u|". The caller has checked the owner. */
@@ -450,6 +523,60 @@ export async function handleUpdateCallback(env: Env, query: any, parts: string[]
     await answerCallbackQuery(env, query.id, "", logger);
     if (messageId) await callTelegram(env.TELEGRAM_BOT_TOKEN, "editMessageReplyMarkup", { chat_id: chatId, message_id: messageId, reply_markup: { inline_keyboard: [] } });
     await runUpdate(env, chatId, logger);
+  } else if (action === "gonb") {
+    await answerCallbackQuery(env, query.id, "", logger);
+    if (messageId) await callTelegram(env.TELEGRAM_BOT_TOKEN, "editMessageReplyMarkup", { chat_id: chatId, message_id: messageId, reply_markup: { inline_keyboard: [] } });
+    await runUpdate(env, chatId, logger, true);
+  } else if (action === "undo") {
+    const undo = await loadUndo(env);
+    await answerCallbackQuery(env, query.id, undo ? "" : "Undo is no longer available.", logger);
+    if (undo) {
+      await send(
+        env,
+        chatId,
+        `<b>Go back to ${escapeHtml(undo.from)}?</b>\nOnly the program changes. Your settings, topics and papers stay as they are.`,
+        logger,
+        { inline_keyboard: [[{ text: "Yes, go back", callback_data: "u|undo2" }, { text: "Cancel", callback_data: "u|later" }]] }
+      );
+    }
+  } else if (action === "undo2") {
+    const undo = await loadUndo(env);
+    const conn = await loadCfConnection(env);
+    if (messageId) await callTelegram(env.TELEGRAM_BOT_TOKEN, "editMessageReplyMarkup", { chat_id: chatId, message_id: messageId, reply_markup: { inline_keyboard: [] } });
+    if (!undo || !conn) {
+      await answerCallbackQuery(env, query.id, "", logger);
+      await send(
+        env,
+        chatId,
+        !undo
+          ? "Undo is no longer available (it lasts 7 days after an update)."
+          : "Undo needs the Cloudflare key, which isn't connected any more. Instead: Cloudflare dashboard → your Worker → <b>Deployments</b> → pick the earlier version → <b>Rollback</b>.",
+        logger
+      );
+    } else {
+      await answerCallbackQuery(env, query.id, "Going back…", logger);
+      const r = await rollbackCloudflare(conn, undo.versionId, `Paperboy: undo update ${undo.to} -> ${undo.from}`);
+      if (r.ok) {
+        await env.PAPER_KV.delete(UNDO_KEY);
+        await env.PAPER_KV.delete(UPDATE_PENDING_KEY);
+        await send(env, chatId, `\u21A9\uFE0F <b>Going back to ${escapeHtml(undo.from)}.</b> It takes effect within a few seconds. Your settings and topics weren't touched. /update shows the newer version whenever you want to try again.`, logger);
+        logger.info(`update undone: ${undo.to} -> ${undo.from}`);
+      } else {
+        const why =
+          r.code === "secret_changed"
+            ? "Cloudflare won't go back because a secret changed since that version."
+            : r.code === "no_access"
+              ? "The key isn't allowed to change deployments (it needs <b>Workers Scripts: Edit</b>)."
+              : "Cloudflare didn't accept it.";
+        await send(
+          env,
+          chatId,
+          `I couldn't undo the update. ${why}\nYou can do it by hand: Cloudflare dashboard → your Worker → <b>Deployments</b> → pick the earlier version → <b>Rollback</b>.`,
+          logger
+        );
+        logger.warn(`undo failed: ${r.code}`);
+      }
+    }
   } else if (action === "later") {
     await answerCallbackQuery(env, query.id, "OK — /update any time.", logger);
     if (messageId) await callTelegram(env.TELEGRAM_BOT_TOKEN, "editMessageReplyMarkup", { chat_id: chatId, message_id: messageId, reply_markup: { inline_keyboard: [] } });
@@ -499,16 +626,15 @@ export async function handleUpdateCallback(env: Env, query: any, parts: string[]
     await answerCallbackQuery(env, query.id, pick ? "" : "Too late — paste the key again.", logger);
     if (pick && typeof choice.token === "string") await finishCfConnect(env, chatId, choice.token, pick.accountId, pick.scriptName, logger);
   } else if (action === "cfdisconnect") {
-    const conn = await loadCfConnection(env);
-    await deleteCfConnection(env);
-    if (settings.updateMethod === "cloudflare") await updateSettings(env, { updateMethod: "notify" });
+    const result = await forgetCfToken(env);
+    await updateSettings(env, { updateMethod: "notify" });
     await answerCallbackQuery(env, query.id, "Disconnected", logger);
     await send(
       env,
       chatId,
-      conn?.source === "env"
-        ? "The key comes from the CF_API_TOKEN secret; remove it in the Cloudflare dashboard to disconnect fully."
-        : "Cloudflare key deleted from storage. Also revoke it on Cloudflare: My Profile → API Tokens → Paperboy updates → Delete.",
+      result.secret === "failed"
+        ? "I stopped using the Cloudflare key, but couldn't delete it from the Worker. Remove <code>CF_API_TOKEN</code> in Cloudflare → your Worker → Settings → Variables and Secrets."
+        : "Cloudflare key forgotten; I'll just tell you about new versions. Also delete it on Cloudflare: My Profile → API Tokens → Paperboy → Delete.",
       logger
     );
   } else if (action === "cancel") {
@@ -546,6 +672,8 @@ export async function updateMenuRows(env: Env): Promise<InlineKeyboard["inline_k
     [{ text: "\u2B06\uFE0F Check for updates", callback_data: "u|check" }],
     [{ text: `Updates: ${methodLabel(method)}`, callback_data: "u|m" }],
   ];
+  const undo = await loadUndo(env);
+  if (undo && undo.to === VERSION) rows.push(undoButton(undo));
   if (await loadCfConnection(env)) rows.push([{ text: "Disconnect Cloudflare key", callback_data: "u|cfdisconnect" }]);
   if (await loadConnection(env)) rows.push([{ text: "Disconnect GitHub", callback_data: "u|disconnect" }]);
   return rows;

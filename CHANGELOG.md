@@ -5,6 +5,20 @@ the owner is told an update is available. Keep them short and in plain English.
 Bullets under a "### Manual wrangler steps" heading are shown as a manual step
 (an update never changes your wrangler.toml).
 
+## 1.4.0 — 2026-12-20
+
+- New installer page: fill in your bot token, Telegram user ID and a Cloudflare token, and Paperboy is installed in your own Cloudflare account and connected to Telegram. No GitHub account, no terminal. It stores and logs nothing. (Prefer not to use it? The paste-it-yourself install still works.)
+- First-run setup is now five short steps: updates, your topics, where papers go, schedule, and papers per delivery. The bot sends you a topics.txt to fill in, or start from a ready list (RF, Machine learning, Biomedical).
+- Step 1 asks "Keep one-tap updates on?" — say no and the bot deletes its Cloudflare token and only tells you about new versions. You can change your mind any time in /settings → Updates.
+- Schedule choices: every day, twice a day (the second delivery 12 hours later), or once a week on a weekday you pick, in your time zone.
+- Choose at most 10, 20 or all papers per delivery.
+- Run your own installer: paste installer/worker.js into a new Worker.
+- Opening your Worker's address now runs the same setup as /setup.
+- Your Telegram user ID is optional on the installer (recommended: it locks the bot to you at once). Without it you get a one-time "become the owner" link on the success page.
+- Every update asks first and shows what's new. Before updating, the bot sends you a backup file; if it can't, it doesn't update.
+- New /backup and Settings → Backup & restore: get a backup any time, and restore it by sending the file back.
+- Undo update: after a one-tap update, go back to the previous version for 7 days. Your settings and topics aren't touched.
+
 ## 1.3.0 — 2026-12-20
 
 - Install without a GitHub account: create a Hello World Worker on Cloudflare, paste update/worker.js, open its address and fill in a short form (bot token + Cloudflare token). The bot sets up its storage, secrets, code and schedule by itself.

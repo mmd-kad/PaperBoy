@@ -13,6 +13,6 @@
     "resolveJsonModule": true,
     "types": ["@cloudflare/workers-types"]
   },
-  "include": ["src/**/*", "config/**/*", "wrangler.toml"],
+  "include": ["src/**/*", "config/**/*", "installer/src/**/*", "wrangler.toml"],
   "exclude": ["node_modules", "dist"]
 }

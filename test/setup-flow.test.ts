@@ -22,7 +22,7 @@ import {
   isDueHour,
 } from "../src/services/settings";
 import { isAuthorizedUser } from "../src/handlers/telegram";
-import { nextOnboardingStep } from "../src/handlers/settings_ui";
+import { nextOnboardingStep, stepNumber } from "../src/handlers/settings_ui";
 import { fakeEnv, FAKE_TOKEN } from "./fakes";
 
 const H = "X-Telegram-Bot-Api-Secret-Token";
@@ -156,13 +156,23 @@ describe("settings persistence", () => {
     expect(s).toMatchObject({ ownerId: 42, field: "ml", delivery: "channel", utcOffsetMinutes: 210, hour: 7 });
     expect(typeof s.updatedAt).toBe("string");
   });
-  it("onboarding walks field → delivery → offset → hour → updates → done", () => {
-    expect(nextOnboardingStep({})).toBe("field");
-    expect(nextOnboardingStep({ field: "rf" })).toBe("delivery");
-    expect(nextOnboardingStep({ field: "rf", delivery: "chat" })).toBe("offset");
-    expect(nextOnboardingStep({ field: "rf", delivery: "chat", utcOffsetMinutes: 0 })).toBe("hour");
-    expect(nextOnboardingStep({ field: "rf", delivery: "chat", utcOffsetMinutes: 0, hour: 6 })).toBe("updates");
-    expect(nextOnboardingStep({ field: "rf", delivery: "chat", utcOffsetMinutes: 0, hour: 6, updatesAsked: true })).toBe("done");
+  it("onboarding walks updates → topics → delivery → period (→ weekday) → offset → hour → max → done", () => {
+    const base: any = {};
+    expect(nextOnboardingStep(base)).toBe("updates");
+    expect(nextOnboardingStep({ updatesAsked: true })).toBe("topics");
+    expect(nextOnboardingStep({ updatesAsked: true, topicsAsked: true })).toBe("delivery");
+    const d: any = { updatesAsked: true, topicsAsked: true, delivery: "chat" };
+    expect(nextOnboardingStep(d)).toBe("period");
+    expect(nextOnboardingStep({ ...d, period: "daily" })).toBe("offset");
+    expect(nextOnboardingStep({ ...d, period: "weekly" })).toBe("weekday");
+    expect(nextOnboardingStep({ ...d, period: "weekly", weekday: 3 })).toBe("offset");
+    expect(nextOnboardingStep({ ...d, period: "twice", utcOffsetMinutes: 0 })).toBe("hour");
+    expect(nextOnboardingStep({ ...d, period: "twice", utcOffsetMinutes: 0, hour: 6 })).toBe("max");
+    expect(nextOnboardingStep({ ...d, period: "twice", utcOffsetMinutes: 0, hour: 6, maxPapers: 0 })).toBe("done");
+  });
+
+  it("step numbers: 1 updates, 2 topics, 3 delivery, 4 schedule, 5 papers per delivery", () => {
+    expect([stepNumber("updates"), stepNumber("topics"), stepNumber("delivery"), stepNumber("period"), stepNumber("weekday"), stepNumber("offset"), stepNumber("hour"), stepNumber("max")]).toEqual([1, 2, 3, 4, 4, 4, 4, 5]);
   });
 });
 
@@ -225,11 +235,57 @@ describe("schedule: is the daily run due?", () => {
     expect(isDue(at("2026-01-11T03:30:00Z"), s, first.localDate).due).toBe(true);
   });
 
-  it("isDueHour is the cheap pre-check and agrees with isDue", () => {
-    const s = { utcOffsetMinutes: 210, hour: 7 };
+  it("weekly: only the chosen weekday, in local time (+3:30, Wednesday 07:00 = 03:30 UTC)", () => {
+    const s = { utcOffsetMinutes: 210, hour: 7, period: "weekly" as const, weekday: 3 };
+    // 2026-01-07 is a Wednesday.
+    expect(isDue(at("2026-01-07T03:30:00Z"), s, null)).toEqual({ due: true, localDate: "2026-01-07" });
+    expect(isDue(at("2026-01-08T03:30:00Z"), s, null).due).toBe(false); // Thursday
+    expect(isDue(at("2026-01-06T03:30:00Z"), s, null).due).toBe(false); // Tuesday
+    expect(isDue(at("2026-01-07T04:00:00Z"), s, "2026-01-07").due).toBe(false); // guard
+    expect(isDue(at("2026-01-14T03:30:00Z"), s, "2026-01-07").due).toBe(true); // next Wednesday
+  });
+
+  it("weekly weekday is the LOCAL weekday when the offset crosses midnight", () => {
+    // UTC-5, Sunday 22:00 local = Monday 03:00 UTC.
+    const s = { utcOffsetMinutes: -300, hour: 22, period: "weekly" as const, weekday: 0 };
+    expect(isDue(at("2026-01-12T03:00:00Z"), s, null)).toEqual({ due: true, localDate: "2026-01-11" });
+    expect(isDue(at("2026-01-13T03:00:00Z"), s, null).due).toBe(false);
+  });
+
+  it("twice a day: the second delivery is +12h, each slot guarded separately", () => {
+    const s = { utcOffsetMinutes: 210, hour: 7, period: "twice" as const };
+    const morning = isDue(at("2026-01-10T03:30:00Z"), s, null); // 07:00 local
+    expect(morning).toEqual({ due: true, localDate: "2026-01-10@07" });
+    expect(isDue(at("2026-01-10T04:00:00Z"), s, morning.localDate).due).toBe(false); // 07:30, already ran
+    expect(isDue(at("2026-01-10T09:30:00Z"), s, morning.localDate).due).toBe(false); // 13:00 local
+    const evening = isDue(at("2026-01-10T15:30:00Z"), s, morning.localDate); // 19:00 local
+    expect(evening).toEqual({ due: true, localDate: "2026-01-10@19" });
+    expect(isDue(at("2026-01-10T16:00:00Z"), s, evening.localDate).due).toBe(false);
+    expect(isDue(at("2026-01-11T03:30:00Z"), s, evening.localDate).due).toBe(true); // next morning
+  });
+
+  it("twice a day wraps past midnight (22:00 and 10:00)", () => {
+    const s = { utcOffsetMinutes: 0, hour: 22, period: "twice" as const };
+    expect(isDue(at("2026-01-10T22:00:00Z"), s, null).localDate).toBe("2026-01-10@22");
+    expect(isDue(at("2026-01-10T10:00:00Z"), s, null).localDate).toBe("2026-01-10@10");
+    expect(isDue(at("2026-01-10T16:00:00Z"), s, null).due).toBe(false);
+  });
+
+  it("old settings without a period stay daily, with the old guard key", () => {
+    const s = { utcOffsetMinutes: 0, hour: 6 };
+    expect(isDue(at("2026-01-10T06:00:00Z"), s, "2026-01-09")).toEqual({ due: true, localDate: "2026-01-10" });
+  });
+
+  it("isDueHour is the cheap pre-check and agrees with isDue (every period)", () => {
+    for (const s of [
+      { utcOffsetMinutes: 210, hour: 7 },
+      { utcOffsetMinutes: 210, hour: 7, period: "twice" as const },
+      { utcOffsetMinutes: 210, hour: 7, period: "weekly" as const, weekday: 6 },
+    ]) {
     for (let m = 0; m < 24 * 60; m += 30) {
       const now = at("2026-01-10T00:00:00Z") + m * 60_000;
-      expect(isDueHour(now, s)).toBe(isDue(now, s, null).due);
+        expect(isDueHour(now, s)).toBe(isDue(now, s, null).due);
+      }
     }
   });
 });

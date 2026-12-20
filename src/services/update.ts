@@ -1,7 +1,7 @@
 // One-click updates. The maintainer publishes update/version.json + update/bundle.json
 // in the upstream repo (npm run release:bundle). An installed bot checks version.json
 // once a day; when the owner taps "Update now" it writes the new files into the
-// owner's OWN GitHub repo (the copy the Deploy to Cloudflare button made). Cloudflare
+// owner's OWN GitHub repo (a Worker built from it via Workers Builds). Cloudflare
 // Workers Builds then redeploys the bot from that repo by itself.
 //
 // Rules:

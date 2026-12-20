@@ -5,7 +5,7 @@ import { readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 // @ts-ignore - plain .mjs helper shared with scripts/release-bundle.mjs
-import { buildRelease, isManagedPath, parseChangelog } from "../scripts/bundle-lib.mjs";
+import { buildRelease, buildInstaller, isManagedPath, parseChangelog } from "../scripts/bundle-lib.mjs";
 
 const root = join(__dirname, "..");
 let inGit = false;
@@ -23,6 +23,8 @@ describe("update bundle", () => {
     expect(isManagedPath(".github/workflows/ci.yml")).toBe(false);
     expect(isManagedPath("update/bundle.json")).toBe(false);
     expect(isManagedPath("test/bot-flow.test.ts")).toBe(false);
+    expect(isManagedPath("installer/src/index.ts")).toBe(false);
+    expect(isManagedPath("installer/worker.js")).toBe(false);
     expect(isManagedPath("src/index.ts")).toBe(true);
   });
 
@@ -42,5 +44,12 @@ describe("update bundle", () => {
     expect(readFileSync(join(root, "update/version.json"), "utf8")).toBe(fresh.versionText);
     expect(readFileSync(join(root, "update/manifest.json"), "utf8")).toBe(fresh.manifestText);
     expect(readFileSync(join(root, "update/bundle.json"), "utf8") === fresh.bundleText).toBe(true);
+  }, 120_000);
+
+  it.runIf(inGit)("committed installer/worker.js matches installer/src (pasteable, no logging)", () => {
+    const fresh = buildInstaller(root);
+    expect(/^\s*import\s[^;]*["']node:/m.test(fresh)).toBe(false);
+    expect(fresh).not.toContain("console.");
+    expect(readFileSync(join(root, "installer/worker.js"), "utf8") === fresh).toBe(true);
   }, 120_000);
 });

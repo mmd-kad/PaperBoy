@@ -1,0 +1,12 @@
+# Paperboy installer — a tiny stateless Worker that installs Paperboy bots into
+# the visitor's own Cloudflare account. No KV, no secrets, no logs.
+# Most people don't deploy this file: paste installer/worker.js into a new Worker
+# in the dashboard instead (see README → "Run your own installer").
+name = "installer"
+main = "src/index.ts"
+compatibility_date = "2024-11-01"
+workers_dev = true
+
+# Request data must never be logged: Workers Logs stay off.
+[observability]
+enabled = false

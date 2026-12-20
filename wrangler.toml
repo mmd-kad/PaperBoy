@@ -1,6 +1,6 @@
 # Paperboy — Cloudflare Worker configuration.
 # Safe to commit: it holds no secrets and no account-specific IDs.
-# Secrets are set separately (Deploy button prompt, dashboard, or `npx wrangler secret put <NAME>`).
+# Secrets are set separately (the installer, the dashboard, or `npx wrangler secret put <NAME>`).
 
 name = "paperboy"
 main = "src/index.ts"
@@ -10,13 +10,13 @@ compatibility_flags = []
 keep_vars = true
 
 # KV storage for settings, taxonomy, history and votes.
-# No id on purpose: the Deploy to Cloudflare button and `wrangler deploy`
-# create the namespace automatically and fill the id in.
+# No id on purpose: the installer creates the namespace, and `wrangler deploy`
+# provisions it automatically and fills the id in.
 [[kv_namespaces]]
 binding = "PAPER_KV"
 
-# Checks every 30 minutes; the digest itself runs once a day at the local
-# hour chosen in the bot's /settings (default 06:00 UTC).
+# Checks every 30 minutes; deliveries run at the local times chosen in the
+# bot's /settings (daily, twice a day or weekly; default 06:00 UTC).
 [triggers]
 crons = ["0,30 * * * *"]
 

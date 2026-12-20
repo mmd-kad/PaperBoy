@@ -96,6 +96,20 @@ export async function deleteCfConnection(env: CfEnv): Promise<void> {
   await env.PAPER_KV.delete(CF_CHOICES_KEY);
 }
 
+/**
+ * "No, just notify me": forget the Cloudflare token. A token stored in KV is simply
+ * deleted. A token living in the CF_API_TOKEN secret (the setup form puts it there)
+ * is removed with Cloudflare's secrets API, using the token itself one last time.
+ * Cloudflare still lists the token until the owner deletes it under My Profile → API Tokens.
+ */
+export async function forgetCfToken(env: CfEnv): Promise<{ secret: "none" | "deleted" | "failed" }> {
+  const conn = await loadCfConnection(env);
+  await deleteCfConnection(env);
+  if (!conn || conn.source !== "env") return { secret: "none" };
+  const r = await cf(conn.token, "DELETE", `/accounts/${conn.accountId}/workers/scripts/${conn.scriptName}/secrets/CF_API_TOKEN`);
+  return { secret: r.status === 200 || r.status === 404 ? "deleted" : "failed" };
+}
+
 export interface CfResponse {
   status: number;
   data: any;
@@ -199,7 +213,7 @@ export function buildUploadMetadata(info: VersionInfo, currentSettings: any): Re
 }
 
 export type CfUpdateResult =
-  | { ok: true; version: string; restoredCrons: boolean }
+  | { ok: true; version: string; restoredCrons: boolean; previousVersionId?: string }
   | { ok: false; code: CfFailCode | "up_to_date" | "upstream" | "hash_mismatch" | "not_this_bot"; detail?: string };
 
 /** Download, verify and upload the latest Worker (≈ 7–8 subrequests). */
@@ -226,6 +240,11 @@ export async function applyCloudflareUpdate(env: CfEnv, conn: CfConnection): Pro
       ? before.data.result.schedules.filter((s: any) => typeof s?.cron === "string").map((s: any) => ({ cron: s.cron }))
       : [];
 
+  // 3b. Which Worker version is live now, so "Undo update" can go back to it.
+  //     GET /workers/scripts/{name}/deployments (Workers Scripts read/edit). Not fatal.
+  const deps = await cf(conn.token, "GET", `${base}/deployments`);
+  const previousVersionId = deps.status === 200 ? liveVersionId(deps.data) : undefined;
+
   // 4. Upload.
   const form = new FormData();
   const meta = buildUploadMetadata(info, settings.data.result);
@@ -249,7 +268,44 @@ export async function applyCloudflareUpdate(env: CfEnv, conn: CfConnection): Pro
       restoredCrons = true;
     }
   }
-  return { ok: true, version: info.version, restoredCrons };
+  return { ok: true, version: info.version, restoredCrons, previousVersionId };
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** The version serving 100% of traffic in the newest deployment, from a deployments list. Pure. */
+export function liveVersionId(data: any): string | undefined {
+  const list: any[] = Array.isArray(data?.result?.deployments) ? data.result.deployments : [];
+  if (!list.length) return undefined;
+  const newest = [...list].sort((a, b) => String(b?.created_on || "").localeCompare(String(a?.created_on || "")))[0];
+  const versions: any[] = Array.isArray(newest?.versions) ? newest.versions : [];
+  const full = versions.find(v => Number(v?.percentage) === 100 && UUID_RE.test(String(v?.version_id || "")));
+  return full ? String(full.version_id) : undefined;
+}
+
+export type CfRollbackResult = { ok: true } | { ok: false; code: CfFailCode | "secret_changed"; detail?: string };
+
+/**
+ * "Undo update": deploy an earlier Worker version at 100%.
+ * POST /accounts/{account_id}/workers/scripts/{script_name}/deployments
+ *   {"strategy":"percentage","versions":[{"version_id":…,"percentage":100}]}
+ * Needs Workers Scripts: Edit (Cloudflare lists "Workers Scripts Write"). Storage,
+ * settings and cron triggers aren't part of a version, so they stay as they are.
+ * Cloudflare blocks a rollback when a secret changed since that version; we don't force it.
+ */
+export async function rollbackCloudflare(conn: CfConnection, versionId: string, message = "Paperboy: undo update"): Promise<CfRollbackResult> {
+  if (!UUID_RE.test(versionId)) return { ok: false, code: "error", detail: "no earlier version recorded" };
+  const r = await cf(
+    conn.token,
+    "POST",
+    `/accounts/${conn.accountId}/workers/scripts/${conn.scriptName}/deployments`,
+    JSON.stringify({ strategy: "percentage", versions: [{ version_id: versionId, percentage: 100 }], annotations: { "workers/message": message } }),
+    "application/json"
+  );
+  if (r.status === 200 && r.data?.success !== false) return { ok: true };
+  const msg = Array.isArray(r.data?.errors) && r.data.errors[0]?.message ? String(r.data.errors[0].message).slice(0, 160) : undefined;
+  if (r.status === 400 && msg && /secret/i.test(msg)) return { ok: false, code: "secret_changed", detail: msg };
+  return { ok: false, code: failure(r), detail: msg };
 }
 
 /** Download update/worker.js and check it against version.json's sha256 (1 subrequest). */

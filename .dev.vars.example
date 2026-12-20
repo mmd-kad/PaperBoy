@@ -1,5 +1,5 @@
-# Paperboy secrets. The Deploy to Cloudflare button asks for the values below.
-# For local `npm run dev`, copy this file to .dev.vars (git-ignored).
+# Paperboy secrets for local development. Copy this file to .dev.vars (git-ignored)
+# and fill it in. Deployed bots get these from the installer instead.
 
 # Your bot's token from @BotFather (looks like 123456789:AA...). The only required value.
 TELEGRAM_BOT_TOKEN=

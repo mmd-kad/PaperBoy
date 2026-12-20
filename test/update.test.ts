@@ -111,8 +111,11 @@ describe("pending update after Update now", () => {
     await checkPendingUpdate(env, logger);
     await checkPendingUpdate(env, logger);
     vi.unstubAllGlobals();
-    expect(sent.length).toBe(1);
-    expect(sent[0].text).toContain(`now running <b>${VERSION}</b>`);
+    const msgs = sent.filter(b => b.text);
+    expect(msgs.length).toBe(1);
+    expect(msgs[0].text).toContain(`now running <b>${VERSION}</b>`);
+    // The command menu is refreshed once with the confirmation.
+    expect(sent.filter(b => Array.isArray(b.commands)).length).toBe(1);
     expect(await env.PAPER_KV.get(UPDATE_PENDING_KEY)).toBeNull();
   });
 });
@@ -323,6 +326,13 @@ describe("Update now, end to end", () => {
     expect((await loadConnection(env))!.repo).toBe("someone/Paper-sift");
     for (const c of world.telegram) expect(JSON.stringify(c.body)).not.toContain("x".repeat(40));
     expect((await loadSettings(env)).awaiting).toBeUndefined();
+    // Connecting asks; it doesn't update on its own.
+    expect(world.github.some(c => c.method === "POST" && c.path.endsWith("/git/commits"))).toBe(false);
+    expect(texts().at(-1)).toContain("is available");
+    await handleTelegramUpdate(env, cb("u|go"), logger, noScan);
+    // A backup file goes out before anything is written to GitHub.
+    expect(world.seq.indexOf("tg:sendDocument")).toBeGreaterThan(-1);
+    expect(world.seq.indexOf("tg:sendDocument")).toBeLessThan(world.seq.findIndex(s => s === "gh:POST /git/commits" || s.includes("/git/commits")));
 
     // The commit: only changed files, managed deletion, wrangler.toml and the owner's file untouched.
     const entries = world.newTreeBody.tree as any[];

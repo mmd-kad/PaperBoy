@@ -24,7 +24,7 @@ export const INSTALL_CRON = "0,30 * * * *";
 const ACCOUNT_RE = /^[0-9a-f]{32}$/;
 const KV_ID_RE = /^[0-9a-f]{32}$/;
 /** Bindings the installer sets itself; anything else the Worker already has is inherited. */
-const MANAGED = new Set(["PAPER_KV", "TELEGRAM_BOT_TOKEN", "CF_API_TOKEN", "CF_ACCOUNT_ID", "CF_SCRIPT_NAME", "OWNER_ID", "LOG_LEVEL"]);
+const MANAGED = new Set(["PAPER_KV", "TELEGRAM_BOT_TOKEN", "CF_API_TOKEN", "CF_ACCOUNT_ID", "CF_SCRIPT_NAME", "OWNER_ID", "LOG_LEVEL", "TELEGRAM_WEBHOOK_SECRET"]);
 
 export interface InstallInput {
   botToken: string;
@@ -94,6 +94,8 @@ export function buildInstallMetadata(opts: {
     { type: "plain_text", name: "LOG_LEVEL", text: "info" },
   ];
   if (opts.input.ownerId) bindings.push({ type: "secret_text", name: "OWNER_ID", text: opts.input.ownerId });
+  // No ID typed this time (it's optional): keep a lock the bot already has.
+  else if ((opts.existingBindings || []).some(b => b?.name === "OWNER_ID")) bindings.push({ type: "inherit", name: "OWNER_ID", version_id: "latest" });
   for (const b of opts.existingBindings || []) {
     if (typeof b?.name === "string" && b.name && !MANAGED.has(b.name)) bindings.push({ type: "inherit", name: b.name, version_id: "latest" });
   }

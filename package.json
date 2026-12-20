@@ -1,6 +1,6 @@
 {
   "name": "paperboy",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Self-hosted Telegram paper digest: fetches new papers, filters them with an editable relevance taxonomy, sends the relevant ones to your chat or channel. Runs on Cloudflare Workers (free plan).",
   "main": "src/index.ts",
   "scripts": {
@@ -42,10 +42,10 @@
         "description": "Storage for the bot's settings, topic list, run history and votes. Created automatically."
       },
       "TELEGRAM_BOT_TOKEN": {
-        "description": "Your bot token from @BotFather (Telegram → @BotFather → /newbot). Looks like 123456789:AA…"
+        "description": "From @BotFather: send /newbot, then copy the token it gives you."
       },
       "OWNER_ID": {
-        "description": "Optional. Your Telegram numeric user ID (send /start to @userinfobot to get it). If set, only you can use the bot and no claim step is needed. Leave it as none to claim the bot on the /setup page instead."
+        "description": "Your Telegram numeric user ID. Open @userinfobot in Telegram, send /start, copy the Id number. Only this account can use the bot."
       },
       "LOG_LEVEL": {
         "description": "Log detail: debug, info, warn or error. Leave as info."

@@ -1988,26 +1988,41 @@ function formatUtcOffset(minutes) {
   return `UTC${sign}${h}${mm ? ":" + String(mm).padStart(2, "0") : ""}`;
 }
 __name(formatUtcOffset, "formatUtcOffset");
+var WEEKDAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 function scheduleOf(settings) {
   const offset = typeof settings.utcOffsetMinutes === "number" ? settings.utcOffsetMinutes : DEFAULT_UTC_OFFSET_MINUTES;
   const hour = typeof settings.hour === "number" && settings.hour >= 0 && settings.hour <= 23 ? settings.hour : DEFAULT_HOUR;
-  return { offset, hour };
+  const period = settings.period === "twice" || settings.period === "weekly" ? settings.period : "daily";
+  const weekday = typeof settings.weekday === "number" && settings.weekday >= 0 && settings.weekday <= 6 ? settings.weekday : 1;
+  return { offset, hour, period, weekday };
 }
 __name(scheduleOf, "scheduleOf");
+function deliveryHours(settings) {
+  const { hour, period } = scheduleOf(settings);
+  return period === "twice" ? [hour, (hour + 12) % 24].sort((a, b) => a - b) : [hour];
+}
+__name(deliveryHours, "deliveryHours");
 function localParts(nowMs, offsetMinutes) {
   const local = new Date(nowMs + offsetMinutes * 60 * 1e3);
-  return { date: local.toISOString().slice(0, 10), hour: local.getUTCHours(), minute: local.getUTCMinutes() };
+  return { date: local.toISOString().slice(0, 10), hour: local.getUTCHours(), minute: local.getUTCMinutes(), weekday: local.getUTCDay() };
 }
 __name(localParts, "localParts");
-function isDue(nowMs, settings, lastRunLocalDate) {
-  const { offset, hour } = scheduleOf(settings);
+function dueSlot(nowMs, settings) {
+  const { offset, period, weekday } = scheduleOf(settings);
   const local = localParts(nowMs, offset);
-  return { due: local.hour === hour && lastRunLocalDate !== local.date, localDate: local.date };
+  if (!deliveryHours(settings).includes(local.hour)) return null;
+  if (period === "weekly" && local.weekday !== weekday) return null;
+  return period === "twice" ? `${local.date}@${String(local.hour).padStart(2, "0")}` : local.date;
+}
+__name(dueSlot, "dueSlot");
+function isDue(nowMs, settings, lastSlot) {
+  const slot = dueSlot(nowMs, settings);
+  if (slot === null) return { due: false, localDate: localParts(nowMs, scheduleOf(settings).offset).date };
+  return { due: lastSlot !== slot, localDate: slot };
 }
 __name(isDue, "isDue");
 function isDueHour(nowMs, settings) {
-  const { offset, hour } = scheduleOf(settings);
-  return localParts(nowMs, offset).hour === hour;
+  return dueSlot(nowMs, settings) !== null;
 }
 __name(isDueHour, "isDueHour");
 
@@ -2094,9 +2109,902 @@ async function editMessage(env, chatId, messageId, html, keyboard, logger) {
   }
 }
 __name(editMessage, "editMessage");
+async function sendTelegramDocument(token, chatId, filename, content, caption, mimeType = "application/json") {
+  try {
+    const form = new FormData();
+    form.append("chat_id", String(chatId));
+    form.append("caption", caption.slice(0, 1024));
+    form.append("parse_mode", "HTML");
+    form.append("document", new Blob([content], { type: mimeType }), filename);
+    const response = await fetch(`${TELEGRAM_API_BASE}${token}/sendDocument`, { method: "POST", body: form });
+    const result = await response.json().catch(() => null);
+    if (result?.ok) return { ok: true };
+    return { ok: false, description: String(result?.description || `HTTP ${response.status}`).slice(0, 200) };
+  } catch (e) {
+    return { ok: false, description: "network error" };
+  }
+}
+__name(sendTelegramDocument, "sendTelegramDocument");
+async function downloadTelegramFileText(token, fileId) {
+  try {
+    const info = await callTelegram(token, "getFile", { file_id: fileId });
+    if (!info?.ok || !info.result?.file_path) return null;
+    const res = await fetch(`https://api.telegram.org/file/bot${token}/${info.result.file_path}`);
+    if (!res.ok) return null;
+    return await res.text();
+  } catch {
+    return null;
+  }
+}
+__name(downloadTelegramFileText, "downloadTelegramFileText");
 
 // src/brand.ts
 var BOT_NAME = "Paperboy";
+
+// package.json
+var package_default = {
+  name: "paperboy",
+  version: "1.4.0",
+  description: "Self-hosted Telegram paper digest: fetches new papers, filters them with an editable relevance taxonomy, sends the relevant ones to your chat or channel. Runs on Cloudflare Workers (free plan).",
+  main: "src/index.ts",
+  scripts: {
+    dev: "wrangler dev --test-scheduled",
+    deploy: "wrangler deploy",
+    "deploy:dry": "wrangler deploy --dry-run",
+    tail: "wrangler tail",
+    "kv:create": "wrangler kv namespace create PAPER_KV",
+    "kv:create:preview": "wrangler kv namespace create PAPER_KV --preview",
+    "secret:bot": "wrangler secret put TELEGRAM_BOT_TOKEN",
+    test: "vitest run --passWithNoTests",
+    typecheck: "tsc --noEmit",
+    "release:bundle": "node scripts/release-bundle.mjs"
+  },
+  keywords: [
+    "cloudflare-workers",
+    "telegram-bot",
+    "arxiv",
+    "crossref",
+    "semantic-scholar",
+    "research-papers",
+    "paper-digest"
+  ],
+  author: "mmd-kad",
+  license: "MIT",
+  private: true,
+  devDependencies: {
+    "@cloudflare/workers-types": "^5.20261103.1",
+    typescript: "^5.6.0",
+    vitest: "^2.1.0",
+    wrangler: "^4.157.0"
+  },
+  engines: {
+    node: ">=18"
+  },
+  cloudflare: {
+    bindings: {
+      PAPER_KV: {
+        description: "Storage for the bot's settings, topic list, run history and votes. Created automatically."
+      },
+      TELEGRAM_BOT_TOKEN: {
+        description: "From @BotFather: send /newbot, then copy the token it gives you."
+      },
+      OWNER_ID: {
+        description: "Your Telegram numeric user ID. Open @userinfobot in Telegram, send /start, copy the Id number. Only this account can use the bot."
+      },
+      LOG_LEVEL: {
+        description: "Log detail: debug, info, warn or error. Leave as info."
+      }
+    }
+  }
+};
+
+// src/version.ts
+var VERSION = package_default.version;
+
+// src/services/backup.ts
+var BACKUP_FORMAT = "paperboy-backup";
+var BACKUP_FORMAT_VERSION = 1;
+var BACKUP_PENDING_KEY = "backup:pending";
+var BACKUP_SOFT_LIMIT = 9e5;
+var RESTORE_MAX_BYTES = 1e6;
+var SETTING_FIELDS = {
+  field: /* @__PURE__ */ __name((v) => typeof v === "string" && /^[a-z_]{1,20}$/.test(v), "field"),
+  delivery: /* @__PURE__ */ __name((v) => v === "chat" || v === "channel", "delivery"),
+  channelId: /* @__PURE__ */ __name((v) => typeof v === "number" && Number.isSafeInteger(v), "channelId"),
+  channelTitle: /* @__PURE__ */ __name((v) => typeof v === "string" && v.length <= 256, "channelTitle"),
+  utcOffsetMinutes: /* @__PURE__ */ __name((v) => typeof v === "number" && Number.isInteger(v) && v >= -720 && v <= 840, "utcOffsetMinutes"),
+  hour: /* @__PURE__ */ __name((v) => typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 23, "hour"),
+  period: /* @__PURE__ */ __name((v) => v === "daily" || v === "twice" || v === "weekly", "period"),
+  weekday: /* @__PURE__ */ __name((v) => typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 6, "weekday"),
+  maxPapers: /* @__PURE__ */ __name((v) => typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= 100, "maxPapers"),
+  updateMethod: /* @__PURE__ */ __name((v) => v === "notify" || v === "cloudflare" || v === "github", "updateMethod"),
+  topicsAsked: /* @__PURE__ */ __name((v) => typeof v === "boolean", "topicsAsked"),
+  updatesAsked: /* @__PURE__ */ __name((v) => typeof v === "boolean", "updatesAsked")
+};
+function pickBackupSettings(s) {
+  const out = {};
+  for (const [k, ok] of Object.entries(SETTING_FIELDS)) {
+    if (k in s && ok(s[k])) out[k] = s[k];
+  }
+  return out;
+}
+__name(pickBackupSettings, "pickBackupSettings");
+function parseJson(raw) {
+  if (!raw) return void 0;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return void 0;
+  }
+}
+__name(parseJson, "parseJson");
+async function buildBackup(env, now = /* @__PURE__ */ new Date()) {
+  const [settingsRaw, topics, review, feedback] = await Promise.all([
+    env.PAPER_KV.get(SETTINGS_KEY),
+    env.PAPER_KV.get(TAXONOMY_KEY),
+    env.PAPER_KV.get(REVIEW_KEY),
+    env.PAPER_KV.get(FEEDBACK_AGG_KEY)
+  ]);
+  const settings = parseJson(settingsRaw);
+  const backup = {
+    format: BACKUP_FORMAT,
+    formatVersion: BACKUP_FORMAT_VERSION,
+    botVersion: VERSION,
+    createdAt: now.toISOString(),
+    settings: settings && typeof settings === "object" ? pickBackupSettings(settings) : {}
+  };
+  if (topics) backup.topics = topics;
+  const r = parseJson(review);
+  if (r !== void 0) backup.review = r;
+  const f = parseJson(feedback);
+  if (f !== void 0) backup.feedback = f;
+  if (JSON.stringify(backup).length > BACKUP_SOFT_LIMIT) delete backup.review;
+  if (JSON.stringify(backup).length > BACKUP_SOFT_LIMIT) delete backup.feedback;
+  return backup;
+}
+__name(buildBackup, "buildBackup");
+function backupFileName(backup) {
+  return `paperboy-backup-${backup.botVersion}-${backup.createdAt.slice(0, 10)}.json`;
+}
+__name(backupFileName, "backupFileName");
+function backupText(backup) {
+  return JSON.stringify(backup, null, 2);
+}
+__name(backupText, "backupText");
+function summarizeBackup(b) {
+  let topicTerms;
+  if (typeof b.topics === "string") topicTerms = anchorTermCount(parseTaxonomy(b.topics));
+  return {
+    botVersion: b.botVersion,
+    createdAt: b.createdAt,
+    settingsCount: Object.keys(b.settings).length,
+    topicTerms,
+    hasReview: b.review !== void 0,
+    hasFeedback: b.feedback !== void 0
+  };
+}
+__name(summarizeBackup, "summarizeBackup");
+function parseBackup(text) {
+  if (text.length > RESTORE_MAX_BYTES) return { ok: false, reason: "The file is too large to be a Paperboy backup." };
+  let raw;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    return { ok: false, reason: "That file isn't valid JSON." };
+  }
+  if (!raw || typeof raw !== "object" || raw.format !== BACKUP_FORMAT) return { ok: false, reason: "That isn't a Paperboy backup file." };
+  if (typeof raw.formatVersion !== "number" || raw.formatVersion > BACKUP_FORMAT_VERSION) {
+    return { ok: false, reason: "This backup was made by a newer Paperboy. Update the bot first (/update), then send it again." };
+  }
+  const backup = {
+    format: BACKUP_FORMAT,
+    formatVersion: raw.formatVersion,
+    botVersion: typeof raw.botVersion === "string" ? raw.botVersion.slice(0, 20) : "?",
+    createdAt: typeof raw.createdAt === "string" ? raw.createdAt.slice(0, 40) : "",
+    settings: raw.settings && typeof raw.settings === "object" ? pickBackupSettings(raw.settings) : {}
+  };
+  if (typeof raw.topics === "string" && raw.topics.trim()) {
+    if (Object.keys(parseTaxonomy(raw.topics).sections).length === 0) return { ok: false, reason: "The topic list in this backup is damaged." };
+    backup.topics = raw.topics;
+  }
+  if (raw.review && typeof raw.review === "object") backup.review = raw.review;
+  if (raw.feedback && typeof raw.feedback === "object") backup.feedback = raw.feedback;
+  return { ok: true, backup };
+}
+__name(parseBackup, "parseBackup");
+async function restoreBackup(env, backup, connected) {
+  const current = await loadSettings(env);
+  const patch = { ...backup.settings };
+  if (patch.updateMethod === "cloudflare" && !connected.cloudflare) delete patch.updateMethod;
+  if (patch.updateMethod === "github" && !connected.github) delete patch.updateMethod;
+  await saveSettings(env, { ...current, ...patch, ownerId: current.ownerId, awaiting: void 0, onboarded: current.onboarded === false ? true : current.onboarded });
+  if (typeof backup.topics === "string") await env.PAPER_KV.put(TAXONOMY_KEY, backup.topics);
+  if (backup.review !== void 0) await env.PAPER_KV.put(REVIEW_KEY, JSON.stringify(backup.review), { expirationTtl: 86400 * 7 });
+  if (backup.feedback !== void 0) {
+    await env.PAPER_KV.put(FEEDBACK_AGG_KEY, JSON.stringify(backup.feedback), { expirationTtl: 86400 * RUN_LOG_TTL_DAYS });
+  }
+}
+__name(restoreBackup, "restoreBackup");
+
+// src/services/update.ts
+var UPDATE_NOTIFIED_KEY = "update:notified";
+var UPDATE_PENDING_KEY = "update:pending";
+var GITHUB_KEY = "secret:github_connection";
+var REPO_CHOICES_KEY = "update:repo_choices";
+var DEFAULT_UPSTREAM_REPO = "mmd-kad/Paper-Boy";
+var DEFAULT_UPSTREAM_BRANCH = "main";
+var MANIFEST_PATH = "update/manifest.json";
+var VERSION_PATH = "update/version.json";
+var BUNDLE_PATH = "update/bundle.json";
+var PENDING_HINT_AFTER_MS = 2 * 3600 * 1e3;
+var PENDING_GIVE_UP_MS = 3 * 86400 * 1e3;
+var GITHUB_API = "https://api.github.com";
+var GITHUB_RAW = "https://raw.githubusercontent.com";
+var USER_AGENT = "paperboy-updater (+https://github.com/mmd-kad/Paper-Boy)";
+var REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+var BRANCH_RE = /^[A-Za-z0-9_./-]+$/;
+function parseVersion(v) {
+  const m = String(v || "").trim().match(/^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/);
+  if (!m) return null;
+  return { nums: [Number(m[1]), Number(m[2]), Number(m[3])], pre: m[4] || "" };
+}
+__name(parseVersion, "parseVersion");
+function compareVersions(a, b) {
+  const x = parseVersion(a);
+  const y = parseVersion(b);
+  if (!x || !y) return 0;
+  for (let i = 0; i < 3; i++) if (x.nums[i] !== y.nums[i]) return x.nums[i] > y.nums[i] ? 1 : -1;
+  if (x.pre === y.pre) return 0;
+  if (!x.pre) return 1;
+  if (!y.pre) return -1;
+  return x.pre > y.pre ? 1 : -1;
+}
+__name(compareVersions, "compareVersions");
+function isNewer(remote, local = VERSION) {
+  return compareVersions(remote, local) > 0;
+}
+__name(isNewer, "isNewer");
+var WORKER_PATH = "update/worker.js";
+function parseVersionInfo(raw) {
+  const v = raw;
+  if (!v || typeof v !== "object") return null;
+  if (!parseVersion(v.version)) return null;
+  if (typeof v.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(v.sha256)) return null;
+  if (v.bundle !== BUNDLE_PATH) return null;
+  return {
+    version: v.version,
+    released: typeof v.released === "string" ? v.released : void 0,
+    notes: Array.isArray(v.notes) ? v.notes.filter((n) => typeof n === "string").slice(0, 15) : [],
+    bundle: v.bundle,
+    sha256: v.sha256,
+    wrangler_changes: Array.isArray(v.wrangler_changes) ? v.wrangler_changes.filter((n) => typeof n === "string").slice(0, 10) : void 0,
+    ...v.worker === WORKER_PATH && typeof v.worker_sha256 === "string" && /^[0-9a-f]{64}$/.test(v.worker_sha256) ? {
+      worker: v.worker,
+      worker_sha256: v.worker_sha256,
+      main_module: typeof v.main_module === "string" && /^[A-Za-z0-9_.-]{1,64}$/.test(v.main_module) ? v.main_module : "worker.js",
+      compatibility_date: typeof v.compatibility_date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v.compatibility_date) ? v.compatibility_date : void 0,
+      compatibility_flags: Array.isArray(v.compatibility_flags) ? v.compatibility_flags.filter((f) => typeof f === "string" && /^[a-z0-9_]{1,64}$/.test(f)).slice(0, 20) : void 0
+    } : {}
+  };
+}
+__name(parseVersionInfo, "parseVersionInfo");
+function upstreamOf(env) {
+  const repo = String(env.UPSTREAM_REPO || "").trim();
+  const branch = String(env.UPSTREAM_BRANCH || "").trim();
+  return {
+    repo: REPO_RE.test(repo) ? repo : DEFAULT_UPSTREAM_REPO,
+    branch: BRANCH_RE.test(branch) ? branch : DEFAULT_UPSTREAM_BRANCH
+  };
+}
+__name(upstreamOf, "upstreamOf");
+async function fetchLatestVersion(env, ref) {
+  const { repo, branch } = upstreamOf(env);
+  try {
+    const res = await fetch(`${GITHUB_RAW}/${repo}/${ref || branch}/${VERSION_PATH}`, {
+      headers: { "User-Agent": USER_AGENT, "Cache-Control": "no-cache" }
+    });
+    if (!res.ok) return null;
+    return parseVersionInfo(await res.json());
+  } catch {
+    return null;
+  }
+}
+__name(fetchLatestVersion, "fetchLatestVersion");
+function toHex(buf) {
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+__name(toHex, "toHex");
+async function sha256Hex(bytes) {
+  return toHex(await crypto.subtle.digest("SHA-256", bytes));
+}
+__name(sha256Hex, "sha256Hex");
+async function gitBlobSha(text) {
+  const body = new TextEncoder().encode(text);
+  const header = new TextEncoder().encode(`blob ${body.length}\0`);
+  const all = new Uint8Array(header.length + body.length);
+  all.set(header, 0);
+  all.set(body, header.length);
+  return toHex(await crypto.subtle.digest("SHA-1", all));
+}
+__name(gitBlobSha, "gitBlobSha");
+function looksLikeGitHubToken(text) {
+  return /^(github_pat_[A-Za-z0-9_]{20,255}|gh[pousr]_[A-Za-z0-9]{20,255})$/.test(String(text || "").trim());
+}
+__name(looksLikeGitHubToken, "looksLikeGitHubToken");
+function redactSecrets(text) {
+  return String(text || "").replace(/(github_pat_|gh[pousr]_)[A-Za-z0-9_]{8,}/g, "$1[redacted]").replace(/[A-Za-z0-9_-]{36,}/g, "[redacted]");
+}
+__name(redactSecrets, "redactSecrets");
+async function loadConnection(env) {
+  const envToken = String(env.GITHUB_TOKEN || "").trim();
+  const envRepo = String(env.GITHUB_REPO || "").trim();
+  if (envToken && REPO_RE.test(envRepo)) return { token: envToken, repo: envRepo, source: "env" };
+  const raw = await env.PAPER_KV.get(GITHUB_KEY);
+  if (!raw) return null;
+  try {
+    const c = JSON.parse(raw);
+    if (typeof c.token === "string" && c.token && typeof c.repo === "string" && REPO_RE.test(c.repo)) {
+      return { token: c.token, repo: c.repo, source: "kv", connectedAt: c.connectedAt };
+    }
+  } catch {
+  }
+  return null;
+}
+__name(loadConnection, "loadConnection");
+async function saveConnection(env, token, repo) {
+  await env.PAPER_KV.put(GITHUB_KEY, JSON.stringify({ token, repo, connectedAt: (/* @__PURE__ */ new Date()).toISOString() }));
+}
+__name(saveConnection, "saveConnection");
+async function deleteConnection(env) {
+  await env.PAPER_KV.delete(GITHUB_KEY);
+  await env.PAPER_KV.delete(REPO_CHOICES_KEY);
+}
+__name(deleteConnection, "deleteConnection");
+async function gh(token, method, path, body, accept = "application/vnd.github+json") {
+  const res = await fetch(`${GITHUB_API}${path}`, {
+    method,
+    headers: {
+      Authorization: `Bearer ${token}`,
+      Accept: accept,
+      "X-GitHub-Api-Version": "2022-11-28",
+      "User-Agent": USER_AGENT,
+      ...body !== void 0 ? { "Content-Type": "application/json" } : {}
+    },
+    body: body !== void 0 ? JSON.stringify(body) : void 0
+  });
+  const text = await res.text();
+  let data = text;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+  }
+  const rateLimited = res.status === 429 || res.status === 403 && (res.headers.get("x-ratelimit-remaining") === "0" || /rate limit/i.test(String(data?.message || "")));
+  return { status: res.status, data, rateLimited };
+}
+__name(gh, "gh");
+async function discoverRepos(token) {
+  const list = await gh(token, "GET", "/user/repos?per_page=100&sort=updated&affiliation=owner,collaborator");
+  if (list.status === 401) return { ok: false, code: "bad_token" };
+  if (list.rateLimited) return { ok: false, code: "rate_limited" };
+  if (list.status !== 200 || !Array.isArray(list.data)) return { ok: false, code: "error", detail: `GitHub said ${list.status}` };
+  const names = list.data.map((r) => String(r.full_name || "")).filter((n) => REPO_RE.test(n));
+  const likely = /* @__PURE__ */ __name((n) => /paper.?(sift|boy)/i.test(n) ? 0 : 1, "likely");
+  const candidates = [...names].sort((a, b) => likely(a) - likely(b)).slice(0, 6);
+  const found = [];
+  for (const repo of candidates) {
+    const pkg = await gh(token, "GET", `/repos/${repo}/contents/package.json`, void 0, "application/vnd.github.raw+json");
+    if (pkg.rateLimited) break;
+    if (pkg.status !== 200) continue;
+    const parsed = typeof pkg.data === "string" ? safeJson(pkg.data) : pkg.data;
+    if (parsed && (parsed.name === "paperboy" || parsed.name === "papersift")) found.push(repo);
+  }
+  return found.length ? { ok: true, repos: found } : { ok: false, code: "none_found" };
+}
+__name(discoverRepos, "discoverRepos");
+function safeJson(text) {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+__name(safeJson, "safeJson");
+async function checkWriteAccess(token, repo) {
+  const r = await gh(token, "POST", `/repos/${repo}/git/blobs`, { content: "paperboy write check", encoding: "utf-8" });
+  if (r.status === 201) return "ok";
+  if (r.status === 401) return "bad_token";
+  if (r.rateLimited) return "rate_limited";
+  return "no_write";
+}
+__name(checkWriteAccess, "checkWriteAccess");
+function isProtectedPath(path) {
+  return path === "wrangler.toml" || path === "wrangler.jsonc" || path === "wrangler.json" || path.startsWith(".dev.vars") || path.startsWith(".github/") || path.startsWith(".git/") || path.includes("..") || path.startsWith("/");
+}
+__name(isProtectedPath, "isProtectedPath");
+function planUpdate(args) {
+  const existing = new Map(args.tree.filter((e) => e.type === "blob").map((e) => [e.path, e]));
+  const entries = [];
+  const changed = [];
+  const added = [];
+  const deleted = [];
+  const newPaths = Object.keys(args.files).filter((p) => !isProtectedPath(p) && !p.startsWith("update/")).sort();
+  for (const path of newPaths) {
+    const current = existing.get(path);
+    if (current && current.sha === args.blobShas[path]) continue;
+    const mode = current?.mode === "100755" ? "100755" : "100644";
+    entries.push({ path, mode, type: "blob", content: args.files[path] });
+    (current ? changed : added).push(path);
+  }
+  const keep = new Set(newPaths);
+  for (const path of args.previousManifest) {
+    if (typeof path !== "string" || isProtectedPath(path) || path.startsWith("update/")) continue;
+    if (keep.has(path) || !existing.has(path)) continue;
+    entries.push({ path, mode: existing.get(path).mode || "100644", type: "blob", sha: null });
+    deleted.push(path);
+  }
+  if (entries.length > 0) {
+    entries.push({ path: MANIFEST_PATH, mode: "100644", type: "blob", content: JSON.stringify(newPaths, null, 2) + "\n" });
+    entries.push({ path: VERSION_PATH, mode: "100644", type: "blob", content: args.versionText });
+    if (existing.has(BUNDLE_PATH)) entries.push({ path: BUNDLE_PATH, mode: "100644", type: "blob", sha: null });
+  }
+  return { entries, changed, added, deleted };
+}
+__name(planUpdate, "planUpdate");
+function ghFailure(r, what, notFound = "not_found") {
+  if (r.status === 401) return { ok: false, code: "bad_token" };
+  if (r.rateLimited) return { ok: false, code: "rate_limited" };
+  if (r.status === 404) return { ok: false, code: notFound, detail: what };
+  if (r.status === 403) return { ok: false, code: "no_access", detail: what };
+  if (r.status === 409 || r.status === 422) return { ok: false, code: "conflict", detail: `${what}: ${r.data?.message || r.status}` };
+  return { ok: false, code: "error", detail: `${what}: GitHub said ${r.status}` };
+}
+__name(ghFailure, "ghFailure");
+async function applyUpdate(env, conn) {
+  const { repo: upstream, branch: upstreamBranch } = upstreamOf(env);
+  const token = conn.token;
+  const head = await gh(token, "GET", `/repos/${upstream}/commits/${encodeURIComponent(upstreamBranch)}`);
+  if (head.status !== 200 || typeof head.data?.sha !== "string") {
+    const f = ghFailure(head, "upstream commit");
+    return f.ok === false && (f.code === "bad_token" || f.code === "rate_limited") ? f : { ok: false, code: "upstream", detail: "could not read the Paperboy release" };
+  }
+  const pinned = head.data.sha;
+  const info = await fetchLatestVersion(env, pinned);
+  if (!info) return { ok: false, code: "upstream", detail: "no valid update/version.json in the release" };
+  if (!isNewer(info.version)) return { ok: false, code: "up_to_date" };
+  let bundleBytes;
+  try {
+    const res = await fetch(`${GITHUB_RAW}/${upstream}/${pinned}/${BUNDLE_PATH}`, { headers: { "User-Agent": USER_AGENT } });
+    if (!res.ok) return { ok: false, code: "upstream", detail: `bundle download failed (${res.status})` };
+    bundleBytes = new Uint8Array(await res.arrayBuffer());
+  } catch (e) {
+    return { ok: false, code: "upstream", detail: "bundle download failed" };
+  }
+  if (await sha256Hex(bundleBytes) !== info.sha256) return { ok: false, code: "hash_mismatch" };
+  const bundle = safeJson(new TextDecoder().decode(bundleBytes));
+  if (!bundle || bundle.version !== info.version || !bundle.files || typeof bundle.files !== "object") {
+    return { ok: false, code: "upstream", detail: "bundle does not match version.json" };
+  }
+  const files = {};
+  for (const [path, content] of Object.entries(bundle.files)) if (typeof content === "string") files[path] = content;
+  const repoInfo = await gh(token, "GET", `/repos/${conn.repo}`);
+  if (repoInfo.status !== 200) return ghFailure(repoInfo, "your repository");
+  const branch = String(repoInfo.data?.default_branch || "main");
+  const ref = await gh(token, "GET", `/repos/${conn.repo}/git/ref/heads/${encodeURIComponent(branch)}`);
+  if (ref.status !== 200) return ghFailure(ref, "your branch");
+  const parent = String(ref.data?.object?.sha || "");
+  const commit = await gh(token, "GET", `/repos/${conn.repo}/git/commits/${parent}`);
+  if (commit.status !== 200) return ghFailure(commit, "your latest commit");
+  const baseTree = String(commit.data?.tree?.sha || "");
+  const tree = await gh(token, "GET", `/repos/${conn.repo}/git/trees/${baseTree}?recursive=1`);
+  if (tree.status !== 200) return ghFailure(tree, "your files");
+  if (tree.data?.truncated) return { ok: false, code: "error", detail: "your repository is too large to update automatically" };
+  const entries = Array.isArray(tree.data?.tree) ? tree.data.tree : [];
+  let previousManifest = [];
+  const manifestEntry = entries.find((e) => e.path === MANIFEST_PATH && e.type === "blob");
+  if (manifestEntry?.sha) {
+    const blob = await gh(token, "GET", `/repos/${conn.repo}/git/blobs/${manifestEntry.sha}`);
+    if (blob.status === 200 && typeof blob.data?.content === "string") {
+      const parsed = safeJson(atob(blob.data.content.replace(/\s+/g, "")));
+      if (Array.isArray(parsed)) previousManifest = parsed.filter((p) => typeof p === "string");
+    }
+  }
+  const blobShas = {};
+  for (const [path, content] of Object.entries(files)) blobShas[path] = await gitBlobSha(content);
+  const versionText2 = JSON.stringify(info, null, 2) + "\n";
+  const plan = planUpdate({ files, blobShas, tree: entries, previousManifest, versionText: versionText2 });
+  if (plan.entries.length === 0) return { ok: false, code: "up_to_date" };
+  const newTree = await gh(token, "POST", `/repos/${conn.repo}/git/trees`, { base_tree: baseTree, tree: plan.entries });
+  if (newTree.status !== 201) return ghFailure(newTree, "writing files", "no_access");
+  const newCommit = await gh(token, "POST", `/repos/${conn.repo}/git/commits`, {
+    message: `Update Paperboy to v${info.version}`,
+    tree: newTree.data.sha,
+    parents: [parent]
+  });
+  if (newCommit.status !== 201) return ghFailure(newCommit, "creating the commit", "no_access");
+  const moved = await gh(token, "PATCH", `/repos/${conn.repo}/git/refs/heads/${encodeURIComponent(branch)}`, {
+    sha: newCommit.data.sha,
+    force: false
+  });
+  if (moved.status !== 200) return ghFailure(moved, "updating your branch", "no_access");
+  return {
+    ok: true,
+    version: info.version,
+    commit: String(newCommit.data.sha),
+    changed: plan.changed.length,
+    added: plan.added.length,
+    deleted: plan.deleted.length,
+    wranglerChanges: info.wrangler_changes || []
+  };
+}
+__name(applyUpdate, "applyUpdate");
+async function setPendingUpdate(env, p) {
+  await env.PAPER_KV.put(UPDATE_PENDING_KEY, JSON.stringify(p), { expirationTtl: 7 * 86400 });
+}
+__name(setPendingUpdate, "setPendingUpdate");
+function decidePending(p, running, now) {
+  if (!p) return { kind: "none" };
+  if (compareVersions(running, p.target) >= 0) return { kind: "confirm", pending: p };
+  if (now - p.requestedAt > PENDING_GIVE_UP_MS) return { kind: "expire", pending: p };
+  if (!p.hinted && now - p.requestedAt > PENDING_HINT_AFTER_MS) return { kind: "hint", pending: p };
+  return { kind: "none" };
+}
+__name(decidePending, "decidePending");
+async function loadPending(env) {
+  const raw = await env.PAPER_KV.get(UPDATE_PENDING_KEY);
+  if (!raw) return null;
+  const p = safeJson(raw);
+  return p && typeof p.target === "string" && typeof p.chatId === "number" ? p : null;
+}
+__name(loadPending, "loadPending");
+async function shouldNotify(env, info) {
+  if (!info || !isNewer(info.version)) return false;
+  return await env.PAPER_KV.get(UPDATE_NOTIFIED_KEY) !== info.version;
+}
+__name(shouldNotify, "shouldNotify");
+async function markNotified(env, version) {
+  await env.PAPER_KV.put(UPDATE_NOTIFIED_KEY, version, { expirationTtl: 180 * 86400 });
+}
+__name(markNotified, "markNotified");
+function tokenCreationUrl() {
+  const description = "Lets your Paperboy bot update its own code. Under Repository access choose Only select repositories and pick your Paperboy repository.";
+  return `https://github.com/settings/personal-access-tokens/new?name=Paperboy+updates&description=${encodeURIComponent(description)}&expires_in=366&contents=write`;
+}
+__name(tokenCreationUrl, "tokenCreationUrl");
+
+// src/services/cf_update.ts
+var CF_KEY = "secret:cloudflare_connection";
+var CF_CHOICES_KEY = "update:cf_choices";
+var CF_API = "https://api.cloudflare.com/client/v4";
+var GITHUB_RAW2 = "https://raw.githubusercontent.com";
+var USER_AGENT2 = "paperboy-updater (+https://github.com/mmd-kad/Paper-Boy)";
+var ACCOUNT_RE = /^[0-9a-f]{32}$/;
+var SCRIPT_RE = /^[a-z0-9][a-z0-9_-]{0,62}$/;
+function looksLikeCloudflareToken(text) {
+  return /^[A-Za-z0-9_-]{30,120}$/.test(String(text || "").trim());
+}
+__name(looksLikeCloudflareToken, "looksLikeCloudflareToken");
+function cloudflareTokenUrl(kind = "update") {
+  const keys = [{ key: "workers_scripts", type: "edit" }];
+  if (kind === "install") keys.push({ key: "workers_kv_storage", type: "edit" });
+  keys.push({ key: "account_settings", type: "read" });
+  const perms = encodeURIComponent(JSON.stringify(keys));
+  return `https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=${perms}&accountId=%2A&zoneId=all&name=${encodeURIComponent("Paperboy")}`;
+}
+__name(cloudflareTokenUrl, "cloudflareTokenUrl");
+function scriptNameFromOrigin(origin) {
+  try {
+    const host = new URL(String(origin || "")).hostname.toLowerCase();
+    const parts = host.split(".");
+    if (parts.length === 4 && parts[2] === "workers" && parts[3] === "dev" && SCRIPT_RE.test(parts[0])) return parts[0];
+  } catch {
+  }
+  return null;
+}
+__name(scriptNameFromOrigin, "scriptNameFromOrigin");
+async function loadCfConnection(env) {
+  const t = String(env.CF_API_TOKEN || "").trim();
+  const a = String(env.CF_ACCOUNT_ID || "").trim();
+  const s = String(env.CF_SCRIPT_NAME || "").trim();
+  if (t && ACCOUNT_RE.test(a) && SCRIPT_RE.test(s)) return { token: t, accountId: a, scriptName: s, source: "env" };
+  const raw = await env.PAPER_KV.get(CF_KEY);
+  if (!raw) return null;
+  try {
+    const c = JSON.parse(raw);
+    if (typeof c.token === "string" && c.token && ACCOUNT_RE.test(c.accountId) && SCRIPT_RE.test(c.scriptName)) {
+      return { token: c.token, accountId: c.accountId, scriptName: c.scriptName, source: "kv" };
+    }
+  } catch {
+  }
+  return null;
+}
+__name(loadCfConnection, "loadCfConnection");
+async function saveCfConnection(env, c) {
+  await env.PAPER_KV.put(CF_KEY, JSON.stringify({ ...c, connectedAt: (/* @__PURE__ */ new Date()).toISOString() }));
+}
+__name(saveCfConnection, "saveCfConnection");
+async function deleteCfConnection(env) {
+  await env.PAPER_KV.delete(CF_KEY);
+  await env.PAPER_KV.delete(CF_CHOICES_KEY);
+}
+__name(deleteCfConnection, "deleteCfConnection");
+async function forgetCfToken(env) {
+  const conn = await loadCfConnection(env);
+  await deleteCfConnection(env);
+  if (!conn || conn.source !== "env") return { secret: "none" };
+  const r = await cf(conn.token, "DELETE", `/accounts/${conn.accountId}/workers/scripts/${conn.scriptName}/secrets/CF_API_TOKEN`);
+  return { secret: r.status === 200 || r.status === 404 ? "deleted" : "failed" };
+}
+__name(forgetCfToken, "forgetCfToken");
+async function cf(token, method, path, body, contentType) {
+  const headers = { Authorization: `Bearer ${token}`, "User-Agent": USER_AGENT2 };
+  if (contentType) headers["Content-Type"] = contentType;
+  try {
+    const res = await fetch(`${CF_API}${path}`, { method, headers, body: body ?? void 0 });
+    let data = null;
+    try {
+      data = await res.json();
+    } catch {
+      data = null;
+    }
+    return { status: res.status, data };
+  } catch {
+    return { status: 0, data: null };
+  }
+}
+__name(cf, "cf");
+function failure(r) {
+  if (r.status === 401) return "bad_token";
+  if (r.status === 403) return "no_access";
+  if (r.status === 404) return "not_found";
+  if (r.status === 429) return "rate_limited";
+  return "error";
+}
+__name(failure, "failure");
+async function discoverCfTarget(token, origin) {
+  const accounts = await cf(token, "GET", "/accounts?per_page=50");
+  if (accounts.status !== 200 || !Array.isArray(accounts.data?.result)) return { ok: false, code: failure(accounts) };
+  const list = accounts.data.result.filter((a) => typeof a?.id === "string" && ACCOUNT_RE.test(a.id)).slice(0, 5);
+  if (list.length === 0) return { ok: false, code: "none_found" };
+  const guess = scriptNameFromOrigin(origin);
+  const found = [];
+  for (const a of list) {
+    if (guess) {
+      const s = await cf(token, "GET", `/accounts/${a.id}/workers/scripts/${guess}/settings`);
+      if (s.status === 200 && hasPaperKv(s.data?.result)) {
+        found.push({ accountId: a.id, scriptName: guess, label: `${guess} (${String(a.name || a.id).slice(0, 30)})` });
+        continue;
+      }
+      if (s.status === 401) return { ok: false, code: "bad_token" };
+    }
+    const scripts = await cf(token, "GET", `/accounts/${a.id}/workers/scripts`);
+    if (scripts.status === 200 && Array.isArray(scripts.data?.result)) {
+      for (const sc of scripts.data.result.slice(0, 10)) {
+        const name = String(sc?.id || "");
+        if (SCRIPT_RE.test(name) && name !== guess) found.push({ accountId: a.id, scriptName: name, label: `${name} (${String(a.name || a.id).slice(0, 30)})` });
+      }
+    }
+  }
+  const exact = found.filter((f) => f.scriptName === guess);
+  if (exact.length === 1) return { ok: true, accountId: exact[0].accountId, scriptName: exact[0].scriptName };
+  if (found.length === 0) return { ok: false, code: "none_found" };
+  return { ok: true, choose: found.slice(0, 8) };
+}
+__name(discoverCfTarget, "discoverCfTarget");
+function hasPaperKv(settings) {
+  return Array.isArray(settings?.bindings) && settings.bindings.some((b) => b?.name === "PAPER_KV");
+}
+__name(hasPaperKv, "hasPaperKv");
+function buildUploadMetadata(info, currentSettings) {
+  const bindings = (Array.isArray(currentSettings?.bindings) ? currentSettings.bindings : []).filter((b) => typeof b?.name === "string" && b.name).map((b) => ({ type: "inherit", name: b.name, version_id: "latest" }));
+  const meta = {
+    main_module: info.main_module || "worker.js",
+    bindings,
+    compatibility_date: info.compatibility_date || currentSettings?.compatibility_date,
+    compatibility_flags: info.compatibility_flags ?? currentSettings?.compatibility_flags ?? [],
+    annotations: { "workers/message": `Paperboy ${info.version} (in-bot update)` }
+  };
+  for (const k of ["observability", "placement"]) {
+    const v = currentSettings?.[k];
+    if (v && typeof v === "object" && Object.keys(v).length) meta[k] = v;
+  }
+  if (Array.isArray(currentSettings?.tail_consumers) && currentSettings.tail_consumers.length) meta.tail_consumers = currentSettings.tail_consumers;
+  if (typeof currentSettings?.logpush === "boolean") meta.logpush = currentSettings.logpush;
+  return meta;
+}
+__name(buildUploadMetadata, "buildUploadMetadata");
+async function applyCloudflareUpdate(env, conn) {
+  const info = await fetchLatestVersion(env);
+  if (!info) return { ok: false, code: "upstream", detail: "no valid update/version.json" };
+  if (!isNewer(info.version)) return { ok: false, code: "up_to_date" };
+  if (info.worker !== WORKER_PATH || !info.worker_sha256) return { ok: false, code: "upstream", detail: "this release has no prebuilt worker" };
+  const dl = await downloadWorker(env, info);
+  if (!dl.ok) return dl;
+  const bytes = dl.bytes;
+  const base = `/accounts/${conn.accountId}/workers/scripts/${conn.scriptName}`;
+  const settings = await cf(conn.token, "GET", `${base}/settings`);
+  if (settings.status !== 200) return { ok: false, code: failure(settings) };
+  if (!hasPaperKv(settings.data?.result)) return { ok: false, code: "not_this_bot" };
+  const before = await cf(conn.token, "GET", `${base}/schedules`);
+  const crons = before.status === 200 && Array.isArray(before.data?.result?.schedules) ? before.data.result.schedules.filter((s) => typeof s?.cron === "string").map((s) => ({ cron: s.cron })) : [];
+  const deps = await cf(conn.token, "GET", `${base}/deployments`);
+  const previousVersionId = deps.status === 200 ? liveVersionId(deps.data) : void 0;
+  const form = new FormData();
+  const meta = buildUploadMetadata(info, settings.data.result);
+  form.append("metadata", new Blob([JSON.stringify(meta)], { type: "application/json" }));
+  const mainModule = String(meta.main_module);
+  form.append(mainModule, new File([bytes], mainModule, { type: "application/javascript+module" }));
+  const put = await cf(conn.token, "PUT", base, form);
+  if (put.status !== 200 || put.data?.success === false) {
+    const code = failure(put);
+    const msg = Array.isArray(put.data?.errors) && put.data.errors[0]?.message ? String(put.data.errors[0].message).slice(0, 160) : void 0;
+    return { ok: false, code, detail: msg };
+  }
+  let restoredCrons = false;
+  if (crons.length) {
+    const after = await cf(conn.token, "GET", `${base}/schedules`);
+    const now = after.status === 200 && Array.isArray(after.data?.result?.schedules) ? after.data.result.schedules : null;
+    if (now !== null && now.length === 0) {
+      await cf(conn.token, "PUT", `${base}/schedules`, JSON.stringify(crons), "application/json");
+      restoredCrons = true;
+    }
+  }
+  return { ok: true, version: info.version, restoredCrons, previousVersionId };
+}
+__name(applyCloudflareUpdate, "applyCloudflareUpdate");
+var UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+function liveVersionId(data) {
+  const list = Array.isArray(data?.result?.deployments) ? data.result.deployments : [];
+  if (!list.length) return void 0;
+  const newest = [...list].sort((a, b) => String(b?.created_on || "").localeCompare(String(a?.created_on || "")))[0];
+  const versions = Array.isArray(newest?.versions) ? newest.versions : [];
+  const full = versions.find((v) => Number(v?.percentage) === 100 && UUID_RE.test(String(v?.version_id || "")));
+  return full ? String(full.version_id) : void 0;
+}
+__name(liveVersionId, "liveVersionId");
+async function rollbackCloudflare(conn, versionId, message = "Paperboy: undo update") {
+  if (!UUID_RE.test(versionId)) return { ok: false, code: "error", detail: "no earlier version recorded" };
+  const r = await cf(
+    conn.token,
+    "POST",
+    `/accounts/${conn.accountId}/workers/scripts/${conn.scriptName}/deployments`,
+    JSON.stringify({ strategy: "percentage", versions: [{ version_id: versionId, percentage: 100 }], annotations: { "workers/message": message } }),
+    "application/json"
+  );
+  if (r.status === 200 && r.data?.success !== false) return { ok: true };
+  const msg = Array.isArray(r.data?.errors) && r.data.errors[0]?.message ? String(r.data.errors[0].message).slice(0, 160) : void 0;
+  if (r.status === 400 && msg && /secret/i.test(msg)) return { ok: false, code: "secret_changed", detail: msg };
+  return { ok: false, code: failure(r), detail: msg };
+}
+__name(rollbackCloudflare, "rollbackCloudflare");
+async function downloadWorker(env, info) {
+  if (info.worker !== WORKER_PATH || !info.worker_sha256) return { ok: false, code: "upstream", detail: "this release has no prebuilt worker" };
+  const { repo, branch } = upstreamOf(env);
+  let bytes;
+  try {
+    const res = await fetch(`${GITHUB_RAW2}/${repo}/${branch}/${WORKER_PATH}`, { headers: { "User-Agent": USER_AGENT2, "Cache-Control": "no-cache" } });
+    if (!res.ok) return { ok: false, code: "upstream", detail: `worker download failed (${res.status})` };
+    bytes = new Uint8Array(await res.arrayBuffer());
+  } catch {
+    return { ok: false, code: "upstream", detail: "worker download failed" };
+  }
+  if (await sha256Hex(bytes) !== info.worker_sha256) return { ok: false, code: "hash_mismatch" };
+  return { ok: true, bytes };
+}
+__name(downloadWorker, "downloadWorker");
+function manualWorkerUrl(env) {
+  const { repo, branch } = upstreamOf(env);
+  return `https://github.com/${repo}/blob/${branch}/${WORKER_PATH}`;
+}
+__name(manualWorkerUrl, "manualWorkerUrl");
+
+// src/handlers/backup_ui.ts
+function backupMenuScreen() {
+  return {
+    text: "<b>Backup &amp; restore</b>\n\nA backup is one small file with your settings, your topic list (including phrases learned from /review), the review queue and your \u{1F44D}/\u{1F44E} tally. It never contains tokens or keys.\n\nI also send one automatically before every update.\n\n<b>To restore:</b> send a backup file (<code>paperboy-backup-\u2026.json</code>) back to me in this chat. I'll show what's in it before changing anything.",
+    keyboard: {
+      inline_keyboard: [
+        [{ text: "\u{1F4E6} Send me a backup", callback_data: "b|send" }],
+        [{ text: "\u2B05 Settings", callback_data: "s|m|menu" }]
+      ]
+    }
+  };
+}
+__name(backupMenuScreen, "backupMenuScreen");
+async function sendBackup(env, chatId, logger, why = "manual", targetVersion) {
+  let backup;
+  try {
+    backup = await buildBackup(env);
+  } catch (e) {
+    logger.error("backup: could not read storage");
+    return { ok: false, description: "could not read storage" };
+  }
+  const caption = why === "update" ? `\u{1F4E6} <b>Backup before updating${targetVersion ? ` to ${escapeHtml(targetVersion)}` : ""}.</b> Keep it: if anything goes wrong, send this file back to me to restore.` : "\u{1F4E6} <b>Your Paperboy backup.</b> Send this file back to me any time to restore it. It contains no tokens or keys.";
+  const sent = await sendTelegramDocument(env.TELEGRAM_BOT_TOKEN, chatId, backupFileName(backup), backupText(backup), caption);
+  if (!sent.ok) logger.warn(`backup: sendDocument failed: ${sent.description}`);
+  else logger.info(`backup sent (${why})`);
+  return sent;
+}
+__name(sendBackup, "sendBackup");
+function restoreSummaryText(b) {
+  const s = summarizeBackup(b);
+  const lines = [
+    "<b>Restore this backup?</b>",
+    "",
+    `Made by Paperboy ${escapeHtml(s.botVersion)}${s.createdAt ? ` on ${escapeHtml(s.createdAt.slice(0, 10))}` : ""}.`,
+    `\u2022 Settings: ${s.settingsCount} (delivery, schedule, papers per delivery, updates)`
+  ];
+  if (s.topicTerms !== void 0) lines.push(`\u2022 Topic list: ${s.topicTerms} keywords and topics \u2014 replaces your current list`);
+  if (s.hasReview) lines.push("\u2022 Review queue");
+  if (s.hasFeedback) lines.push("\u2022 \u{1F44D}/\u{1F44E} tally");
+  lines.push("", "Your owner, tokens and keys stay exactly as they are now.");
+  return lines.join("\n");
+}
+__name(restoreSummaryText, "restoreSummaryText");
+async function handleBackupDocument(env, chatId, doc, logger) {
+  if (doc.file_size && doc.file_size > RESTORE_MAX_BYTES) {
+    await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "That file is too large to be a Paperboy backup. Nothing was changed.", logger);
+    return;
+  }
+  const text = await downloadTelegramFileText(env.TELEGRAM_BOT_TOKEN, doc.file_id);
+  if (text === null) {
+    await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "I couldn't download that file from Telegram. Nothing was changed.", logger);
+    return;
+  }
+  const parsed = parseBackup(text);
+  if (!parsed.ok) {
+    await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, `\u274C ${escapeHtml(parsed.reason)} Nothing was changed.`, logger);
+    return;
+  }
+  await env.PAPER_KV.put(BACKUP_PENDING_KEY, JSON.stringify(parsed.backup), { expirationTtl: 900 });
+  await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, restoreSummaryText(parsed.backup), logger, {
+    inline_keyboard: [[{ text: "\u267B\uFE0F Restore", callback_data: "b|ok" }, { text: "Cancel", callback_data: "b|no" }]]
+  });
+}
+__name(handleBackupDocument, "handleBackupDocument");
+async function handleBackupCallback(env, query, parts, logger) {
+  const chatId = query.message?.chat?.id;
+  const messageId = query.message?.message_id;
+  if (!chatId) {
+    await answerCallbackQuery(env, query.id, "That message is too old.", logger);
+    return new Response("OK");
+  }
+  const action = parts[1];
+  if (action === "menu") {
+    await answerCallbackQuery(env, query.id, "", logger);
+    const s = backupMenuScreen();
+    if (messageId) await editMessage(env, chatId, messageId, s.text, s.keyboard, logger);
+    else await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, s.text, logger, s.keyboard);
+  } else if (action === "send") {
+    await answerCallbackQuery(env, query.id, "Preparing\u2026", logger);
+    const r = await sendBackup(env, chatId, logger, "manual");
+    if (!r.ok) await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "I couldn't send the backup just now. Try again in a minute.", logger);
+  } else if (action === "ok") {
+    const raw = await env.PAPER_KV.get(BACKUP_PENDING_KEY);
+    const parsed = raw ? parseBackup(raw) : null;
+    if (!parsed || !parsed.ok) {
+      await answerCallbackQuery(env, query.id, "Too late \u2014 send the file again.", logger);
+      return new Response("OK");
+    }
+    await answerCallbackQuery(env, query.id, "Restoring\u2026", logger);
+    await restoreBackup(env, parsed.backup, {
+      cloudflare: !!await loadCfConnection(env),
+      github: !!await loadConnection(env)
+    });
+    await env.PAPER_KV.delete(BACKUP_PENDING_KEY);
+    const done = "\u2705 <b>Backup restored.</b> Check it with /settings.";
+    if (messageId) await editMessage(env, chatId, messageId, done, void 0, logger);
+    else await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, done, logger);
+    logger.info("backup restored");
+  } else if (action === "no") {
+    await env.PAPER_KV.delete(BACKUP_PENDING_KEY);
+    await answerCallbackQuery(env, query.id, "Cancelled", logger);
+    if (messageId) await editMessage(env, chatId, messageId, "Cancelled. Nothing was changed.", void 0, logger);
+  } else {
+    await answerCallbackQuery(env, query.id, "Unknown action.", logger);
+  }
+  return new Response("OK");
+}
+__name(handleBackupCallback, "handleBackupCallback");
 
 // src/services/history.ts
 function dayTag(date = /* @__PURE__ */ new Date()) {
@@ -2549,640 +3457,78 @@ function buildReviewCard(paper, index, total, body) {
 }
 __name(buildReviewCard, "buildReviewCard");
 
-// package.json
-var package_default = {
-  name: "paperboy",
-  version: "1.3.0",
-  description: "Self-hosted Telegram paper digest: fetches new papers, filters them with an editable relevance taxonomy, sends the relevant ones to your chat or channel. Runs on Cloudflare Workers (free plan).",
-  main: "src/index.ts",
-  scripts: {
-    dev: "wrangler dev --test-scheduled",
-    deploy: "wrangler deploy",
-    "deploy:dry": "wrangler deploy --dry-run",
-    tail: "wrangler tail",
-    "kv:create": "wrangler kv namespace create PAPER_KV",
-    "kv:create:preview": "wrangler kv namespace create PAPER_KV --preview",
-    "secret:bot": "wrangler secret put TELEGRAM_BOT_TOKEN",
-    test: "vitest run --passWithNoTests",
-    typecheck: "tsc --noEmit",
-    "release:bundle": "node scripts/release-bundle.mjs"
-  },
-  keywords: [
-    "cloudflare-workers",
-    "telegram-bot",
-    "arxiv",
-    "crossref",
-    "semantic-scholar",
-    "research-papers",
-    "paper-digest"
-  ],
-  author: "mmd-kad",
-  license: "MIT",
-  private: true,
-  devDependencies: {
-    "@cloudflare/workers-types": "^5.20261103.1",
-    typescript: "^5.6.0",
-    vitest: "^2.1.0",
-    wrangler: "^4.157.0"
-  },
-  engines: {
-    node: ">=18"
-  },
-  cloudflare: {
-    bindings: {
-      PAPER_KV: {
-        description: "Storage for the bot's settings, topic list, run history and votes. Created automatically."
-      },
-      TELEGRAM_BOT_TOKEN: {
-        description: "Your bot token from @BotFather (Telegram \u2192 @BotFather \u2192 /newbot). Looks like 123456789:AA\u2026"
-      },
-      OWNER_ID: {
-        description: "Optional. Your Telegram numeric user ID (send /start to @userinfobot to get it). If set, only you can use the bot and no claim step is needed. Leave it as none to claim the bot on the /setup page instead."
-      },
-      LOG_LEVEL: {
-        description: "Log detail: debug, info, warn or error. Leave as info."
-      }
-    }
-  }
-};
-
-// src/version.ts
-var VERSION = package_default.version;
-
-// src/services/update.ts
-var UPDATE_NOTIFIED_KEY = "update:notified";
-var UPDATE_PENDING_KEY = "update:pending";
-var GITHUB_KEY = "secret:github_connection";
-var REPO_CHOICES_KEY = "update:repo_choices";
-var DEFAULT_UPSTREAM_REPO = "mmd-kad/Paper-Boy";
-var DEFAULT_UPSTREAM_BRANCH = "main";
-var MANIFEST_PATH = "update/manifest.json";
-var VERSION_PATH = "update/version.json";
-var BUNDLE_PATH = "update/bundle.json";
-var PENDING_HINT_AFTER_MS = 2 * 3600 * 1e3;
-var PENDING_GIVE_UP_MS = 3 * 86400 * 1e3;
-var GITHUB_API = "https://api.github.com";
-var GITHUB_RAW = "https://raw.githubusercontent.com";
-var USER_AGENT = "paperboy-updater (+https://github.com/mmd-kad/Paper-Boy)";
-var REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
-var BRANCH_RE = /^[A-Za-z0-9_./-]+$/;
-function parseVersion(v) {
-  const m = String(v || "").trim().match(/^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/);
-  if (!m) return null;
-  return { nums: [Number(m[1]), Number(m[2]), Number(m[3])], pre: m[4] || "" };
-}
-__name(parseVersion, "parseVersion");
-function compareVersions(a, b) {
-  const x = parseVersion(a);
-  const y = parseVersion(b);
-  if (!x || !y) return 0;
-  for (let i = 0; i < 3; i++) if (x.nums[i] !== y.nums[i]) return x.nums[i] > y.nums[i] ? 1 : -1;
-  if (x.pre === y.pre) return 0;
-  if (!x.pre) return 1;
-  if (!y.pre) return -1;
-  return x.pre > y.pre ? 1 : -1;
-}
-__name(compareVersions, "compareVersions");
-function isNewer(remote, local = VERSION) {
-  return compareVersions(remote, local) > 0;
-}
-__name(isNewer, "isNewer");
-var WORKER_PATH = "update/worker.js";
-function parseVersionInfo(raw) {
-  const v = raw;
-  if (!v || typeof v !== "object") return null;
-  if (!parseVersion(v.version)) return null;
-  if (typeof v.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(v.sha256)) return null;
-  if (v.bundle !== BUNDLE_PATH) return null;
-  return {
-    version: v.version,
-    released: typeof v.released === "string" ? v.released : void 0,
-    notes: Array.isArray(v.notes) ? v.notes.filter((n) => typeof n === "string").slice(0, 15) : [],
-    bundle: v.bundle,
-    sha256: v.sha256,
-    wrangler_changes: Array.isArray(v.wrangler_changes) ? v.wrangler_changes.filter((n) => typeof n === "string").slice(0, 10) : void 0,
-    ...v.worker === WORKER_PATH && typeof v.worker_sha256 === "string" && /^[0-9a-f]{64}$/.test(v.worker_sha256) ? {
-      worker: v.worker,
-      worker_sha256: v.worker_sha256,
-      main_module: typeof v.main_module === "string" && /^[A-Za-z0-9_.-]{1,64}$/.test(v.main_module) ? v.main_module : "worker.js",
-      compatibility_date: typeof v.compatibility_date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v.compatibility_date) ? v.compatibility_date : void 0,
-      compatibility_flags: Array.isArray(v.compatibility_flags) ? v.compatibility_flags.filter((f) => typeof f === "string" && /^[a-z0-9_]{1,64}$/.test(f)).slice(0, 20) : void 0
-    } : {}
-  };
-}
-__name(parseVersionInfo, "parseVersionInfo");
-function upstreamOf(env) {
-  const repo = String(env.UPSTREAM_REPO || "").trim();
-  const branch = String(env.UPSTREAM_BRANCH || "").trim();
-  return {
-    repo: REPO_RE.test(repo) ? repo : DEFAULT_UPSTREAM_REPO,
-    branch: BRANCH_RE.test(branch) ? branch : DEFAULT_UPSTREAM_BRANCH
-  };
-}
-__name(upstreamOf, "upstreamOf");
-async function fetchLatestVersion(env, ref) {
-  const { repo, branch } = upstreamOf(env);
-  try {
-    const res = await fetch(`${GITHUB_RAW}/${repo}/${ref || branch}/${VERSION_PATH}`, {
-      headers: { "User-Agent": USER_AGENT, "Cache-Control": "no-cache" }
-    });
-    if (!res.ok) return null;
-    return parseVersionInfo(await res.json());
-  } catch {
-    return null;
-  }
-}
-__name(fetchLatestVersion, "fetchLatestVersion");
-function toHex(buf) {
-  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
-__name(toHex, "toHex");
-async function sha256Hex(bytes) {
-  return toHex(await crypto.subtle.digest("SHA-256", bytes));
-}
-__name(sha256Hex, "sha256Hex");
-async function gitBlobSha(text) {
-  const body = new TextEncoder().encode(text);
-  const header = new TextEncoder().encode(`blob ${body.length}\0`);
-  const all = new Uint8Array(header.length + body.length);
-  all.set(header, 0);
-  all.set(body, header.length);
-  return toHex(await crypto.subtle.digest("SHA-1", all));
-}
-__name(gitBlobSha, "gitBlobSha");
-function looksLikeGitHubToken(text) {
-  return /^(github_pat_[A-Za-z0-9_]{20,255}|gh[pousr]_[A-Za-z0-9]{20,255})$/.test(String(text || "").trim());
-}
-__name(looksLikeGitHubToken, "looksLikeGitHubToken");
-function redactSecrets(text) {
-  return String(text || "").replace(/(github_pat_|gh[pousr]_)[A-Za-z0-9_]{8,}/g, "$1[redacted]").replace(/[A-Za-z0-9_-]{36,}/g, "[redacted]");
-}
-__name(redactSecrets, "redactSecrets");
-async function loadConnection(env) {
-  const envToken = String(env.GITHUB_TOKEN || "").trim();
-  const envRepo = String(env.GITHUB_REPO || "").trim();
-  if (envToken && REPO_RE.test(envRepo)) return { token: envToken, repo: envRepo, source: "env" };
-  const raw = await env.PAPER_KV.get(GITHUB_KEY);
-  if (!raw) return null;
-  try {
-    const c = JSON.parse(raw);
-    if (typeof c.token === "string" && c.token && typeof c.repo === "string" && REPO_RE.test(c.repo)) {
-      return { token: c.token, repo: c.repo, source: "kv", connectedAt: c.connectedAt };
-    }
-  } catch {
-  }
-  return null;
-}
-__name(loadConnection, "loadConnection");
-async function saveConnection(env, token, repo) {
-  await env.PAPER_KV.put(GITHUB_KEY, JSON.stringify({ token, repo, connectedAt: (/* @__PURE__ */ new Date()).toISOString() }));
-}
-__name(saveConnection, "saveConnection");
-async function deleteConnection(env) {
-  await env.PAPER_KV.delete(GITHUB_KEY);
-  await env.PAPER_KV.delete(REPO_CHOICES_KEY);
-}
-__name(deleteConnection, "deleteConnection");
-async function gh(token, method, path, body, accept = "application/vnd.github+json") {
-  const res = await fetch(`${GITHUB_API}${path}`, {
-    method,
-    headers: {
-      Authorization: `Bearer ${token}`,
-      Accept: accept,
-      "X-GitHub-Api-Version": "2022-11-28",
-      "User-Agent": USER_AGENT,
-      ...body !== void 0 ? { "Content-Type": "application/json" } : {}
-    },
-    body: body !== void 0 ? JSON.stringify(body) : void 0
-  });
-  const text = await res.text();
-  let data = text;
-  try {
-    data = text ? JSON.parse(text) : null;
-  } catch {
-  }
-  const rateLimited = res.status === 429 || res.status === 403 && (res.headers.get("x-ratelimit-remaining") === "0" || /rate limit/i.test(String(data?.message || "")));
-  return { status: res.status, data, rateLimited };
-}
-__name(gh, "gh");
-async function discoverRepos(token) {
-  const list = await gh(token, "GET", "/user/repos?per_page=100&sort=updated&affiliation=owner,collaborator");
-  if (list.status === 401) return { ok: false, code: "bad_token" };
-  if (list.rateLimited) return { ok: false, code: "rate_limited" };
-  if (list.status !== 200 || !Array.isArray(list.data)) return { ok: false, code: "error", detail: `GitHub said ${list.status}` };
-  const names = list.data.map((r) => String(r.full_name || "")).filter((n) => REPO_RE.test(n));
-  const likely = /* @__PURE__ */ __name((n) => /paper.?(sift|boy)/i.test(n) ? 0 : 1, "likely");
-  const candidates = [...names].sort((a, b) => likely(a) - likely(b)).slice(0, 6);
-  const found = [];
-  for (const repo of candidates) {
-    const pkg = await gh(token, "GET", `/repos/${repo}/contents/package.json`, void 0, "application/vnd.github.raw+json");
-    if (pkg.rateLimited) break;
-    if (pkg.status !== 200) continue;
-    const parsed = typeof pkg.data === "string" ? safeJson(pkg.data) : pkg.data;
-    if (parsed && (parsed.name === "paperboy" || parsed.name === "papersift")) found.push(repo);
-  }
-  return found.length ? { ok: true, repos: found } : { ok: false, code: "none_found" };
-}
-__name(discoverRepos, "discoverRepos");
-function safeJson(text) {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return null;
-  }
-}
-__name(safeJson, "safeJson");
-async function checkWriteAccess(token, repo) {
-  const r = await gh(token, "POST", `/repos/${repo}/git/blobs`, { content: "paperboy write check", encoding: "utf-8" });
-  if (r.status === 201) return "ok";
-  if (r.status === 401) return "bad_token";
-  if (r.rateLimited) return "rate_limited";
-  return "no_write";
-}
-__name(checkWriteAccess, "checkWriteAccess");
-function isProtectedPath(path) {
-  return path === "wrangler.toml" || path === "wrangler.jsonc" || path === "wrangler.json" || path.startsWith(".dev.vars") || path.startsWith(".github/") || path.startsWith(".git/") || path.includes("..") || path.startsWith("/");
-}
-__name(isProtectedPath, "isProtectedPath");
-function planUpdate(args) {
-  const existing = new Map(args.tree.filter((e) => e.type === "blob").map((e) => [e.path, e]));
-  const entries = [];
-  const changed = [];
-  const added = [];
-  const deleted = [];
-  const newPaths = Object.keys(args.files).filter((p) => !isProtectedPath(p) && !p.startsWith("update/")).sort();
-  for (const path of newPaths) {
-    const current = existing.get(path);
-    if (current && current.sha === args.blobShas[path]) continue;
-    const mode = current?.mode === "100755" ? "100755" : "100644";
-    entries.push({ path, mode, type: "blob", content: args.files[path] });
-    (current ? changed : added).push(path);
-  }
-  const keep = new Set(newPaths);
-  for (const path of args.previousManifest) {
-    if (typeof path !== "string" || isProtectedPath(path) || path.startsWith("update/")) continue;
-    if (keep.has(path) || !existing.has(path)) continue;
-    entries.push({ path, mode: existing.get(path).mode || "100644", type: "blob", sha: null });
-    deleted.push(path);
-  }
-  if (entries.length > 0) {
-    entries.push({ path: MANIFEST_PATH, mode: "100644", type: "blob", content: JSON.stringify(newPaths, null, 2) + "\n" });
-    entries.push({ path: VERSION_PATH, mode: "100644", type: "blob", content: args.versionText });
-    if (existing.has(BUNDLE_PATH)) entries.push({ path: BUNDLE_PATH, mode: "100644", type: "blob", sha: null });
-  }
-  return { entries, changed, added, deleted };
-}
-__name(planUpdate, "planUpdate");
-function ghFailure(r, what, notFound = "not_found") {
-  if (r.status === 401) return { ok: false, code: "bad_token" };
-  if (r.rateLimited) return { ok: false, code: "rate_limited" };
-  if (r.status === 404) return { ok: false, code: notFound, detail: what };
-  if (r.status === 403) return { ok: false, code: "no_access", detail: what };
-  if (r.status === 409 || r.status === 422) return { ok: false, code: "conflict", detail: `${what}: ${r.data?.message || r.status}` };
-  return { ok: false, code: "error", detail: `${what}: GitHub said ${r.status}` };
-}
-__name(ghFailure, "ghFailure");
-async function applyUpdate(env, conn) {
-  const { repo: upstream, branch: upstreamBranch } = upstreamOf(env);
-  const token = conn.token;
-  const head = await gh(token, "GET", `/repos/${upstream}/commits/${encodeURIComponent(upstreamBranch)}`);
-  if (head.status !== 200 || typeof head.data?.sha !== "string") {
-    const f = ghFailure(head, "upstream commit");
-    return f.ok === false && (f.code === "bad_token" || f.code === "rate_limited") ? f : { ok: false, code: "upstream", detail: "could not read the Paperboy release" };
-  }
-  const pinned = head.data.sha;
-  const info = await fetchLatestVersion(env, pinned);
-  if (!info) return { ok: false, code: "upstream", detail: "no valid update/version.json in the release" };
-  if (!isNewer(info.version)) return { ok: false, code: "up_to_date" };
-  let bundleBytes;
-  try {
-    const res = await fetch(`${GITHUB_RAW}/${upstream}/${pinned}/${BUNDLE_PATH}`, { headers: { "User-Agent": USER_AGENT } });
-    if (!res.ok) return { ok: false, code: "upstream", detail: `bundle download failed (${res.status})` };
-    bundleBytes = new Uint8Array(await res.arrayBuffer());
-  } catch (e) {
-    return { ok: false, code: "upstream", detail: "bundle download failed" };
-  }
-  if (await sha256Hex(bundleBytes) !== info.sha256) return { ok: false, code: "hash_mismatch" };
-  const bundle = safeJson(new TextDecoder().decode(bundleBytes));
-  if (!bundle || bundle.version !== info.version || !bundle.files || typeof bundle.files !== "object") {
-    return { ok: false, code: "upstream", detail: "bundle does not match version.json" };
-  }
-  const files = {};
-  for (const [path, content] of Object.entries(bundle.files)) if (typeof content === "string") files[path] = content;
-  const repoInfo = await gh(token, "GET", `/repos/${conn.repo}`);
-  if (repoInfo.status !== 200) return ghFailure(repoInfo, "your repository");
-  const branch = String(repoInfo.data?.default_branch || "main");
-  const ref = await gh(token, "GET", `/repos/${conn.repo}/git/ref/heads/${encodeURIComponent(branch)}`);
-  if (ref.status !== 200) return ghFailure(ref, "your branch");
-  const parent = String(ref.data?.object?.sha || "");
-  const commit = await gh(token, "GET", `/repos/${conn.repo}/git/commits/${parent}`);
-  if (commit.status !== 200) return ghFailure(commit, "your latest commit");
-  const baseTree = String(commit.data?.tree?.sha || "");
-  const tree = await gh(token, "GET", `/repos/${conn.repo}/git/trees/${baseTree}?recursive=1`);
-  if (tree.status !== 200) return ghFailure(tree, "your files");
-  if (tree.data?.truncated) return { ok: false, code: "error", detail: "your repository is too large to update automatically" };
-  const entries = Array.isArray(tree.data?.tree) ? tree.data.tree : [];
-  let previousManifest = [];
-  const manifestEntry = entries.find((e) => e.path === MANIFEST_PATH && e.type === "blob");
-  if (manifestEntry?.sha) {
-    const blob = await gh(token, "GET", `/repos/${conn.repo}/git/blobs/${manifestEntry.sha}`);
-    if (blob.status === 200 && typeof blob.data?.content === "string") {
-      const parsed = safeJson(atob(blob.data.content.replace(/\s+/g, "")));
-      if (Array.isArray(parsed)) previousManifest = parsed.filter((p) => typeof p === "string");
-    }
-  }
-  const blobShas = {};
-  for (const [path, content] of Object.entries(files)) blobShas[path] = await gitBlobSha(content);
-  const versionText2 = JSON.stringify(info, null, 2) + "\n";
-  const plan = planUpdate({ files, blobShas, tree: entries, previousManifest, versionText: versionText2 });
-  if (plan.entries.length === 0) return { ok: false, code: "up_to_date" };
-  const newTree = await gh(token, "POST", `/repos/${conn.repo}/git/trees`, { base_tree: baseTree, tree: plan.entries });
-  if (newTree.status !== 201) return ghFailure(newTree, "writing files", "no_access");
-  const newCommit = await gh(token, "POST", `/repos/${conn.repo}/git/commits`, {
-    message: `Update Paperboy to v${info.version}`,
-    tree: newTree.data.sha,
-    parents: [parent]
-  });
-  if (newCommit.status !== 201) return ghFailure(newCommit, "creating the commit", "no_access");
-  const moved = await gh(token, "PATCH", `/repos/${conn.repo}/git/refs/heads/${encodeURIComponent(branch)}`, {
-    sha: newCommit.data.sha,
-    force: false
-  });
-  if (moved.status !== 200) return ghFailure(moved, "updating your branch", "no_access");
-  return {
-    ok: true,
-    version: info.version,
-    commit: String(newCommit.data.sha),
-    changed: plan.changed.length,
-    added: plan.added.length,
-    deleted: plan.deleted.length,
-    wranglerChanges: info.wrangler_changes || []
-  };
-}
-__name(applyUpdate, "applyUpdate");
-async function setPendingUpdate(env, p) {
-  await env.PAPER_KV.put(UPDATE_PENDING_KEY, JSON.stringify(p), { expirationTtl: 7 * 86400 });
-}
-__name(setPendingUpdate, "setPendingUpdate");
-function decidePending(p, running, now) {
-  if (!p) return { kind: "none" };
-  if (compareVersions(running, p.target) >= 0) return { kind: "confirm", pending: p };
-  if (now - p.requestedAt > PENDING_GIVE_UP_MS) return { kind: "expire", pending: p };
-  if (!p.hinted && now - p.requestedAt > PENDING_HINT_AFTER_MS) return { kind: "hint", pending: p };
-  return { kind: "none" };
-}
-__name(decidePending, "decidePending");
-async function loadPending(env) {
-  const raw = await env.PAPER_KV.get(UPDATE_PENDING_KEY);
-  if (!raw) return null;
-  const p = safeJson(raw);
-  return p && typeof p.target === "string" && typeof p.chatId === "number" ? p : null;
-}
-__name(loadPending, "loadPending");
-async function shouldNotify(env, info) {
-  if (!info || !isNewer(info.version)) return false;
-  return await env.PAPER_KV.get(UPDATE_NOTIFIED_KEY) !== info.version;
-}
-__name(shouldNotify, "shouldNotify");
-async function markNotified(env, version) {
-  await env.PAPER_KV.put(UPDATE_NOTIFIED_KEY, version, { expirationTtl: 180 * 86400 });
-}
-__name(markNotified, "markNotified");
-function tokenCreationUrl() {
-  const description = "Lets your Paperboy bot update its own code. Under Repository access choose Only select repositories and pick your Paperboy repository.";
-  return `https://github.com/settings/personal-access-tokens/new?name=Paperboy+updates&description=${encodeURIComponent(description)}&expires_in=366&contents=write`;
-}
-__name(tokenCreationUrl, "tokenCreationUrl");
-
-// src/services/cf_update.ts
-var CF_KEY = "secret:cloudflare_connection";
-var CF_CHOICES_KEY = "update:cf_choices";
-var CF_API = "https://api.cloudflare.com/client/v4";
-var GITHUB_RAW2 = "https://raw.githubusercontent.com";
-var USER_AGENT2 = "paperboy-updater (+https://github.com/mmd-kad/Paper-Boy)";
-var ACCOUNT_RE = /^[0-9a-f]{32}$/;
-var SCRIPT_RE = /^[a-z0-9][a-z0-9_-]{0,62}$/;
-function looksLikeCloudflareToken(text) {
-  return /^[A-Za-z0-9_-]{30,120}$/.test(String(text || "").trim());
-}
-__name(looksLikeCloudflareToken, "looksLikeCloudflareToken");
-function cloudflareTokenUrl(kind = "update") {
-  const keys = [{ key: "workers_scripts", type: "edit" }];
-  if (kind === "install") keys.push({ key: "workers_kv_storage", type: "edit" });
-  keys.push({ key: "account_settings", type: "read" });
-  const perms = encodeURIComponent(JSON.stringify(keys));
-  return `https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=${perms}&accountId=%2A&zoneId=all&name=${encodeURIComponent("Paperboy")}`;
-}
-__name(cloudflareTokenUrl, "cloudflareTokenUrl");
-function scriptNameFromOrigin(origin) {
-  try {
-    const host = new URL(String(origin || "")).hostname.toLowerCase();
-    const parts = host.split(".");
-    if (parts.length === 4 && parts[2] === "workers" && parts[3] === "dev" && SCRIPT_RE.test(parts[0])) return parts[0];
-  } catch {
-  }
-  return null;
-}
-__name(scriptNameFromOrigin, "scriptNameFromOrigin");
-async function loadCfConnection(env) {
-  const t = String(env.CF_API_TOKEN || "").trim();
-  const a = String(env.CF_ACCOUNT_ID || "").trim();
-  const s = String(env.CF_SCRIPT_NAME || "").trim();
-  if (t && ACCOUNT_RE.test(a) && SCRIPT_RE.test(s)) return { token: t, accountId: a, scriptName: s, source: "env" };
-  const raw = await env.PAPER_KV.get(CF_KEY);
-  if (!raw) return null;
-  try {
-    const c = JSON.parse(raw);
-    if (typeof c.token === "string" && c.token && ACCOUNT_RE.test(c.accountId) && SCRIPT_RE.test(c.scriptName)) {
-      return { token: c.token, accountId: c.accountId, scriptName: c.scriptName, source: "kv" };
-    }
-  } catch {
-  }
-  return null;
-}
-__name(loadCfConnection, "loadCfConnection");
-async function saveCfConnection(env, c) {
-  await env.PAPER_KV.put(CF_KEY, JSON.stringify({ ...c, connectedAt: (/* @__PURE__ */ new Date()).toISOString() }));
-}
-__name(saveCfConnection, "saveCfConnection");
-async function deleteCfConnection(env) {
-  await env.PAPER_KV.delete(CF_KEY);
-  await env.PAPER_KV.delete(CF_CHOICES_KEY);
-}
-__name(deleteCfConnection, "deleteCfConnection");
-async function cf(token, method, path, body, contentType) {
-  const headers = { Authorization: `Bearer ${token}`, "User-Agent": USER_AGENT2 };
-  if (contentType) headers["Content-Type"] = contentType;
-  try {
-    const res = await fetch(`${CF_API}${path}`, { method, headers, body: body ?? void 0 });
-    let data = null;
-    try {
-      data = await res.json();
-    } catch {
-      data = null;
-    }
-    return { status: res.status, data };
-  } catch {
-    return { status: 0, data: null };
-  }
-}
-__name(cf, "cf");
-function failure(r) {
-  if (r.status === 401) return "bad_token";
-  if (r.status === 403) return "no_access";
-  if (r.status === 404) return "not_found";
-  if (r.status === 429) return "rate_limited";
-  return "error";
-}
-__name(failure, "failure");
-async function discoverCfTarget(token, origin) {
-  const accounts = await cf(token, "GET", "/accounts?per_page=50");
-  if (accounts.status !== 200 || !Array.isArray(accounts.data?.result)) return { ok: false, code: failure(accounts) };
-  const list = accounts.data.result.filter((a) => typeof a?.id === "string" && ACCOUNT_RE.test(a.id)).slice(0, 5);
-  if (list.length === 0) return { ok: false, code: "none_found" };
-  const guess = scriptNameFromOrigin(origin);
-  const found = [];
-  for (const a of list) {
-    if (guess) {
-      const s = await cf(token, "GET", `/accounts/${a.id}/workers/scripts/${guess}/settings`);
-      if (s.status === 200 && hasPaperKv(s.data?.result)) {
-        found.push({ accountId: a.id, scriptName: guess, label: `${guess} (${String(a.name || a.id).slice(0, 30)})` });
-        continue;
-      }
-      if (s.status === 401) return { ok: false, code: "bad_token" };
-    }
-    const scripts = await cf(token, "GET", `/accounts/${a.id}/workers/scripts`);
-    if (scripts.status === 200 && Array.isArray(scripts.data?.result)) {
-      for (const sc of scripts.data.result.slice(0, 10)) {
-        const name = String(sc?.id || "");
-        if (SCRIPT_RE.test(name) && name !== guess) found.push({ accountId: a.id, scriptName: name, label: `${name} (${String(a.name || a.id).slice(0, 30)})` });
-      }
-    }
-  }
-  const exact = found.filter((f) => f.scriptName === guess);
-  if (exact.length === 1) return { ok: true, accountId: exact[0].accountId, scriptName: exact[0].scriptName };
-  if (found.length === 0) return { ok: false, code: "none_found" };
-  return { ok: true, choose: found.slice(0, 8) };
-}
-__name(discoverCfTarget, "discoverCfTarget");
-function hasPaperKv(settings) {
-  return Array.isArray(settings?.bindings) && settings.bindings.some((b) => b?.name === "PAPER_KV");
-}
-__name(hasPaperKv, "hasPaperKv");
-function buildUploadMetadata(info, currentSettings) {
-  const bindings = (Array.isArray(currentSettings?.bindings) ? currentSettings.bindings : []).filter((b) => typeof b?.name === "string" && b.name).map((b) => ({ type: "inherit", name: b.name, version_id: "latest" }));
-  const meta = {
-    main_module: info.main_module || "worker.js",
-    bindings,
-    compatibility_date: info.compatibility_date || currentSettings?.compatibility_date,
-    compatibility_flags: info.compatibility_flags ?? currentSettings?.compatibility_flags ?? [],
-    annotations: { "workers/message": `Paperboy ${info.version} (in-bot update)` }
-  };
-  for (const k of ["observability", "placement"]) {
-    const v = currentSettings?.[k];
-    if (v && typeof v === "object" && Object.keys(v).length) meta[k] = v;
-  }
-  if (Array.isArray(currentSettings?.tail_consumers) && currentSettings.tail_consumers.length) meta.tail_consumers = currentSettings.tail_consumers;
-  if (typeof currentSettings?.logpush === "boolean") meta.logpush = currentSettings.logpush;
-  return meta;
-}
-__name(buildUploadMetadata, "buildUploadMetadata");
-async function applyCloudflareUpdate(env, conn) {
-  const info = await fetchLatestVersion(env);
-  if (!info) return { ok: false, code: "upstream", detail: "no valid update/version.json" };
-  if (!isNewer(info.version)) return { ok: false, code: "up_to_date" };
-  if (info.worker !== WORKER_PATH || !info.worker_sha256) return { ok: false, code: "upstream", detail: "this release has no prebuilt worker" };
-  const dl = await downloadWorker(env, info);
-  if (!dl.ok) return dl;
-  const bytes = dl.bytes;
-  const base = `/accounts/${conn.accountId}/workers/scripts/${conn.scriptName}`;
-  const settings = await cf(conn.token, "GET", `${base}/settings`);
-  if (settings.status !== 200) return { ok: false, code: failure(settings) };
-  if (!hasPaperKv(settings.data?.result)) return { ok: false, code: "not_this_bot" };
-  const before = await cf(conn.token, "GET", `${base}/schedules`);
-  const crons = before.status === 200 && Array.isArray(before.data?.result?.schedules) ? before.data.result.schedules.filter((s) => typeof s?.cron === "string").map((s) => ({ cron: s.cron })) : [];
-  const form = new FormData();
-  const meta = buildUploadMetadata(info, settings.data.result);
-  form.append("metadata", new Blob([JSON.stringify(meta)], { type: "application/json" }));
-  const mainModule = String(meta.main_module);
-  form.append(mainModule, new File([bytes], mainModule, { type: "application/javascript+module" }));
-  const put = await cf(conn.token, "PUT", base, form);
-  if (put.status !== 200 || put.data?.success === false) {
-    const code = failure(put);
-    const msg = Array.isArray(put.data?.errors) && put.data.errors[0]?.message ? String(put.data.errors[0].message).slice(0, 160) : void 0;
-    return { ok: false, code, detail: msg };
-  }
-  let restoredCrons = false;
-  if (crons.length) {
-    const after = await cf(conn.token, "GET", `${base}/schedules`);
-    const now = after.status === 200 && Array.isArray(after.data?.result?.schedules) ? after.data.result.schedules : null;
-    if (now !== null && now.length === 0) {
-      await cf(conn.token, "PUT", `${base}/schedules`, JSON.stringify(crons), "application/json");
-      restoredCrons = true;
-    }
-  }
-  return { ok: true, version: info.version, restoredCrons };
-}
-__name(applyCloudflareUpdate, "applyCloudflareUpdate");
-async function downloadWorker(env, info) {
-  if (info.worker !== WORKER_PATH || !info.worker_sha256) return { ok: false, code: "upstream", detail: "this release has no prebuilt worker" };
-  const { repo, branch } = upstreamOf(env);
-  let bytes;
-  try {
-    const res = await fetch(`${GITHUB_RAW2}/${repo}/${branch}/${WORKER_PATH}`, { headers: { "User-Agent": USER_AGENT2, "Cache-Control": "no-cache" } });
-    if (!res.ok) return { ok: false, code: "upstream", detail: `worker download failed (${res.status})` };
-    bytes = new Uint8Array(await res.arrayBuffer());
-  } catch {
-    return { ok: false, code: "upstream", detail: "worker download failed" };
-  }
-  if (await sha256Hex(bytes) !== info.worker_sha256) return { ok: false, code: "hash_mismatch" };
-  return { ok: true, bytes };
-}
-__name(downloadWorker, "downloadWorker");
-function manualWorkerUrl(env) {
-  const { repo, branch } = upstreamOf(env);
-  return `https://github.com/${repo}/blob/${branch}/${WORKER_PATH}`;
-}
-__name(manualWorkerUrl, "manualWorkerUrl");
-
 // src/handlers/settings_ui.ts
+var ONBOARDING_STEPS = 5;
 function nextOnboardingStep(settings) {
-  if (!settings.field) return "field";
+  if (!settings.updatesAsked) return "updates";
+  if (!settings.topicsAsked) return "topics";
   if (!settings.delivery) return "delivery";
+  if (!settings.period) return "period";
+  if (settings.period === "weekly" && typeof settings.weekday !== "number") return "weekday";
   if (typeof settings.utcOffsetMinutes !== "number") return "offset";
   if (typeof settings.hour !== "number") return "hour";
-  if (!settings.updatesAsked) return "updates";
+  if (typeof settings.maxPapers !== "number") return "max";
   return "done";
 }
 __name(nextOnboardingStep, "nextOnboardingStep");
+function stepNumber(step) {
+  if (step === "updates") return 1;
+  if (step === "topics") return 2;
+  if (step === "delivery") return 3;
+  if (step === "max") return 5;
+  return 4;
+}
+__name(stepNumber, "stepNumber");
+var BACK_CLEARS = {
+  updates: ["updatesAsked"],
+  topics: ["topicsAsked"],
+  delivery: ["delivery"],
+  period: ["period", "weekday"],
+  offset: ["utcOffsetMinutes"],
+  hour: ["hour"]
+};
+function stepTitle(step, title) {
+  return step ? `<b>Step ${stepNumber(step)} of ${ONBOARDING_STEPS} \xB7 ${title}</b>
+` : `<b>${title}</b>
+`;
+}
+__name(stepTitle, "stepTitle");
+function backRow(onboarding, to) {
+  return onboarding ? [[{ text: "\u2B05 Back", callback_data: `s|bk|${to}` }]] : [[{ text: "\u2B05 Settings", callback_data: "s|m|menu" }]];
+}
+__name(backRow, "backRow");
 var COMMON_OFFSETS = [-480, -300, -180, 0, 60, 120, 180, 210, 240, 270, 330, 480];
 function fieldLabel(field) {
   if (!field) return "RF / microwave / radar (default)";
-  if (field === "custom") return "Custom (imported taxonomy)";
+  if (field === "custom") return "Your own list (topics.txt)";
   return PRESETS[field].name;
 }
 __name(fieldLabel, "fieldLabel");
-function fieldScreen(step) {
-  const prefix = step ? `<b>Step ${step}/3 \xB7 Your field</b>
-` : "<b>Your field</b>\n";
-  const lines = PRESET_IDS.map((id) => `\u2022 <b>${escapeHtml(PRESETS[id].name)}</b> \u2014 ${escapeHtml(PRESETS[id].description)}`);
+function topicsScreen(onboarding, keywordCount) {
+  const current = !onboarding && typeof keywordCount === "number" ? `<b>Topic terms now:</b> ${keywordCount}
+
+` : "";
+  const rows = [
+    [
+      { text: "RF / radar", callback_data: "s|p|rf" },
+      { text: "Machine learning", callback_data: "s|p|ml" },
+      { text: "Biomedical", callback_data: "s|p|biomedical" }
+    ]
+  ];
+  if (onboarding) {
+    rows.push([{ text: "Skip for now", callback_data: "s|tskip" }]);
+    rows.push(...backRow(true, "updates"));
+  } else {
+    rows.push([{ text: "\u{1F4C4} Send me my topic file", callback_data: "s|tx" }]);
+    rows.push([{ text: "Start empty (Blank)", callback_data: "s|p|blank" }]);
+    rows.push(...backRow(false, ""));
+  }
   return {
-    text: prefix + "Which papers should I look for?\n\n" + lines.join("\n") + "\n\n<i>You can fine-tune the topic list later: /export, edit the .txt, send it back.</i>",
-    keyboard: {
-      inline_keyboard: [
-        [
-          { text: "RF / radar", callback_data: "s|p|rf" },
-          { text: "Machine learning", callback_data: "s|p|ml" }
-        ],
-        [
-          { text: "Biomedical", callback_data: "s|p|biomedical" },
-          { text: "Blank", callback_data: "s|p|blank" }
-        ]
-      ]
-    }
+    text: stepTitle(onboarding ? "topics" : void 0, "Your topics") + current + (onboarding ? "I've sent you a topics file (<b>topics.txt</b>). Open it, write your keywords under <b>[include.keywords]</b>, one per line, and <b>send the file back</b> here.\n\n" : "To change your topics, send me an edited <b>.txt</b> file at any time. Tap below to get your current one.\n\n") + "Or start from a ready list (I'll send it as a .txt so you can edit it):",
+    keyboard: { inline_keyboard: rows }
   };
 }
-__name(fieldScreen, "fieldScreen");
+__name(topicsScreen, "topicsScreen");
 function presetConfirmScreen(presetId, currentTerms) {
   const name = PRESETS[presetId]?.name || presetId;
   return {
@@ -3200,9 +3546,8 @@ This replaces your current topic list (${currentTerms} terms). Send /export firs
   };
 }
 __name(presetConfirmScreen, "presetConfirmScreen");
-function deliveryScreen(step, channelTitle) {
-  const prefix = step ? `<b>Step ${step}/3 \xB7 Where to send papers</b>
-` : "<b>Where to send papers</b>\n";
+function deliveryScreen(onboarding, channelTitle) {
+  const prefix = stepTitle(onboarding ? "delivery" : void 0, "Where to send papers");
   const channelLine = channelTitle ? `
 <i>Channel already connected: ${escapeHtml(channelTitle)}</i>` : "";
   return {
@@ -3212,12 +3557,43 @@ function deliveryScreen(step, channelTitle) {
         [
           { text: "This chat", callback_data: "s|d|chat" },
           { text: "A channel", callback_data: "s|d|channel" }
-        ]
+        ],
+        ...backRow(onboarding, "topics")
       ]
     }
   };
 }
 __name(deliveryScreen, "deliveryScreen");
+function periodScreen(onboarding) {
+  return {
+    text: stepTitle(onboarding ? "period" : void 0, "How often") + "How often should I send you new papers?",
+    keyboard: {
+      inline_keyboard: [
+        [
+          { text: "Every day", callback_data: "s|pr|daily" },
+          { text: "Twice a day", callback_data: "s|pr|twice" },
+          { text: "Every week", callback_data: "s|pr|weekly" }
+        ],
+        ...backRow(onboarding, "delivery")
+      ]
+    }
+  };
+}
+__name(periodScreen, "periodScreen");
+function weekdayScreen(onboarding) {
+  const order = [1, 2, 3, 4, 5, 6, 0];
+  return {
+    text: stepTitle(onboarding ? "weekday" : void 0, "Which day") + "Which day of the week?",
+    keyboard: {
+      inline_keyboard: [
+        order.slice(0, 4).map((d) => ({ text: WEEKDAY_NAMES[d].slice(0, 3), callback_data: `s|wd|${d}` })),
+        order.slice(4).map((d) => ({ text: WEEKDAY_NAMES[d].slice(0, 3), callback_data: `s|wd|${d}` })),
+        ...backRow(onboarding, "period")
+      ]
+    }
+  };
+}
+__name(weekdayScreen, "weekdayScreen");
 function channelInstructions(botUsername2) {
   const who = botUsername2 ? `@${escapeHtml(botUsername2)}` : "this bot";
   return `\u{1F4E2} <b>Connect your channel</b>
@@ -3226,9 +3602,8 @@ Open your channel \u2192 <b>Administrators</b> \u2192 <b>Add admin</b> \u2192 se
 I'll notice it automatically and confirm here \u2014 no channel ID needed. Until then, papers come to this chat.`;
 }
 __name(channelInstructions, "channelInstructions");
-function offsetScreen(step) {
-  const prefix = step ? `<b>Step ${step}/3 \xB7 Daily time</b>
-` : "<b>Daily time</b>\n";
+function offsetScreen(onboarding = false) {
+  const prefix = stepTitle(onboarding ? "offset" : void 0, "Your time zone");
   const rows = [];
   for (let i = 0; i < COMMON_OFFSETS.length; i += 4) {
     rows.push(
@@ -3239,12 +3614,12 @@ function offsetScreen(step) {
     );
   }
   return {
-    text: prefix + "First, your time zone (UTC offset).\n<i>Not listed? Type it, e.g. <code>+3:30</code>, <code>-5</code> or <code>+5:45</code>.</i>",
-    keyboard: { inline_keyboard: rows }
+    text: prefix + "Your time zone (UTC offset).\n<i>Not listed? Type it, e.g. <code>+3:30</code>, <code>-5</code> or <code>+5:45</code>.</i>",
+    keyboard: { inline_keyboard: [...rows, ...backRow(onboarding, "period")] }
   };
 }
 __name(offsetScreen, "offsetScreen");
-function hourScreen(offsetMinutes) {
+function hourScreen(offsetMinutes, settings = {}, onboarding = false) {
   const rows = [];
   for (let start = 0; start < 24; start += 6) {
     const row = [];
@@ -3253,12 +3628,29 @@ function hourScreen(offsetMinutes) {
     }
     rows.push(row);
   }
+  const what = settings.period === "twice" ? "the <b>first</b> delivery time; the second comes 12 hours later" : settings.period === "weekly" ? `the time on ${escapeHtml(WEEKDAY_NAMES[scheduleOf(settings).weekday])}` : "the time of day";
   return {
-    text: `Now the hour for the daily digest (your time, ${escapeHtml(formatUtcOffset(offsetMinutes))}):`,
-    keyboard: { inline_keyboard: rows }
+    text: stepTitle(onboarding ? "hour" : void 0, "Delivery time") + `Pick ${what} (your time, ${escapeHtml(formatUtcOffset(offsetMinutes))}):`,
+    keyboard: { inline_keyboard: [...rows, ...backRow(onboarding, "offset")] }
   };
 }
 __name(hourScreen, "hourScreen");
+function maxPapersScreen(onboarding) {
+  return {
+    text: stepTitle(onboarding ? "max" : void 0, "Papers per delivery") + "At most how many papers per delivery? The best matches come first; the rest wait for the next one.",
+    keyboard: {
+      inline_keyboard: [
+        [
+          { text: "10", callback_data: "s|mx|10" },
+          { text: "20", callback_data: "s|mx|20" },
+          { text: "All", callback_data: "s|mx|0" }
+        ],
+        ...backRow(onboarding, "hour")
+      ]
+    }
+  };
+}
+__name(maxPapersScreen, "maxPapersScreen");
 function describeDelivery(settings, target) {
   if (!target) return "nowhere yet (claim the bot first)";
   if (target.kind === "channel") return settings.channelTitle ? `channel \u201C${escapeHtml(settings.channelTitle)}\u201D` : "your channel";
@@ -3267,68 +3659,138 @@ function describeDelivery(settings, target) {
 }
 __name(describeDelivery, "describeDelivery");
 function describeSchedule(settings) {
-  const { offset, hour } = scheduleOf(settings);
-  return `${String(hour).padStart(2, "0")}:00 ${formatUtcOffset(offset)}`;
+  const { offset, period, weekday } = scheduleOf(settings);
+  const times = deliveryHours(settings).map((h) => `${String(h).padStart(2, "0")}:00`).join(" and ");
+  const when = period === "weekly" ? `every ${WEEKDAY_NAMES[weekday]} at ${times}` : period === "twice" ? `twice a day, ${times}` : `every day at ${times}`;
+  return `${when} (${formatUtcOffset(offset)})`;
 }
 __name(describeSchedule, "describeSchedule");
+function describeMaxPapers(settings) {
+  return settings.maxPapers ? `up to ${settings.maxPapers}` : "all (up to the free-plan limit)";
+}
+__name(describeMaxPapers, "describeMaxPapers");
 function settingsMenu(settings, target, note = "") {
   return {
     text: (note ? note + "\n\n" : "") + `\u2699\uFE0F <b>Settings</b>
-<b>Field:</b> ${escapeHtml(fieldLabel(settings.field))}
+<b>Topics:</b> ${escapeHtml(fieldLabel(settings.field))}
 <b>Papers go to:</b> ${describeDelivery(settings, target)}
-<b>Daily digest:</b> ${escapeHtml(describeSchedule(settings))}`,
+<b>Schedule:</b> ${escapeHtml(describeSchedule(settings))}
+<b>Per delivery:</b> ${escapeHtml(describeMaxPapers(settings))}`,
     keyboard: {
       inline_keyboard: [
         [
-          { text: "Field", callback_data: "s|m|field" },
-          { text: "Delivery", callback_data: "s|m|delivery" },
-          { text: "Time", callback_data: "s|m|time" }
+          { text: "Topics", callback_data: "s|m|field" },
+          { text: "Delivery", callback_data: "s|m|delivery" }
         ],
-        [{ text: "\u{1F50D} Run a scan now", callback_data: "s|scan" }]
+        [
+          { text: "Schedule", callback_data: "s|m|time" },
+          { text: "Papers per delivery", callback_data: "s|m|max" }
+        ],
+        [{ text: "\u{1F50D} Run a scan now", callback_data: "s|scan" }],
+        [{ text: "\u{1F4E6} Backup & restore", callback_data: "b|menu" }]
       ]
     }
   };
 }
 __name(settingsMenu, "settingsMenu");
-function updatesStepScreen() {
+function updatesStepScreen(connected) {
+  if (connected) {
+    return {
+      text: stepTitle("updates", "Updates") + "When I get a new version, I can install it myself with one tap, using the Cloudflare token you gave at install.\n\nKeep one-tap updates on?\n\n<i>If you say no, I forget the token and only tell you when a new version is out. You can turn it back on in /settings \u2192 Updates.</i>",
+      keyboard: {
+        inline_keyboard: [
+          [{ text: "Yes, keep it", callback_data: "s|upd|keep" }],
+          [{ text: "No, just notify me", callback_data: "s|upd|drop" }]
+        ]
+      }
+    };
+  }
   return {
-    text: "<b>Optional \xB7 One-tap updates</b>\nSend me a Cloudflare API token once, and every future update is a single tap. No GitHub needed.\n\n1. Tap <b>Create token on Cloudflare</b> (log in if asked). Everything is pre-filled.\n2. Scroll down, tap <b>Continue to summary</b>, then <b>Create Token</b>.\n3. Copy the token and paste it here. I delete your message right away.\n\n<i>The token can only edit your Workers. Skip this and I'll just tell you when there's a new version; you can turn it on later in /settings \u2192 Updates.</i>",
+    text: stepTitle("updates", "Updates") + "Want new versions installed with one tap? Send me a Cloudflare API token once.\n\n1. Tap <b>Create token on Cloudflare</b> (log in if asked). Everything is pre-filled.\n2. Scroll down, tap <b>Continue to summary</b>, then <b>Create Token</b>.\n3. Copy the token and paste it here. I delete your message right away.\n\n<i>The token can only edit your Workers. Skip this and I'll just tell you when there's a new version; you can turn it on later in /settings \u2192 Updates.</i>",
     keyboard: {
       inline_keyboard: [
         [{ text: "Create token on Cloudflare", url: cloudflareTokenUrl("update") }],
-        [{ text: "Skip", callback_data: "s|upd|skip" }]
+        [{ text: "Skip for now", callback_data: "s|upd|skip" }]
       ]
     }
   };
 }
 __name(updatesStepScreen, "updatesStepScreen");
-function doneScreen(settings, target, blank) {
-  const summary = `\u2705 <b>All set!</b>
-<b>Field:</b> ${escapeHtml(fieldLabel(settings.field))}
+function doneScreen(settings, target, info) {
+  const summary = `\u2705 <b>All set! Here's your setup:</b>
+<b>Updates:</b> ${escapeHtml(info.updates)}
+<b>Topics:</b> ${escapeHtml(fieldLabel(settings.field))}${info.keywords ? ` \xB7 ${info.keywords} terms` : ""}
 <b>Papers go to:</b> ${describeDelivery(settings, target)}
-<b>Daily digest:</b> ${escapeHtml(describeSchedule(settings))}
+<b>Schedule:</b> ${escapeHtml(describeSchedule(settings))}
+<b>Per delivery:</b> ${escapeHtml(describeMaxPapers(settings))}
 
 Change any of this with /settings. /help lists every command.`;
-  if (blank) {
+  const change = [{ text: "Change something", callback_data: "s|m|menu" }];
+  if (info.blank) {
     return {
-      text: summary + "\n\n<b>No topics yet.</b> Pick a preset in /settings, or /export the blank file, fill it in and send it back as a .txt.",
-      keyboard: { inline_keyboard: [[{ text: "Settings", callback_data: "s|m|menu" }]] }
+      text: summary + "\n\n<b>No topics yet.</b> Send me a .txt with your keywords, or pick a ready list in /settings \u2192 Topics.",
+      keyboard: { inline_keyboard: [change] }
     };
   }
   return {
     text: summary,
-    keyboard: {
-      inline_keyboard: [
-        [{ text: "\u{1F50D} Run first scan", callback_data: "s|scan" }],
-        [{ text: "Settings", callback_data: "s|m|menu" }]
-      ]
-    }
+    keyboard: { inline_keyboard: [[{ text: "\u{1F50D} Run first scan", callback_data: "s|scan" }], change] }
   };
 }
 __name(doneScreen, "doneScreen");
-var NO_TOPICS_MESSAGE = "\u{1F4ED} <b>No topics yet.</b>\nChoose a field with /settings, or /export the topic file, fill it in and send it back as a .txt.";
+var NO_TOPICS_MESSAGE = "\u{1F4ED} <b>No topics yet.</b>\nPick a ready list in /settings \u2192 Topics, or /export the topic file, fill it in and send it back as a .txt.";
+
+// src/bot_wiring.ts
+var BOT_COMMANDS = [
+  { command: "scan", description: "Run a scan now \u2014 fetch and deliver new papers immediately" },
+  { command: "settings", description: "Topics, delivery, schedule, updates" },
+  { command: "review", description: "Review cards for papers scored 3.0\u20135.0 (\u{1F44D} sends, \u{1F44E} keeps out)" },
+  { command: "report", description: "Run history for the last N days (default 14)" },
+  { command: "feedback", description: "\u{1F44D}/\u{1F44E} tallies collected from the buttons" },
+  { command: "topics", description: "Show the relevance taxonomy (optionally one section)" },
+  { command: "add", description: "Add a term: /add <section> <term>" },
+  { command: "remove", description: "Remove a term: /remove <section> <term>" },
+  { command: "config", description: "Section sizes and when the taxonomy was last edited" },
+  { command: "reset", description: "Restore the default taxonomy (/reset confirm)" },
+  { command: "export", description: "Send the taxonomy as a .txt file" },
+  { command: "import", description: "Send a .txt taxonomy file to replace the current one" },
+  { command: "recent", description: "Re-post papers from last run (default 5, max 10)" },
+  { command: "status", description: "Show last run status and statistics" },
+  { command: "update", description: "Check for a new Paperboy version and update in one tap" },
+  { command: "version", description: "Show the running version" },
+  { command: "backup", description: "Get a backup of your settings and topics (send it back to restore)" },
+  { command: "help", description: "Show available commands" }
+];
+var WEBHOOK_MARKER_KEY = "setup:webhook";
+var ALLOWED_UPDATES = ["message", "callback_query", "my_chat_member"];
+async function sha256Hex2(text) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+__name(sha256Hex2, "sha256Hex");
+async function webhookMarker(webhookUrl, secret) {
+  return (await sha256Hex2(`${webhookUrl}|${secret}|${ALLOWED_UPDATES.join(",")}`)).slice(0, 32);
+}
+__name(webhookMarker, "webhookMarker");
 
 // src/handlers/update_ui.ts
+var UNDO_KEY = "update:undo";
+var UNDO_TTL_SECONDS = 7 * 86400;
+async function loadUndo(env, now = Date.now()) {
+  const raw = await env.PAPER_KV.get(UNDO_KEY);
+  if (!raw) return null;
+  try {
+    const r = JSON.parse(raw);
+    if (typeof r?.versionId === "string" && typeof r?.from === "string" && typeof r?.to === "string" && now - Number(r.at) < UNDO_TTL_SECONDS * 1e3) return r;
+  } catch {
+  }
+  return null;
+}
+__name(loadUndo, "loadUndo");
+function undoButton(u) {
+  return [{ text: `\u21A9\uFE0F Undo update (back to ${u.from})`, callback_data: "u|undo" }];
+}
+__name(undoButton, "undoButton");
 function updateAvailableScreen(info, method = "github") {
   let text = `\u{1F195} <b>${BOT_NAME} ${escapeHtml(info.version)} is available</b> (you have ${escapeHtml(VERSION)})`;
   if (info.notes.length) text += "\n\n" + info.notes.map((n) => "\u2022 " + escapeHtml(n)).join("\n");
@@ -3347,6 +3809,7 @@ function updateAvailableScreen(info, method = "github") {
       }
     };
   }
+  text += "\n\n<i>Nothing changes until you tap Update now. I'll send you a backup file first.</i>";
   return {
     text,
     keyboard: {
@@ -3375,9 +3838,9 @@ function methodScreen(current) {
   return {
     text: `<b>How should I install updates?</b>
 
-<b>Cloudflare key</b> (recommended): you create a key that can only edit your Workers, paste it here once, and every update is one tap. No GitHub needed.
+<b>Cloudflare key</b> (recommended): the token from the setup page, or a new one pasted here once. Every update is one tap. No GitHub needed.
 
-<b>GitHub</b>: if you deployed with the Deploy button and want your GitHub copy kept up to date too. Needs a GitHub token for that one repository.
+<b>GitHub</b> (developers): if your Worker is built from your own GitHub repository (Worker \u2192 Settings \u2192 Build). Needs a GitHub token for that one repository.
 
 <b>Just tell me</b>: no keys at all. I only tell you when there's a new version and show you the manual steps.
 
@@ -3385,7 +3848,7 @@ Now: <b>${escapeHtml(methodLabel(current))}</b>`,
     keyboard: {
       inline_keyboard: [
         [{ text: mark("cloudflare") + "Cloudflare key (recommended)", callback_data: "u|m|cloudflare" }],
-        [{ text: mark("github") + "GitHub", callback_data: "u|m|github" }],
+        [{ text: mark("github") + "GitHub (developers)", callback_data: "u|m|github" }],
         [{ text: mark("notify") + "Just tell me", callback_data: "u|m|notify" }]
       ]
     }
@@ -3412,11 +3875,7 @@ function manualStepsText(env) {
 2. Cloudflare dashboard \u2192 <b>Workers &amp; Pages</b> \u2192 your bot's Worker \u2192 <b>Edit code</b>.
 3. Select everything in the editor, paste, and tap <b>Deploy</b>.
 Your settings, keys and stored topics stay; they live outside the code.
-<i>Clicking Deploy to Cloudflare again is not an update: it makes a second, empty bot.</i>
-
-<b>Terminal setup:</b> <code>git pull &amp;&amp; npm run deploy</code> in your copy.
-
-<i>If you deployed with the Deploy button, Cloudflare also rebuilds from your GitHub copy whenever it changes, and that copy still has the older code. That's harmless unless you push to it; then pull the new version into it first.</i>`;
+<b>Terminal setup (developers):</b> <code>git pull &amp;&amp; npm run deploy</code> in your copy.`;
 }
 __name(manualStepsText, "manualStepsText");
 function versionText(env) {
@@ -3428,7 +3887,7 @@ Use /update to check for a newer version.`;
 __name(versionText, "versionText");
 function connectScreen() {
   return {
-    text: "<b>Connect GitHub once so I can update myself</b>\n\nWhen you deployed me with the Deploy button, Cloudflare put a copy of my code in your GitHub account and redeploys me whenever that copy changes. To update, I write the new version into that copy. For that I need a GitHub token that can only touch that one repository.\n\n1. Tap <b>Create token</b> (name, permission and 1-year expiry are already filled in).\n2. Under <b>Repository access</b> choose <b>Only select repositories</b> and pick your Paperboy repository.\n3. Tap <b>Generate token</b>, copy it and paste it here.\n\nI delete your message right away and keep the token only in your own Cloudflare storage. You can disconnect any time in /settings.",
+    text: "<b>Connect GitHub once so I can update myself</b>\n\nIf your Worker is built from your own GitHub repository (Worker \u2192 Settings \u2192 Build), Cloudflare redeploys me whenever that repository changes. To update, I write the new version into that copy. For that I need a GitHub token that can only touch that one repository.\n\n1. Tap <b>Create token</b> (name, permission and 1-year expiry are already filled in).\n2. Under <b>Repository access</b> choose <b>Only select repositories</b> and pick your Paperboy repository.\n3. Tap <b>Generate token</b>, copy it and paste it here.\n\nI delete your message right away and keep the token only in your own Cloudflare storage. You can disconnect any time in /settings.",
     keyboard: {
       inline_keyboard: [
         [{ text: "Create token on GitHub", url: tokenCreationUrl() }],
@@ -3473,7 +3932,19 @@ async function checkPendingUpdate(env, logger, now = Date.now()) {
   if (action.kind === "none") return;
   if (action.kind === "confirm") {
     await env.PAPER_KV.delete(UPDATE_PENDING_KEY);
-    await send(env, action.pending.chatId, `\u2705 ${BOT_NAME} is now running <b>${escapeHtml(VERSION)}</b>.`, logger);
+    const cmds = await callTelegram(env.TELEGRAM_BOT_TOKEN, "setMyCommands", { commands: BOT_COMMANDS });
+    if (!cmds?.ok) logger.warn("update: could not refresh the command menu");
+    const undo = action.pending.method === "cloudflare" ? await loadUndo(env) : null;
+    const canUndo = !!undo && undo.to === VERSION;
+    await send(
+      env,
+      action.pending.chatId,
+      `\u2705 ${BOT_NAME} is now running <b>${escapeHtml(VERSION)}</b>.` + (canUndo ? `
+
+Something wrong? <b>Undo update</b> goes back to ${escapeHtml(undo.from)} (available for 7 days, also in /settings). Your settings and topics aren't affected.` : ""),
+      logger,
+      canUndo ? { inline_keyboard: [undoButton(undo)] } : void 0
+    );
   } else if (action.kind === "hint" && action.pending.method === "cloudflare") {
     await setPendingUpdate(env, { ...action.pending, hinted: true });
     await send(
@@ -3489,7 +3960,7 @@ async function checkPendingUpdate(env, logger, now = Date.now()) {
       action.pending.chatId,
       `I'm still running ${escapeHtml(VERSION)}, although version ${escapeHtml(action.pending.target)} was written to your GitHub repository.
 
-If you set me up with the Deploy to Cloudflare button, check Cloudflare \u2192 Workers &amp; Pages \u2192 your Worker \u2192 <b>Deployments</b> for a failed build.
+If your Worker is built from that repository, check Cloudflare \u2192 Workers &amp; Pages \u2192 your Worker \u2192 <b>Deployments</b> for a failed build.
 If you set me up from a terminal, your Worker isn't linked to GitHub: run <code>git pull &amp;&amp; npm run deploy</code> in your copy, or link the repository under your Worker's Settings \u2192 Build.`,
       logger
     );
@@ -3498,9 +3969,23 @@ If you set me up from a terminal, your Worker isn't linked to GitHub: run <code>
   }
 }
 __name(checkPendingUpdate, "checkPendingUpdate");
-async function runUpdate(env, chatId, logger) {
+async function backupBeforeUpdate(env, chatId, logger) {
+  const info = await fetchLatestVersion(env);
+  const sent = await sendBackup(env, chatId, logger, "update", info?.version);
+  if (sent.ok) return true;
+  await send(env, chatId, "\u26A0\uFE0F I couldn't send you a backup file, so I didn't update anything.", logger, {
+    inline_keyboard: [
+      [{ text: "Try again", callback_data: "u|go" }],
+      [{ text: "Update without backup", callback_data: "u|gonb" }],
+      [{ text: "Later", callback_data: "u|later" }]
+    ]
+  });
+  return false;
+}
+__name(backupBeforeUpdate, "backupBeforeUpdate");
+async function runUpdate(env, chatId, logger, skipBackup = false) {
   const method = await effectiveUpdateMethod(env);
-  if (method === "cloudflare") return runCloudflareUpdate(env, chatId, logger);
+  if (method === "cloudflare") return runCloudflareUpdate(env, chatId, logger, skipBackup);
   if (method === "notify") {
     await send(env, chatId, manualStepsText(env), logger, {
       inline_keyboard: [[{ text: "\u26A1 Set up one-tap updates", callback_data: "u|m" }]]
@@ -3514,6 +3999,7 @@ async function runUpdate(env, chatId, logger) {
     await send(env, chatId, s.text, logger, s.keyboard);
     return;
   }
+  if (!skipBackup && !await backupBeforeUpdate(env, chatId, logger)) return;
   await send(env, chatId, "\u23F3 Updating\u2026 this takes a few seconds.", logger);
   let result;
   try {
@@ -3553,7 +4039,7 @@ Cloudflare is rebuilding your bot; it takes a minute or two. I'll tell you when 
   logger.warn(`update not applied: ${result.code}`);
 }
 __name(runUpdate, "runUpdate");
-async function runCloudflareUpdate(env, chatId, logger) {
+async function runCloudflareUpdate(env, chatId, logger, skipBackup = false) {
   const conn = await loadCfConnection(env);
   if (!conn) {
     await updateSettings(env, { awaiting: "cloudflare_token" });
@@ -3561,6 +4047,7 @@ async function runCloudflareUpdate(env, chatId, logger) {
     await send(env, chatId, s.text, logger, s.keyboard);
     return;
   }
+  if (!skipBackup && !await backupBeforeUpdate(env, chatId, logger)) return;
   await send(env, chatId, "\u23F3 Updating\u2026 this takes a few seconds.", logger);
   let result;
   try {
@@ -3571,6 +4058,10 @@ async function runCloudflareUpdate(env, chatId, logger) {
   }
   if (result.ok) {
     await setPendingUpdate(env, { method: "cloudflare", target: result.version, from: VERSION, requestedAt: Date.now(), chatId });
+    if (result.previousVersionId) {
+      const undo = { versionId: result.previousVersionId, from: VERSION, to: result.version, at: Date.now() };
+      await env.PAPER_KV.put(UNDO_KEY, JSON.stringify(undo), { expirationTtl: UNDO_TTL_SECONDS });
+    }
     await send(
       env,
       chatId,
@@ -3641,10 +4132,17 @@ async function finishCfConnect(env, chatId, token, accountId, scriptName, logger
   await updateSettings(env, { awaiting: void 0, updateMethod: "cloudflare" });
   await send(env, chatId, `\u{1F511} Connected to your Worker <b>${escapeHtml(scriptName)}</b>. Updates are now one tap.`, logger);
   logger.info("Cloudflare connected for updates");
-  const info = await fetchLatestVersion(env);
-  if (info && isNewer(info.version)) await runCloudflareUpdate(env, chatId, logger);
+  await offerUpdateIfAvailable(env, chatId, logger);
 }
 __name(finishCfConnect, "finishCfConnect");
+async function offerUpdateIfAvailable(env, chatId, logger) {
+  const info = await fetchLatestVersion(env);
+  if (!info || !isNewer(info.version)) return;
+  const screen = updateAvailableScreen(info, await effectiveUpdateMethod(env));
+  await send(env, chatId, screen.text, logger, screen.keyboard);
+  await markNotified(env, info.version);
+}
+__name(offerUpdateIfAvailable, "offerUpdateIfAvailable");
 async function handleTokenMessage(env, message, logger) {
   const chatId = message.chat.id;
   const token = String(message.text || "").trim();
@@ -3687,9 +4185,9 @@ async function finishConnect(env, chatId, token, repo, logger) {
   await saveConnection(env, token, repo);
   await env.PAPER_KV.delete(REPO_CHOICES_KEY);
   await updateSettings(env, { awaiting: void 0, updateMethod: "github" });
-  await send(env, chatId, `\u{1F517} Connected to <b>${escapeHtml(repo)}</b>.`, logger);
+  await send(env, chatId, `\u{1F517} Connected to <b>${escapeHtml(repo)}</b>. Updates are now one tap.`, logger);
   logger.info("GitHub connected for updates");
-  await runUpdate(env, chatId, logger);
+  await offerUpdateIfAvailable(env, chatId, logger);
 }
 __name(finishConnect, "finishConnect");
 async function handleUpdateCallback(env, query, parts, settings, logger) {
@@ -3707,6 +4205,55 @@ async function handleUpdateCallback(env, query, parts, settings, logger) {
     await answerCallbackQuery(env, query.id, "", logger);
     if (messageId) await callTelegram(env.TELEGRAM_BOT_TOKEN, "editMessageReplyMarkup", { chat_id: chatId, message_id: messageId, reply_markup: { inline_keyboard: [] } });
     await runUpdate(env, chatId, logger);
+  } else if (action === "gonb") {
+    await answerCallbackQuery(env, query.id, "", logger);
+    if (messageId) await callTelegram(env.TELEGRAM_BOT_TOKEN, "editMessageReplyMarkup", { chat_id: chatId, message_id: messageId, reply_markup: { inline_keyboard: [] } });
+    await runUpdate(env, chatId, logger, true);
+  } else if (action === "undo") {
+    const undo = await loadUndo(env);
+    await answerCallbackQuery(env, query.id, undo ? "" : "Undo is no longer available.", logger);
+    if (undo) {
+      await send(
+        env,
+        chatId,
+        `<b>Go back to ${escapeHtml(undo.from)}?</b>
+Only the program changes. Your settings, topics and papers stay as they are.`,
+        logger,
+        { inline_keyboard: [[{ text: "Yes, go back", callback_data: "u|undo2" }, { text: "Cancel", callback_data: "u|later" }]] }
+      );
+    }
+  } else if (action === "undo2") {
+    const undo = await loadUndo(env);
+    const conn = await loadCfConnection(env);
+    if (messageId) await callTelegram(env.TELEGRAM_BOT_TOKEN, "editMessageReplyMarkup", { chat_id: chatId, message_id: messageId, reply_markup: { inline_keyboard: [] } });
+    if (!undo || !conn) {
+      await answerCallbackQuery(env, query.id, "", logger);
+      await send(
+        env,
+        chatId,
+        !undo ? "Undo is no longer available (it lasts 7 days after an update)." : "Undo needs the Cloudflare key, which isn't connected any more. Instead: Cloudflare dashboard \u2192 your Worker \u2192 <b>Deployments</b> \u2192 pick the earlier version \u2192 <b>Rollback</b>.",
+        logger
+      );
+    } else {
+      await answerCallbackQuery(env, query.id, "Going back\u2026", logger);
+      const r = await rollbackCloudflare(conn, undo.versionId, `Paperboy: undo update ${undo.to} -> ${undo.from}`);
+      if (r.ok) {
+        await env.PAPER_KV.delete(UNDO_KEY);
+        await env.PAPER_KV.delete(UPDATE_PENDING_KEY);
+        await send(env, chatId, `\u21A9\uFE0F <b>Going back to ${escapeHtml(undo.from)}.</b> It takes effect within a few seconds. Your settings and topics weren't touched. /update shows the newer version whenever you want to try again.`, logger);
+        logger.info(`update undone: ${undo.to} -> ${undo.from}`);
+      } else {
+        const why = r.code === "secret_changed" ? "Cloudflare won't go back because a secret changed since that version." : r.code === "no_access" ? "The key isn't allowed to change deployments (it needs <b>Workers Scripts: Edit</b>)." : "Cloudflare didn't accept it.";
+        await send(
+          env,
+          chatId,
+          `I couldn't undo the update. ${why}
+You can do it by hand: Cloudflare dashboard \u2192 your Worker \u2192 <b>Deployments</b> \u2192 pick the earlier version \u2192 <b>Rollback</b>.`,
+          logger
+        );
+        logger.warn(`undo failed: ${r.code}`);
+      }
+    }
   } else if (action === "later") {
     await answerCallbackQuery(env, query.id, "OK \u2014 /update any time.", logger);
     if (messageId) await callTelegram(env.TELEGRAM_BOT_TOKEN, "editMessageReplyMarkup", { chat_id: chatId, message_id: messageId, reply_markup: { inline_keyboard: [] } });
@@ -3756,14 +4303,13 @@ async function handleUpdateCallback(env, query, parts, settings, logger) {
     await answerCallbackQuery(env, query.id, pick ? "" : "Too late \u2014 paste the key again.", logger);
     if (pick && typeof choice.token === "string") await finishCfConnect(env, chatId, choice.token, pick.accountId, pick.scriptName, logger);
   } else if (action === "cfdisconnect") {
-    const conn = await loadCfConnection(env);
-    await deleteCfConnection(env);
-    if (settings.updateMethod === "cloudflare") await updateSettings(env, { updateMethod: "notify" });
+    const result = await forgetCfToken(env);
+    await updateSettings(env, { updateMethod: "notify" });
     await answerCallbackQuery(env, query.id, "Disconnected", logger);
     await send(
       env,
       chatId,
-      conn?.source === "env" ? "The key comes from the CF_API_TOKEN secret; remove it in the Cloudflare dashboard to disconnect fully." : "Cloudflare key deleted from storage. Also revoke it on Cloudflare: My Profile \u2192 API Tokens \u2192 Paperboy updates \u2192 Delete.",
+      result.secret === "failed" ? "I stopped using the Cloudflare key, but couldn't delete it from the Worker. Remove <code>CF_API_TOKEN</code> in Cloudflare \u2192 your Worker \u2192 Settings \u2192 Variables and Secrets." : "Cloudflare key forgotten; I'll just tell you about new versions. Also delete it on Cloudflare: My Profile \u2192 API Tokens \u2192 Paperboy \u2192 Delete.",
       logger
     );
   } else if (action === "cancel") {
@@ -3797,6 +4343,8 @@ async function updateMenuRows(env) {
     [{ text: "\u2B06\uFE0F Check for updates", callback_data: "u|check" }],
     [{ text: `Updates: ${methodLabel(method)}`, callback_data: "u|m" }]
   ];
+  const undo = await loadUndo(env);
+  if (undo && undo.to === VERSION) rows.push(undoButton(undo));
   if (await loadCfConnection(env)) rows.push([{ text: "Disconnect Cloudflare key", callback_data: "u|cfdisconnect" }]);
   if (await loadConnection(env)) rows.push([{ text: "Disconnect GitHub", callback_data: "u|disconnect" }]);
   return rows;
@@ -3817,25 +4365,6 @@ function isAuthorizedUser(env, userId, logger, ownerId) {
   return typeof userId === "number" && ids.includes(userId);
 }
 __name(isAuthorizedUser, "isAuthorizedUser");
-var BOT_COMMANDS = [
-  { command: "scan", description: "Run a scan now \u2014 fetch and deliver new papers immediately" },
-  { command: "settings", description: "Field, where papers go, and the daily time" },
-  { command: "review", description: "Review cards for papers scored 3.0\u20135.0 (\u{1F44D} sends, \u{1F44E} keeps out)" },
-  { command: "report", description: "Run history for the last N days (default 14)" },
-  { command: "feedback", description: "\u{1F44D}/\u{1F44E} tallies collected from the buttons" },
-  { command: "topics", description: "Show the relevance taxonomy (optionally one section)" },
-  { command: "add", description: "Add a term: /add <section> <term>" },
-  { command: "remove", description: "Remove a term: /remove <section> <term>" },
-  { command: "config", description: "Section sizes and when the taxonomy was last edited" },
-  { command: "reset", description: "Restore the default taxonomy (/reset confirm)" },
-  { command: "export", description: "Send the taxonomy as a .txt file" },
-  { command: "import", description: "Send a .txt taxonomy file to replace the current one" },
-  { command: "recent", description: "Re-post papers from last run (default 5, max 10)" },
-  { command: "status", description: "Show last run status and statistics" },
-  { command: "update", description: "Check for a new Paperboy version and update in one tap" },
-  { command: "version", description: "Show the running version" },
-  { command: "help", description: "Show available commands" }
-];
 async function setBotCommands(token, logger) {
   const url = `${TELEGRAM_API_BASE}${token}/setMyCommands`;
   try {
@@ -4106,25 +4635,41 @@ async function applyPreset(env, presetId) {
   return updateSettings(env, { field: presetId });
 }
 __name(applyPreset, "applyPreset");
+var TEMPLATE_CAPTION = "Your topics file. Write your keywords under [include.keywords], one per line (instructions at the top), save it, and send the .txt back to me.";
+async function sendTopicsFile(env, chatId, text, caption, logger) {
+  await sendDocument(env, chatId, "topics.txt", exportTaxonomyText(parseTaxonomy(text)), caption, logger);
+}
+__name(sendTopicsFile, "sendTopicsFile");
 async function sendNextOnboardingScreen(env, chatId, settings, logger, edit) {
   const step = nextOnboardingStep(settings);
   let screen;
-  if (step === "field") screen = fieldScreen(1);
-  else if (step === "delivery") screen = deliveryScreen(2, settings.channelTitle);
+  if (step === "updates") {
+    const connected = !!await loadCfConnection(env);
+    screen = updatesStepScreen(connected);
+    const awaiting = connected ? void 0 : "cloudflare_token";
+    if (settings.awaiting !== awaiting) settings = await updateSettings(env, { awaiting });
+  } else if (step === "topics") {
+    if (settings.awaiting) settings = await updateSettings(env, { awaiting: void 0 });
+    await sendTopicsFile(env, chatId, BLANK_TAXONOMY, TEMPLATE_CAPTION, logger);
+    screen = topicsScreen(true);
+    edit = void 0;
+  } else if (step === "delivery") screen = deliveryScreen(true, settings.channelTitle);
+  else if (step === "period") screen = periodScreen(true);
+  else if (step === "weekday") screen = weekdayScreen(true);
   else if (step === "offset") {
-    screen = offsetScreen(3);
+    screen = offsetScreen(true);
     if (settings.awaiting !== "offset") settings = await updateSettings(env, { awaiting: "offset" });
-  } else if (step === "hour") screen = hourScreen(settings.utcOffsetMinutes ?? 0);
-  else if (step === "updates" && await loadCfConnection(env)) {
-    settings = await updateSettings(env, { updatesAsked: true });
-    return sendNextOnboardingScreen(env, chatId, settings, logger, edit);
-  } else if (step === "updates") {
-    screen = updatesStepScreen();
-    if (settings.awaiting !== "cloudflare_token") settings = await updateSettings(env, { awaiting: "cloudflare_token" });
-  } else {
+  } else if (step === "hour") screen = hourScreen(settings.utcOffsetMinutes ?? 0, settings, true);
+  else if (step === "max") screen = maxPapersScreen(true);
+  else {
     settings = await updateSettings(env, { onboarded: true, awaiting: void 0 });
     const taxonomy = await loadTaxonomy(env);
-    screen = doneScreen(settings, resolveDeliveryTarget(settings, env), anchorTermCount(taxonomy) === 0);
+    const keywords = anchorTermCount(taxonomy);
+    screen = doneScreen(settings, resolveDeliveryTarget(settings, env), {
+      updates: methodLabel(await effectiveUpdateMethod(env, settings)),
+      keywords,
+      blank: keywords === 0
+    });
   }
   if (edit) await editMessage(env, chatId, edit.messageId, screen.text, screen.keyboard, logger);
   else await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, screen.text, logger, screen.keyboard);
@@ -4163,14 +4708,16 @@ async function handleSettingsCallback(env, query, parts, settings, logger, fetch
   }
   if (action === "m") {
     if (value === "field") {
-      const s = fieldScreen();
+      const s = topicsScreen(false, anchorTermCount(await loadTaxonomy(env)));
       await editMessage(env, chatId, messageId, s.text, s.keyboard, logger);
     } else if (value === "delivery") {
-      const s = deliveryScreen(void 0, settings.channelTitle);
+      const s = deliveryScreen(false, settings.channelTitle);
       await editMessage(env, chatId, messageId, s.text, s.keyboard, logger);
     } else if (value === "time") {
-      await updateSettings(env, { awaiting: "offset" });
-      const s = offsetScreen();
+      const s = periodScreen(false);
+      await editMessage(env, chatId, messageId, s.text, s.keyboard, logger);
+    } else if (value === "max") {
+      const s = maxPapersScreen(false);
       await editMessage(env, chatId, messageId, s.text, s.keyboard, logger);
     } else {
       if (settings.awaiting) settings = await updateSettings(env, { awaiting: void 0 });
@@ -4192,10 +4739,24 @@ async function handleSettingsCallback(env, query, parts, settings, logger, fetch
       await answerCallbackQuery(env, query.id, "", logger);
       return new Response("OK");
     }
-    const next = await applyPreset(env, value);
+    let next = await applyPreset(env, value);
     logger.info(`field preset set to ${value}`);
     await answerCallbackQuery(env, query.id, `${PRESETS[value].name} selected`, logger);
-    await afterSettingChange(env, chatId, messageId, next, `\u2705 Field set to <b>${escapeHtml(PRESETS[value].name)}</b>.`, logger);
+    if (value !== "blank") {
+      await sendTopicsFile(
+        env,
+        chatId,
+        PRESETS[value].text,
+        `The ${PRESETS[value].name} list. It's active now. To fine-tune it, add your own keywords under [include.keywords], save, and send the .txt back any time.`,
+        logger
+      );
+    }
+    if (next.onboarded === false) {
+      next = await updateSettings(env, { topicsAsked: true });
+      await sendNextOnboardingScreen(env, chatId, next, logger);
+      return new Response("OK");
+    }
+    await afterSettingChange(env, chatId, messageId, next, `\u2705 Topics set to <b>${escapeHtml(PRESETS[value].name)}</b>.`, logger);
     return new Response("OK");
   }
   if (action === "d") {
@@ -4220,9 +4781,8 @@ async function handleSettingsCallback(env, query, parts, settings, logger, fetch
     }
     const next = await updateSettings(env, { utcOffsetMinutes: minutes, awaiting: void 0 });
     await answerCallbackQuery(env, query.id, formatUtcOffset(minutes), logger);
-    const s = hourScreen(minutes);
+    const s = hourScreen(minutes, next, next.onboarded === false);
     await editMessage(env, chatId, messageId, s.text, s.keyboard, logger);
-    void next;
     return new Response("OK");
   }
   if (action === "h") {
@@ -4233,13 +4793,100 @@ async function handleSettingsCallback(env, query, parts, settings, logger, fetch
     }
     const next = await updateSettings(env, { hour, awaiting: void 0 });
     await answerCallbackQuery(env, query.id, `${String(hour).padStart(2, "0")}:00`, logger);
-    await afterSettingChange(env, chatId, messageId, next, `\u2705 Daily digest at <b>${String(hour).padStart(2, "0")}:00 ${escapeHtml(formatUtcOffset(next.utcOffsetMinutes ?? 0))}</b>.`, logger);
+    await afterSettingChange(env, chatId, messageId, next, `\u2705 Schedule: <b>${escapeHtml(describeSchedule(next))}</b>.`, logger);
+    return new Response("OK");
+  }
+  if (action === "pr") {
+    if (value !== "daily" && value !== "twice" && value !== "weekly") {
+      await answerCallbackQuery(env, query.id, "Unknown option.", logger);
+      return new Response("OK");
+    }
+    const next = await updateSettings(env, { period: value });
+    await answerCallbackQuery(env, query.id, "", logger);
+    if (next.onboarded === false) {
+      await sendNextOnboardingScreen(env, chatId, next, logger, { messageId });
+    } else if (value === "weekly") {
+      const s = weekdayScreen(false);
+      await editMessage(env, chatId, messageId, s.text, s.keyboard, logger);
+    } else {
+      await updateSettings(env, { awaiting: "offset" });
+      const s = offsetScreen(false);
+      await editMessage(env, chatId, messageId, s.text, s.keyboard, logger);
+    }
+    return new Response("OK");
+  }
+  if (action === "wd") {
+    const day = Number(value);
+    if (!Number.isInteger(day) || day < 0 || day > 6) {
+      await answerCallbackQuery(env, query.id, "Invalid day.", logger);
+      return new Response("OK");
+    }
+    const next = await updateSettings(env, { weekday: day });
+    await answerCallbackQuery(env, query.id, "", logger);
+    if (next.onboarded === false) {
+      await sendNextOnboardingScreen(env, chatId, next, logger, { messageId });
+    } else {
+      await updateSettings(env, { awaiting: "offset" });
+      const s = offsetScreen(false);
+      await editMessage(env, chatId, messageId, s.text, s.keyboard, logger);
+    }
+    return new Response("OK");
+  }
+  if (action === "mx") {
+    const max = Number(value);
+    if (![0, 10, 20].includes(max)) {
+      await answerCallbackQuery(env, query.id, "Invalid option.", logger);
+      return new Response("OK");
+    }
+    const next = await updateSettings(env, { maxPapers: max });
+    await answerCallbackQuery(env, query.id, "", logger);
+    await afterSettingChange(env, chatId, messageId, next, `\u2705 Papers per delivery: <b>${escapeHtml(describeMaxPapers(next))}</b>.`, logger);
+    return new Response("OK");
+  }
+  if (action === "bk") {
+    const fields = BACK_CLEARS[value];
+    if (!fields || settings.onboarded !== false) {
+      await answerCallbackQuery(env, query.id, "", logger);
+      return new Response("OK");
+    }
+    const patch = { awaiting: void 0 };
+    for (const f of fields) patch[f] = void 0;
+    const next = await updateSettings(env, patch);
+    await answerCallbackQuery(env, query.id, "", logger);
+    await sendNextOnboardingScreen(env, chatId, next, logger, { messageId });
+    return new Response("OK");
+  }
+  if (action === "tskip") {
+    let next = settings;
+    if (!settings.field) next = await applyPreset(env, "blank");
+    next = await updateSettings(env, { topicsAsked: true });
+    await answerCallbackQuery(env, query.id, "Skipped", logger);
+    await sendNextOnboardingScreen(env, chatId, next, logger, { messageId });
+    return new Response("OK");
+  }
+  if (action === "tx") {
+    const taxonomy = await loadTaxonomy(env);
+    await answerCallbackQuery(env, query.id, "", logger);
+    await sendDocument(env, chatId, "topics.txt", exportTaxonomyText(taxonomy), TEMPLATE_CAPTION, logger);
     return new Response("OK");
   }
   if (action === "upd") {
-    const next = await updateSettings(env, { updatesAsked: true, awaiting: void 0 });
-    await answerCallbackQuery(env, query.id, "Skipped", logger);
-    await afterSettingChange(env, chatId, messageId, next, "OK \u2014 I'll just tell you about new versions.", logger);
+    let note = "OK \u2014 I'll just tell you about new versions.";
+    const patch = { updatesAsked: true, awaiting: void 0 };
+    if (value === "keep") {
+      patch.updateMethod = "cloudflare";
+      note = "\u2705 One-tap updates stay on.";
+    } else if (value === "drop") {
+      patch.updateMethod = "notify";
+      const result = await forgetCfToken(env);
+      note = result.secret === "failed" ? "I stopped using the Cloudflare token, but couldn't delete it from the Worker. Remove <code>CF_API_TOKEN</code> in Cloudflare \u2192 your Worker \u2192 Settings \u2192 Variables and Secrets." : "\u2705 Done: I forgot the Cloudflare token and will only tell you about new versions. To remove it on Cloudflare too: My Profile \u2192 API Tokens \u2192 Paperboy \u2192 Delete.";
+      await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, note, logger);
+    } else {
+      patch.updateMethod = "notify";
+    }
+    const next = await updateSettings(env, patch);
+    await answerCallbackQuery(env, query.id, value === "keep" ? "Kept" : value === "drop" ? "Token forgotten" : "Skipped", logger);
+    await afterSettingChange(env, chatId, messageId, next, note, logger);
     return new Response("OK");
   }
   if (action === "scan") {
@@ -4264,9 +4911,8 @@ async function handleOffsetText(env, chatId, text, settings, logger) {
   }
   const next = await updateSettings(env, { utcOffsetMinutes: minutes, awaiting: void 0 });
   void settings;
-  const s = hourScreen(minutes);
+  const s = hourScreen(minutes, next, next.onboarded === false);
   await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, s.text, logger, s.keyboard);
-  void next;
 }
 __name(handleOffsetText, "handleOffsetText");
 async function handleStart(env, message, settings, logger) {
@@ -4287,7 +4933,7 @@ async function handleStart(env, message, settings, logger) {
         env.TELEGRAM_BOT_TOKEN,
         chatId,
         `\u{1F44B} <b>Welcome to ${BOT_NAME}!</b>
-You are now the owner of this bot; it answers nobody else. Three quick questions and you're done.
+You are now the owner of this bot; it answers nobody else. Five quick steps and you're done.
 
 Your Telegram ID: <code>${userId}</code>
 <i>Optional: to lock the bot to you even if its storage is ever reset, add <code>OWNER_ID</code> = this number in Cloudflare \u2192 your Worker \u2192 Settings \u2192 Variables and Secrets (type Secret).</i>`,
@@ -4311,7 +4957,7 @@ Your Telegram ID: <code>${userId}</code>
         env.TELEGRAM_BOT_TOKEN,
         chatId,
         `\u{1F44B} <b>Welcome to ${BOT_NAME}!</b>
-This bot is locked to your Telegram ID, so it answers nobody else. Three quick questions and you're done.`,
+This bot is locked to your Telegram ID, so it answers nobody else. Five quick steps and you're done.`,
         logger
       );
       await sendNextOnboardingScreen(env, chatId, next, logger);
@@ -4466,6 +5112,7 @@ async function handleCallbackQuery(env, query, logger, fetchAndSendPapers2) {
   }
   if (parts[0] === "s") return handleSettingsCallback(env, query, parts, settings, logger, fetchAndSendPapers2);
   if (parts[0] === "u") return handleUpdateCallback(env, query, parts, settings, logger);
+  if (parts[0] === "b") return handleBackupCallback(env, query, parts, logger);
   if (parts[0] === "rc") return renderReviewCard(env, query, Number(parts[1]), logger);
   if (parts[0] === "rv") return voteReviewCard(env, query, parts[1] === "1", Number(parts[2]), logger);
   if (parts[0] === "ru") return undoEdit(env, query, String(parts[1]), logger);
@@ -4621,6 +5268,15 @@ async function handleUpdateInner(env, update, logger, fetchAndSendPapers2) {
   if (text.startsWith("/") && await handleTaxonomyCommand(env, chatId, text, settings, logger)) {
     return new Response("OK");
   }
+  if (text === "/backup" || text.startsWith("/backup@")) {
+    const r = await sendBackup(env, chatId, logger, "manual");
+    if (!r.ok) await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, "I couldn't send the backup just now. Try again in a minute.", logger);
+    return new Response("OK");
+  }
+  if (message.document && (String(message.document.file_name || "").toLowerCase().endsWith(".json") || message.document.mime_type === "application/json")) {
+    await handleBackupDocument(env, chatId, message.document, logger);
+    return new Response("OK");
+  }
   if (message.document) {
     const doc = message.document;
     const fileName = String(doc.file_name || "");
@@ -4662,7 +5318,8 @@ Nothing was changed.`,
     }
     const before = await loadTaxonomy(env);
     const saved = await saveTaxonomy(env, imported);
-    if (settings.field === "blank") await updateSettings(env, { field: "custom" });
+    const inTopicsStep = settings.onboarded === false && nextOnboardingStep(settings) === "topics";
+    if (settings.field === "blank" || inTopicsStep && !settings.field) await updateSettings(env, { field: "custom" });
     const diff = diffTaxonomy(before, saved);
     let msg = "\u2705 <b>Topic list updated</b>\n";
     const ownKeywords = saved.sections["include.keywords"]?.terms.length ?? 0;
@@ -4700,7 +5357,18 @@ Nothing was changed.`,
       msg += "\n<i>No term changes \u2014 the file matched what was already stored.</i>";
     }
     msg += "\n\n<i>New terms are searched first on the next scan (/scan to run one now). /reset confirm restores the preset.</i>";
-    await sendChunked(env, chatId, msg, logger);
+    if (inTopicsStep) {
+      await sendTelegramMessage(
+        env.TELEGRAM_BOT_TOKEN,
+        chatId,
+        `\u2705 <b>Got your topics.</b> ${ownKeywords > 0 ? `${ownKeywords} keyword${ownKeywords === 1 ? "" : "s"}` : `${diff.termCount} terms`} saved. Edit the file and send it again any time.`,
+        logger
+      );
+      const next = await updateSettings(env, { topicsAsked: true });
+      await sendNextOnboardingScreen(env, chatId, next, logger);
+    } else {
+      await sendChunked(env, chatId, msg, logger);
+    }
     logger.info(
       `taxonomy imported by @${username}: +${diff.added.length} -${diff.removed.length} (${diff.termCount} terms)`
     );
@@ -4950,7 +5618,7 @@ Nothing was changed.`,
     return new Response("OK");
   }
   if (text === "/help" || text.startsWith("/help@")) {
-    const helpMsg = "\u{1F916} <b>Paperboy Commands</b>\n\n/scan - Scan now: query the sources and deliver new papers.\n/settings - Field, where papers go (this chat or a channel), daily time.\n/review [list] - Borderline papers (score 3.0-5.0) that were not sent; \u{1F44D} publishes.\n/report [days] - Run history: fetched -> relevant -> sent (default 14 days).\n/feedback - Tally of the \u{1F44D}/\u{1F44E} buttons under delivered papers.\n/topics [section] - Show the topic list.\n/export - Get your topic list as a .txt. Add your own keywords under [include.keywords], then send the file back.\n/add, /remove <section> <term> - Edit one term, e.g. /add keywords graph neural network.\n/reset - Restore your field's preset topic list.\n/recent [n] - Re-send papers from the last run (default 5, max 10).\n/status - Last run time, papers per source, errors.\n/update - Check for a new version and update in one tap.\n/version - Show the running version.\n/help - Show this message.\n\nA digest runs automatically once a day at the time set in /settings.\nTap \u{1F44D}/\u{1F44E} under any paper \u2014 votes are kept for two weeks so thresholds can be tuned.";
+    const helpMsg = "\u{1F916} <b>Paperboy Commands</b>\n\n/scan - Scan now: query the sources and deliver new papers.\n/settings - Topics, where papers go (this chat or a channel), schedule, papers per delivery, updates.\n/review [list] - Borderline papers (score 3.0-5.0) that were not sent; \u{1F44D} publishes.\n/report [days] - Run history: fetched -> relevant -> sent (default 14 days).\n/feedback - Tally of the \u{1F44D}/\u{1F44E} buttons under delivered papers.\n/topics [section] - Show the topic list.\n/export - Get your topic list as a .txt. Add your own keywords under [include.keywords], then send the file back.\n/add, /remove <section> <term> - Edit one term, e.g. /add keywords graph neural network.\n/reset - Restore your field's preset topic list.\n/recent [n] - Re-send papers from the last run (default 5, max 10).\n/status - Last run time, papers per source, errors.\n/update - Check for a new version and update in one tap (I send you a backup first).\n/backup - Get a backup file of your settings and topics. Send it back to restore.\n/version - Show the running version.\n/help - Show this message.\n\nA digest runs automatically once a day at the time set in /settings.\nTap \u{1F44D}/\u{1F44E} under any paper \u2014 votes are kept for two weeks so thresholds can be tuned.";
     await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, helpMsg, logger);
     return new Response("OK");
   }
@@ -4988,7 +5656,7 @@ __name(handleTelegramUpdate, "handleTelegramUpdate");
 var INSTALL_CRON = "0,30 * * * *";
 var ACCOUNT_RE2 = /^[0-9a-f]{32}$/;
 var KV_ID_RE = /^[0-9a-f]{32}$/;
-var MANAGED = /* @__PURE__ */ new Set(["PAPER_KV", "TELEGRAM_BOT_TOKEN", "CF_API_TOKEN", "CF_ACCOUNT_ID", "CF_SCRIPT_NAME", "OWNER_ID", "LOG_LEVEL"]);
+var MANAGED = /* @__PURE__ */ new Set(["PAPER_KV", "TELEGRAM_BOT_TOKEN", "CF_API_TOKEN", "CF_ACCOUNT_ID", "CF_SCRIPT_NAME", "OWNER_ID", "LOG_LEVEL", "TELEGRAM_WEBHOOK_SECRET"]);
 function parseInstallForm(form) {
   const botToken = String(form.get("bot_token") ?? "").trim();
   const cfToken = String(form.get("cf_token") ?? "").trim();
@@ -5017,6 +5685,7 @@ function buildInstallMetadata(opts) {
     { type: "plain_text", name: "LOG_LEVEL", text: "info" }
   ];
   if (opts.input.ownerId) bindings.push({ type: "secret_text", name: "OWNER_ID", text: opts.input.ownerId });
+  else if ((opts.existingBindings || []).some((b) => b?.name === "OWNER_ID")) bindings.push({ type: "inherit", name: "OWNER_ID", version_id: "latest" });
   for (const b of opts.existingBindings || []) {
     if (typeof b?.name === "string" && b.name && !MANAGED.has(b.name)) bindings.push({ type: "inherit", name: b.name, version_id: "latest" });
   }
@@ -5135,13 +5804,6 @@ async function ensureSchedule(kv, conn) {
 __name(ensureSchedule, "ensureSchedule");
 
 // src/handlers/setup.ts
-var WEBHOOK_MARKER_KEY = "setup:webhook";
-var ALLOWED_UPDATES = ["message", "callback_query", "my_chat_member"];
-async function sha256Hex2(text) {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
-  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
-__name(sha256Hex2, "sha256Hex");
 function page(title, body, status = 200, head = "") {
   const html = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -5183,15 +5845,6 @@ function errorPage(title, detail, status = 500) {
   return page(title, `<h1 class="bad">${escapeHtml(title)}</h1><p>${detail}</p>`, status);
 }
 __name(errorPage, "errorPage");
-function rootPage() {
-  return page(
-    "Running",
-    `<h1>${BOT_NAME} is running</h1>
-     <p>Finish (or re-check) the setup on the <a href="/setup">setup page</a>.</p>
-     <p class="muted">Health check: <a href="/health">/health</a></p>`
-  );
-}
-__name(rootPage, "rootPage");
 async function handleSetupPage(request, env, logger) {
   if (!env.TELEGRAM_BOT_TOKEN) {
     return errorPage(
@@ -5219,7 +5872,7 @@ async function handleSetupPage(request, env, logger) {
   const username = me.result.username;
   const webhookUrl = `${origin}/webhook`;
   const secret = await expectedWebhookSecret(env);
-  const marker = (await sha256Hex2(`${webhookUrl}|${secret}|${ALLOWED_UPDATES.join(",")}`)).slice(0, 32);
+  const marker = await webhookMarker(webhookUrl, secret);
   const info = await callTelegram(env.TELEGRAM_BOT_TOKEN, "getWebhookInfo");
   const storedMarker = await env.PAPER_KV.get(WEBHOOK_MARKER_KEY);
   let webhookNote = "Webhook already connected.";
@@ -5265,7 +5918,7 @@ async function handleSetupPage(request, env, logger) {
       "Set up",
       `<h1 class="ok">\u2713 ${BOT_NAME} is set up</h1>
        <p>Bot: <b>@${escapeHtml(username)}</b> \xB7 ${escapeHtml(webhookNote)}</p>
-       <p>This bot already has an owner. Change the field, delivery or daily time with <code>/settings</code> in the bot.</p>
+       <p>This bot already has an owner. Change your topics, delivery or schedule with <code>/settings</code> in the bot.</p>
        <a class="btn" href="${botLink}">Open @${escapeHtml(username)}</a>`
     );
   }
@@ -5278,7 +5931,7 @@ async function handleSetupPage(request, env, logger) {
      <p class="ok">\u2713 Bot <b>@${escapeHtml(username)}</b> found \xB7 ${escapeHtml(webhookNote)}</p>
      <ol>
        <li>Tap the button to open the bot in Telegram, then tap <b>Start</b>. That makes you its owner.</li>
-       <li>Answer three quick questions with buttons: your field, where papers go, and the daily time.</li>
+       <li>Follow the five quick setup steps in the bot: updates, your topics, where papers go, when, and how many.</li>
      </ol>
      <a class="btn" href="${claimLink}">Open in Telegram</a>
      <p class="muted">The link works once and expires in about ${minutes} min. Whoever opens it first becomes the owner, so do it now and don't share this page.
@@ -5310,7 +5963,7 @@ __name(allowAttempt, "allowAttempt");
 var MESSAGES = {
   bad_input_bot: "That bot token doesn't look right. Copy it again from @BotFather (it looks like <code>123456789:AA\u2026</code>).",
   bad_input_cf: "That Cloudflare token doesn't look right. Copy the whole token Cloudflare showed after <b>Create Token</b>.",
-  bad_input_owner: "The Telegram user ID should be digits only (or leave it empty).",
+  bad_input_owner: "The Telegram user ID should be digits only, the Id number @userinfobot shows (or leave it empty).",
   bad_bot_token: "Telegram rejected the bot token. Copy it again from @BotFather.",
   bad_cf_token: "Cloudflare rejected that token (wrong, expired or revoked). Create a new one with the button below.",
   not_workers_dev: "Open this page on the Worker's own <code>\u2026workers.dev</code> address, not a custom domain.",
@@ -5331,22 +5984,24 @@ function formPage(origin, error, status = 200) {
     "Install",
     `<h1>Set up ${BOT_NAME}</h1>
      ${err}
-     <p>Two tokens and you're done. Do this right after creating the Worker.</p>
+     <p>Three fields and you're done. Do this right after creating the Worker.</p>
      <form method="post" action="/setup" autocomplete="off">
        <label for="bot_token">1. Telegram bot token</label>
        <input id="bot_token" name="bot_token" type="password" required spellcheck="false" placeholder="123456789:AA...">
-       <p class="hint">From @BotFather: <code>/newbot</code>, then copy the token it gives you.</p>
+       <p class="hint">From @BotFather: send <code>/newbot</code>, then copy the token it gives you.</p>
 
-       <label for="cf_token">2. Cloudflare API token</label>
-       <input id="cf_token" name="cf_token" type="password" required spellcheck="false">
-       <p class="hint"><a href="${cloudflareTokenUrl("install")}" target="_blank" rel="noopener noreferrer">Create the token on Cloudflare</a>
-       (everything is pre-filled): scroll down \u2192 <b>Continue to summary</b> \u2192 <b>Create Token</b> \u2192 copy it here.
-       It lets ${BOT_NAME} set itself up now and install updates with one tap later.</p>
-
-       <label for="owner_id">3. Your Telegram user ID <span class="muted">(optional)</span></label>
+       <label for="owner_id">2. Your Telegram user ID <span class="muted">(optional, recommended)</span></label>
        <input id="owner_id" name="owner_id" type="text" inputmode="numeric" spellcheck="false" placeholder="e.g. 123456789">
-       <p class="hint">Send /start to @userinfobot to get it. If you fill it in, the bot answers only you from the start.
-       Leave it empty to claim the bot with one tap on the next page.</p>
+       <p class="hint"><b>Recommended:</b> it locks the bot to you from the first second. Without it, the bot gives you a one-time claim link and whoever opens it first becomes the owner.
+       To find it: open @userinfobot in Telegram, send <code>/start</code> and copy the <b>Id</b> number.</p>
+
+       <label for="cf_token">3. Cloudflare API token</label>
+       <input id="cf_token" name="cf_token" type="password" required spellcheck="false">
+       <p class="hint">This is what lets ${BOT_NAME} create its own storage, secrets and schedule in your account (no Git account needed), and install updates with one tap later.
+       <a href="${cloudflareTokenUrl("install")}" target="_blank" rel="noopener noreferrer">Create the token on Cloudflare</a>
+       (everything is pre-filled): scroll down \u2192 <b>Continue to summary</b> \u2192 <b>Create Token</b> \u2192 copy it here.</p>
+       <p class="hint">It can edit Workers and Workers storage in your account, and see the account name; it can't touch your domains, DNS, billing or anything else.
+       You can turn off one-tap updates in the bot later (it then forgets the token), and revoke it any time: Cloudflare \u2192 My Profile \u2192 API Tokens.</p>
 
        <button class="btn" type="submit">Install ${BOT_NAME}</button>
      </form>
@@ -5731,6 +6386,10 @@ async function runScheduledFetch(env, scheduledTime, opts = {}) {
   }
 }
 __name(runScheduledFetch, "runScheduledFetch");
+function scheduledMaxPapers(settings) {
+  return settings.maxPapers && settings.maxPapers > 0 ? Math.min(settings.maxPapers, SCHEDULED_MAX_PAPERS) : SCHEDULED_MAX_PAPERS;
+}
+__name(scheduledMaxPapers, "scheduledMaxPapers");
 var index_default = {
   async fetch(request, env, ctx) {
     const logger = createLogger(env);
@@ -5825,7 +6484,7 @@ var index_default = {
       ctx.waitUntil(promise);
       return new Response("OK");
     }
-    if (url.pathname === "/" && request.method === "GET") return rootPage();
+    if (url.pathname === "/" && (request.method === "GET" || request.method === "HEAD")) return handleSetupPage(request, env, logger);
     return new Response("Not found", { status: 404 });
   },
   // Cron trigger handler.
@@ -5834,8 +6493,9 @@ var index_default = {
   // exists, and every cron firing then dies instantly with
   // "Handler does not export a scheduled() function" (0 subrequests, KV untouched).
   //
-  // The cron fires every 30 minutes; the digest runs once a day at the owner's
-  // chosen local hour (see /settings). A tick that is not due costs one KV read.
+  // The cron fires every 30 minutes; deliveries run at the owner's chosen local
+  // times (every day, twice a day or weekly; see /settings). A tick that is not due
+  // costs one KV read.
   async scheduled(event, env, _ctx) {
     if (needsInstall(env) || !env.PAPER_KV) return;
     const logger = createLogger(env);
@@ -5845,13 +6505,15 @@ var index_default = {
     const lastRunDate = await env.PAPER_KV.get(SCHEDULE_GUARD_KEY);
     const { due, localDate } = isDue(event.scheduledTime, settings, lastRunDate);
     if (!due) return;
-    await env.PAPER_KV.put(SCHEDULE_GUARD_KEY, localDate, { expirationTtl: 3 * 86400 });
-    await runScheduledFetch(env, event.scheduledTime);
+    await env.PAPER_KV.put(SCHEDULE_GUARD_KEY, localDate, { expirationTtl: 9 * 86400 });
+    const maxPapers = scheduledMaxPapers(settings);
+    await runScheduledFetch(env, event.scheduledTime, { maxPapers });
     const ownerChat = operatorIds(env, settings.ownerId)[0];
     await notifyIfUpdateAvailable(env, ownerChat, logger).catch((e) => logger.warn(`update check failed: ${e}`));
   }
 };
 export {
-  index_default as default
+  index_default as default,
+  scheduledMaxPapers
 };
 //# sourceMappingURL=index.js.map
