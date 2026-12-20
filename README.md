@@ -6,8 +6,9 @@ a day. It ships with an RF / microwave / radar taxonomy as the default, and the 
 fully editable from Telegram, so you can point it at your own field.
 
 It runs entirely on **Cloudflare Workers** (free plan) with **KV** as its only storage, so
-there is no server to maintain. Four academic APIs are queried, every paper is scored against
-an RF taxonomy, duplicates are suppressed, and only the top matches are delivered. You can
+there is no server to maintain. Papers come from arXiv and Crossref (plus Semantic Scholar
+with a free API key), every paper is scored against an editable topic taxonomy, duplicates
+are suppressed, and only the top matches are delivered. You can
 trigger a run, review borderline papers, and tune what counts as "relevant" — all from
 Telegram, without redeploying.
 
@@ -44,7 +45,7 @@ signal-processing theory alongside the actual RF work. Posting all of it is nois
 none of it misses papers. This project separates the two jobs:
 
 1. **Fetch broadly** from several sources (preprints *and* journal metadata).
-2. **Score precisely** each paper against an editable RF taxonomy, and only deliver what
+2. **Score precisely** each paper against an editable topic taxonomy (RF by default), and only deliver what
    clears a threshold.
 3. **Let the operator steer** the model from a phone: review the borderline cases, and let
    one tap both publish a paper and teach the taxonomy the phrase that would have accepted it.
@@ -407,7 +408,7 @@ The cron trigger is declared in `wrangler.toml` (`30 2 * * *` = 02:30 UTC); chan
 
 ```bash
 npm run typecheck      # tsc --noEmit
-npm test               # vitest (60 tests)
+npm test               # vitest
 npm run dev            # wrangler dev, with scheduled handler for local cron testing
 ```
 
@@ -519,7 +520,7 @@ MIT, see [LICENSE](LICENSE).
 ### خلاصه فارسی
 
 Paper Sift یک ربات تلگرامی است که روی Cloudflare Workers (پلن رایگان) اجرا می‌شود و هر روز
-مقالات تازه‌ی حوزه‌ی RF، مایکروویو و رادار را از arXiv و Crossref (و به‌صورت اختیاری
+مقالات تازه‌ی هر حوزه‌ای که تعریف کنید (پیش‌فرض: RF، مایکروویو و رادار) را از arXiv و Crossref (و به‌صورت اختیاری
 Semantic Scholar) جمع می‌کند. هر مقاله با یک تاکسونومی قابل‌ویرایش امتیازدهی می‌شود،
 تکراری‌ها با KV حذف می‌شوند و فقط مقالات مرتبط در کانال منتشر می‌شوند.
 
