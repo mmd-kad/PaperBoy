@@ -31,6 +31,8 @@ export interface SourceResult {
   papers: Paper[];
   errors: string[];
   skipped?: string;  // Reason source was skipped (e.g., "no API key", "disabled in config")
+  /** arXiv: the last page read was short, so later pages of this query are empty. */
+  exhausted?: boolean;
 }
 
 export interface FetchOptions {
@@ -41,6 +43,8 @@ export interface FetchOptions {
   maxResults?: number;
   /** arXiv only: pages to read for this request (default ARXIV_MAX_PAGES). */
   maxPages?: number;
+  /** arXiv only: first page to read (0-based). Scan jobs read one page per step. */
+  startPage?: number;
 }
 
 export interface TelegramMessage {

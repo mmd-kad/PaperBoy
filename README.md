@@ -541,7 +541,7 @@ and `/webhook` agree without storing anything, and it changes when you rotate th
 | **Updates** | first run, `/settings` → Updates | One-tap (*Cloudflare key*), *GitHub* (developers) or *Just tell me*. Turning one-tap off deletes the stored Cloudflare token. |
 | **Topics** | first run, `/settings` → Topics | Your own `topics.txt`, or a ready list: RF / radar · Machine learning · Biomedical · Blank. The bot sends the list as a file you can edit and send back. Switching replaces the topic list after a confirmation. |
 | **Delivery** | first run, `/settings` → Delivery | *This chat* (your private chat with the bot) or *A channel*: add the bot to your channel as an admin with *Post messages*; it detects the channel when **you** add it and confirms in chat. Until a channel is connected, papers come to your chat. |
-| **Schedule** | first run, `/settings` → Schedule | Every day, twice a day (second delivery +12 h) or every week on a chosen weekday; UTC offset (buttons or typed, e.g. `+3:30`) and a local hour. Default daily 06:00 UTC. The cron fires every 30 min and a per-slot guard keeps each delivery to once. |
+| **Schedule** | first run, `/settings` → Schedule | Every day, twice a day (second delivery +12 h) or every week on a chosen weekday; UTC offset (buttons or typed, e.g. `+3:30`) and a local hour. Default daily 06:00 UTC. The cron fires every minute and a per-slot guard keeps each delivery to once. |
 | **Papers per delivery** | first run, `/settings` → Papers per delivery | At most 10, 20, or all (capped at 38 by the free plan). |
 
 ### Variables (`wrangler.toml` → `[vars]`)
@@ -712,7 +712,7 @@ npm run dev            # wrangler dev, with scheduled handler for local cron tes
 needs the deployed HTTPS address. Test the cron path locally without waiting for the schedule:
 
 ```bash
-curl "http://localhost:8787/cdn-cgi/local/scheduled?cron=0,30+*+*+*+*"
+curl "http://localhost:8787/cdn-cgi/local/scheduled?cron=*+*+*+*+*"
 ```
 
 Use `/cdn-cgi/local/scheduled`, **not** `/__scheduled`: the latter falls through to the
@@ -773,7 +773,15 @@ The Worker is written to live inside the free tier:
 - **≤ 50 subrequests per invocation** — sequential fetching, at most 3 searches per source
   (20 OR-ed terms each; arXiv ≤ 5 pages in total), one update check a day, and a per-run send
   cap (38 for cron, 10 for manual).
-- **Cron every 30 min** — 48 ticks a day; a tick that is not due reads one KV key and stops.
+- **Cron every minute** — scans run as a job in KV, one source request (a Crossref search
+  or one arXiv page) per step, saved after every step and continued on the next tick; a tick
+  with nothing to do reads a few KV keys and stops. A cron invocation may run for 15 minutes,
+  while work started from the Telegram webhook is cut off 30 s after the reply
+  ([limits](https://developers.cloudflare.com/workers/platform/limits/)), so the webhook only
+  queues the scan. Every scan ends with a report, also when nothing new matched.
+  Installs from before 1.4.1 switch their trigger to every minute by themselves when they have
+  one-tap updates (a saved Cloudflare key); otherwise change it to `* * * * *` in the
+  Cloudflare dashboard (Worker → Settings → Trigger events) or in `wrangler.toml`.
 - **KV writes** — batched (dedupe marks are written in one pass), not one call per paper.
 - **CPU** — the gate scores at most `MAX_SCORED_PAPERS` (400) papers per run.
 - **Time** — a cron invocation has up to ~15 minutes; an HTTP invocation does not. Manual

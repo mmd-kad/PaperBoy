@@ -131,7 +131,15 @@ export async function getRunLogs(env: any, days: number = 14): Promise<RunLog[]>
 /** One KV write per run: code -> paper record, keyed by day so old buttons still work. */
 export async function saveFeedbackMap(env: any, tag: string, records: FeedbackRecord[]): Promise<void> {
   if (records.length === 0) return;
-  const map: Record<string, FeedbackRecord> = {};
+  // Merge with what this day already holds: a day can have several runs (and a scan
+  // job sends in batches), and older buttons must keep resolving.
+  let map: Record<string, FeedbackRecord> = {};
+  try {
+    const prev = await env.PAPER_KV.get(FEEDBACK_MAP_PREFIX + tag);
+    if (prev) map = JSON.parse(prev) || {};
+  } catch {
+    map = {};
+  }
   for (const record of records) map[record.code] = record;
   await env.PAPER_KV.put(FEEDBACK_MAP_PREFIX + tag, JSON.stringify(map), {
     expirationTtl: 86400 * RUN_LOG_TTL_DAYS,

@@ -125,6 +125,7 @@ export async function fetchFromArxiv(
 ): Promise<SourceResult> {
   const papers: Paper[] = [];
   const errors: string[] = [];
+  let exhausted = false;
 
   const query = buildArxivQuery(
     options.keywords || ALL_KEYWORDS,
@@ -136,13 +137,15 @@ export async function fetchFromArxiv(
   try {
     // Build User-Agent with contact email from environment
     const contactEmail = logger.env?.CONTACT_EMAIL || "";
-    const userAgent = `paperboy/1.2 (+https://github.com/mmd-kad/Paper-Boy${contactEmail ? `; mailto:${contactEmail}` : ""})`;
+    const userAgent = `paperboy/1.4 (+https://github.com/mmd-kad/Paper-Boy${contactEmail ? `; mailto:${contactEmail}` : ""})`;
 
     const seen = new Set<string>();
     const maxPages = options.maxPages ?? logger.arxivPages ?? ARXIV_MAX_PAGES;
     let totalEntries = 0;
+    const startPage = options.startPage ?? 0;
+    const endPage = startPage + maxPages;
 
-    for (let page = 0; page < maxPages; page++) {
+    for (let page = startPage; page < endPage; page++) {
       if (logger.deadlineAt && Date.now() > logger.deadlineAt) {
         logger.warn(`arXiv stopped before page ${page + 1} — fetch budget reached`);
         break;
@@ -186,7 +189,10 @@ export async function fetchFromArxiv(
       logger.debug(`arXiv page ${page + 1}: ${pageEntries} entries, ${papers.length} papers so far`);
 
       // A short page means the result set is exhausted.
-      if (pageEntries < ARXIV_PAGE_SIZE) break;
+      if (pageEntries < ARXIV_PAGE_SIZE) {
+        exhausted = true;
+        break;
+      }
 
       // Stop early if the run's fetch slice is spent, so later sources (and the
       // report) still get their time.
@@ -196,7 +202,7 @@ export async function fetchFromArxiv(
       }
 
       // Respect arXiv's 1 request / 3 s guidance between pages.
-      if (page < maxPages - 1) await sleep(ARXIV_POLITE_DELAY_MS);
+      if (page < endPage - 1) await sleep(ARXIV_POLITE_DELAY_MS);
     }
 
     logger.info(`arXiv: ${papers.length} papers from ${totalEntries} entries`);
@@ -206,5 +212,5 @@ export async function fetchFromArxiv(
     logger.error(`arXiv fetch error: ${e}`);
   }
 
-  return { source: "arXiv", papers, errors };
+  return { source: "arXiv", papers, errors, exhausted };
 }

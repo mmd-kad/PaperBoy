@@ -1,0 +1,341 @@
+// Scans as resumable jobs: every step fits the free plan, a killed step resumes,
+// and every job ends with a report.
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import worker from "../src/index";
+import {
+  startScanJob,
+  runScanSteps,
+  loadJob,
+  planSteps,
+  SCAN_JOB_KEY,
+  CRON_BUDGET,
+  WEBHOOK_BUDGET,
+  WATCHDOG_FAST_MS,
+  FetcherMap,
+  ScanJob,
+} from "../src/services/scan_job";
+import { applyPreset, handleTelegramUpdate } from "../src/handlers/telegram";
+import { createLogger } from "../src/utils/helpers";
+import { SCHEDULE_GUARD_KEY } from "../src/services/settings";
+import { fakeEnv } from "./fakes";
+import type { Paper, FetchOptions } from "../src/types";
+
+const logger = createLogger({ LOG_LEVEL: "error" });
+const noSleep = async () => {};
+
+// Telegram is the only global fetch in these tests (sources are injected).
+let tg: { method: string; body: any }[];
+beforeEach(() => {
+  tg = [];
+  vi.stubGlobal("fetch", async (url: string, init?: any) => {
+    const u = String(url);
+    if (!u.includes("api.telegram.org")) throw new Error(`unexpected network call: ${u}`);
+    tg.push({ method: u.split("/").pop()!, body: init?.body ? JSON.parse(init.body) : {} });
+    return new Response(JSON.stringify({ ok: true, result: { message_id: tg.length } }), { headers: { "Content-Type": "application/json" } });
+  });
+});
+afterEach(() => vi.unstubAllGlobals());
+
+/** A KV that counts operations (to check the per-invocation budget). */
+function counting(env: any) {
+  const kv = env.PAPER_KV;
+  const ops = { n: 0 };
+  for (const m of ["get", "put", "delete", "list"]) {
+    const orig = kv[m].bind(kv);
+    kv[m] = async (...a: any[]) => { ops.n++; return orig(...a); };
+  }
+  return ops;
+}
+
+const recent = (h: number) => new Date(Date.now() - h * 3600e3).toISOString();
+function paper(i: number, source: string, matching = true): Paper {
+  return {
+    id: `${source.toLowerCase()}-${i}`,
+    title: matching ? `Wideband Metasurface Antenna Design for THz Radar ${i}` : `Gut microbiome of mice ${i}`,
+    abstract: matching
+      ? "A metasurface antenna array for terahertz radar applications."
+      : "We sequence the gut microbiome of laboratory mice.",
+    authors: ["A. Author"],
+    publishedAt: recent(10 + i),
+    source,
+    url: `https://example.org/${source}/${i}`,
+  } as Paper;
+}
+
+/** Fake sources: Crossref returns `cr` papers per chunk, arXiv `ax` per page. */
+function sources(opts: { cr?: number; ax?: number; matching?: boolean; calls?: string[]; hang?: () => boolean } = {}): FetcherMap {
+  const calls = opts.calls ?? [];
+  let n = 0;
+  const make = (source: string, count: number) => async (o: FetchOptions) => {
+    calls.push(`${source}:${o.startPage ?? 0}`);
+    if (opts.hang?.()) throw new Error("simulated kill");
+    const papers = Array.from({ length: count }, () => paper(n++, source, opts.matching ?? true));
+    return { source, papers, errors: [], exhausted: source === "arXiv" ? count < 100 : undefined };
+  };
+  return {
+    Crossref: make("Crossref", opts.cr ?? 3),
+    arXiv: make("arXiv", opts.ax ?? 2),
+    "Semantic Scholar": make("Semantic Scholar", 0),
+  } as any;
+}
+
+async function owner(extra: object = {}) {
+  const env = fakeEnv();
+  await env.PAPER_KV.put("config:settings", JSON.stringify({ ownerId: 42, onboarded: true, delivery: "chat", ...extra }));
+  // Default (RF) taxonomy is seeded on first read.
+  return env;
+}
+
+/** Run cron-sized invocations until the job is done (like the every-minute trigger). */
+async function drain(env: any, fetchers: FetcherMap, max = 40) {
+  for (let i = 0; i < max; i++) {
+    const job = await loadJob(env);
+    if (!job || job.phase === "done") return i;
+    await runScanSteps(env, logger, CRON_BUDGET, { fetchers, sleep: noSleep });
+  }
+  throw new Error("job did not finish");
+}
+
+const texts = () => tg.filter(c => c.method === "sendMessage").map(c => String(c.body.text));
+const report = () => texts().find(t => /Scan finished|No new papers|couldn't finish|stopped early|That's all/.test(t));
+
+describe("planning", () => {
+  it("one source request per step; arXiv pages are separate steps", () => {
+    const steps = planSteps([["a"], ["b"], ["c"]], ["eess.SP"], "f", "t", { semanticScholar: false });
+    expect(steps.filter(s => s.source === "Crossref")).toHaveLength(3);
+    const ax = steps.filter(s => s.source === "arXiv");
+    expect(ax.every(s => s.opts.maxPages === 1)).toBe(true);
+    expect(ax.map(s => s.opts.startPage)).toEqual([0, 1, 2, 0, 0]);
+    expect(ax[0].opts.categories).toEqual(["eess.SP"]);
+  });
+});
+
+describe("a scan job", () => {
+  it("finishes with papers delivered and a report, each invocation inside the free-plan budget", async () => {
+    const env = await owner();
+    const ops = counting(env);
+    const r = await startScanJob(env, "manual", { reportChatId: 42, maxPapers: 38 });
+    expect(r.status).toBe("started");
+    let maxSub = 0;
+    for (let i = 0; i < 40; i++) {
+      const job = await loadJob(env);
+      if (!job || job.phase === "done") break;
+      const before = { kv: ops.n, tg: tg.length };
+      const calls: string[] = [];
+      const res = await runScanSteps(env, logger, CRON_BUDGET, { fetchers: sources({ calls }), sleep: noSleep });
+      const external = calls.length * (CRON_BUDGET.maxRetries + 1) + (tg.length - before.tg);
+      maxSub = Math.max(maxSub, external);
+      expect(external).toBeLessThanOrEqual(50); // free plan: 50 subrequests
+      expect(ops.n - before.kv).toBeLessThan(1000); // KV: 1,000 per invocation
+      expect(res.fetchSteps).toBeLessThanOrEqual(CRON_BUDGET.maxFetchSteps);
+    }
+    expect(maxSub).toBeGreaterThan(0);
+    const papers = tg.filter(c => c.method === "sendMessage" && String(c.body.text).includes("Wideband"));
+    expect(papers.length).toBeGreaterThan(0);
+    expect(report()).toContain("Scan finished");
+    expect(report()).toContain(`found <b>${papers.length}</b> new paper`);
+    expect((await loadJob(env))!.phase).toBe("done");
+  });
+
+  it("always reports, also when nothing matches", async () => {
+    const env = await owner();
+    await startScanJob(env, "manual", { reportChatId: 42 });
+    await drain(env, sources({ matching: false }));
+    expect(report()).toContain("no new papers matched your topics");
+    expect(report()).toContain("/export");
+  });
+
+  it("never sends a paper twice (second scan: nothing new)", async () => {
+    const env = await owner();
+    await startScanJob(env, "manual", { reportChatId: 42 });
+    await drain(env, sources({ cr: 2, ax: 0 }));
+    const first = texts().filter(t => t.includes("Wideband")).length;
+    expect(first).toBeGreaterThan(0);
+    await startScanJob(env, "manual", { reportChatId: 42 });
+    await drain(env, sources({ cr: 2, ax: 0 })); // same ids again
+    expect(texts().filter(t => t.includes("Wideband")).length).toBe(first);
+    expect(texts().at(-1)).toContain("no new papers");
+  });
+
+  it("resumes after an invocation is killed mid-step, and skips a step that keeps dying", async () => {
+    const env = await owner();
+    await startScanJob(env, "manual", { reportChatId: 42 });
+    // Simulate Cloudflare killing the invocation during the first request:
+    // the attempt was recorded, the lock is held, nothing else happened.
+    let hang = true;
+    const f = sources({ hang: () => hang });
+    const killed = runScanSteps(env, logger, { ...CRON_BUDGET, maxFetchSteps: 1 }, {
+      fetchers: { ...f, Crossref: () => new Promise(() => {}) } as any,
+      sleep: noSleep,
+    });
+    void killed; // never settles, like a cancelled invocation
+    await new Promise(r => setTimeout(r, 10));
+    let job = (await loadJob(env)) as ScanJob;
+    expect(job.tries).toBe(1);
+    expect(job.next).toBe(0);
+    // Locked: a tick during the lock does nothing.
+    const busy = await runScanSteps(env, logger, CRON_BUDGET, { fetchers: f, sleep: noSleep });
+    expect(busy.ran).toBe(false);
+    // Lock expires (as it would after the kill); second try is killed too.
+    job.lockUntil = 0;
+    job.tries = 2;
+    await env.PAPER_KV.put(SCAN_JOB_KEY, JSON.stringify(job));
+    hang = false;
+    await drain(env, f);
+    job = (await loadJob(env)) as ScanJob;
+    expect(job.phase).toBe("done");
+    expect(job.errors.join(" ")).toContain("skipped");
+    expect(report()).toContain("Problems");
+  });
+
+  it("an error inside a step is reported to the owner in plain words", async () => {
+    const env = await owner();
+    await startScanJob(env, "manual", { reportChatId: 42 });
+    const f = sources();
+    (f as any).Crossref = async () => { throw new Error("Crossref is down"); };
+    await drain(env, f);
+    expect(report()).toContain("Crossref is down");
+  });
+
+  it("watchdog: a job that runs too long is closed with a message", async () => {
+    const env = await owner();
+    await startScanJob(env, "manual", { reportChatId: 42, now: Date.now() - WATCHDOG_FAST_MS - 60000 });
+    await runScanSteps(env, logger, CRON_BUDGET, { fetchers: sources(), sleep: noSleep });
+    expect(report()).toContain("couldn't finish");
+    expect(report()).toContain("without finishing");
+    expect((await loadJob(env))!.phase).toBe("done");
+  });
+
+  it("the webhook budget does only a quick Crossref step and never arXiv or sends", async () => {
+    const env = await owner();
+    await startScanJob(env, "manual", { reportChatId: 42 });
+    const calls: string[] = [];
+    for (let i = 0; i < 6; i++) await runScanSteps(env, logger, WEBHOOK_BUDGET, { fetchers: sources({ calls }), sleep: noSleep });
+    expect(calls.every(c => c.startsWith("Crossref"))).toBe(true);
+    expect(tg).toEqual([]);
+  });
+
+  it("a second scan while one runs is refused; blank topics never start a job", async () => {
+    const env = await owner();
+    expect((await startScanJob(env, "manual")).status).toBe("started");
+    expect((await startScanJob(env, "manual")).status).toBe("running");
+    const blank = fakeEnv();
+    await blank.PAPER_KV.put("config:settings", JSON.stringify({ ownerId: 42, onboarded: true, delivery: "chat" }));
+    await applyPreset(blank, "blank" as any);
+    expect((await startScanJob(blank, "manual")).status).toBe("no_topics");
+    expect(await blank.PAPER_KV.get(SCAN_JOB_KEY)).toBeNull();
+  });
+});
+
+describe("/scan in Telegram", () => {
+  const msg = (text: string) => ({ update_id: 1, message: { message_id: 1, chat: { id: 42, type: "private" }, from: { id: 42, username: "o" }, text } });
+
+  it("replies at once and leaves the work to the job", async () => {
+    const env = await owner();
+    let started = 0;
+    await handleTelegramUpdate(env, msg("/scan") as any, logger, async () => { started++; return "started"; });
+    expect(started).toBe(1);
+    expect(texts().at(-1)).toContain("I'll message you when it's done");
+  });
+
+  it("says when a scan is already running", async () => {
+    const env = await owner();
+    await handleTelegramUpdate(env, msg("/scan") as any, logger, async () => "running");
+    expect(texts().at(-1)).toContain("already running");
+  });
+
+  it("blank topics: explains instead of scanning", async () => {
+    const env = await owner();
+    await applyPreset(env, "blank" as any);
+    let started = 0;
+    await handleTelegramUpdate(env, msg("/scan") as any, logger, async () => { started++; return "started"; });
+    expect(started).toBe(0);
+    expect(texts().at(-1)).toMatch(/topics/i);
+  });
+});
+
+describe("scheduled(): every-minute ticks drive the job", () => {
+  it("a due tick starts a scheduled job; later ticks continue it; not-due ticks are idle", async () => {
+    const env = await owner({ period: "daily", utcOffsetMinutes: 0, hour: 6 });
+    const t0 = Date.parse("2026-01-10T06:00:00Z");
+    vi.useFakeTimers({ now: t0 });
+    try {
+      const tickAt = async (ms: number) => {
+        vi.setSystemTime(ms);
+        const p = worker.scheduled({ scheduledTime: ms, cron: "* * * * *" } as any, env, {} as any);
+        await vi.runAllTimersAsync();
+        await p;
+      };
+      // Real sources are not reachable here: global fetch answers non-Telegram URLs with an error.
+      vi.stubGlobal("fetch", async (url: string, init?: any) => {
+        const u = String(url);
+        if (!u.includes("api.telegram.org")) return new Response("unavailable", { status: 503 });
+        tg.push({ method: u.split("/").pop()!, body: init?.body ? JSON.parse(init.body) : {} });
+        return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }), { headers: { "Content-Type": "application/json" } });
+      });
+      await tickAt(t0);
+      expect(await env.PAPER_KV.get(SCHEDULE_GUARD_KEY)).toBe("2026-01-10");
+      expect(await loadJob(env)).not.toBeNull();
+      for (let i = 1; i <= 20 && (await loadJob(env))!.phase !== "done"; i++) await tickAt(t0 + i * 60000);
+      expect((await loadJob(env))!.phase).toBe("done");
+      // Every source failed: the owner hears about it.
+      expect(report()).toMatch(/No new papers|Problems/);
+      const sentBefore = tg.length;
+      await tickAt(t0 + 3600e3 * 3); // 09:00: not due
+      expect(tg.length).toBe(sentBefore);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("cron trigger: 1.4.0 installs switch to every minute", () => {
+  it("replaces the old 30-minute trigger, keeps the owner's own, then costs one KV read", async () => {
+    const { ensureMinuteSchedule, SCHEDULE_MARKER_KEY } = await import("../src/services/cf_install");
+    const cfCalls: { method: string; body?: any }[] = [];
+    let schedules = [{ cron: "0,30 * * * *" }, { cron: "15 4 * * 1" }];
+    vi.stubGlobal("fetch", async (url: string, init?: any) => {
+      const method = init?.method || "GET";
+      cfCalls.push({ method, body: init?.body ? JSON.parse(init.body) : undefined });
+      if (method === "PUT") schedules = JSON.parse(init.body);
+      return new Response(JSON.stringify({ success: true, result: { schedules } }), { headers: { "Content-Type": "application/json" } });
+    });
+    const env = fakeEnv();
+    env.PAPER_KV.put(SCHEDULE_MARKER_KEY, "0,30 * * * *"); // what 1.4.0 stored
+    const conn = async () => ({ token: "t", accountId: "a", scriptName: "paperboy" });
+    expect(await ensureMinuteSchedule(env.PAPER_KV, conn)).toBe("set");
+    expect(schedules).toEqual([{ cron: "* * * * *" }, { cron: "15 4 * * 1" }]);
+    cfCalls.length = 0;
+    expect(await ensureMinuteSchedule(env.PAPER_KV, conn)).toBe("ok");
+    expect(cfCalls).toEqual([]);
+  });
+
+  it("without a saved Cloudflare key it does nothing (and doesn't ask again for a day)", async () => {
+    const { ensureMinuteSchedule } = await import("../src/services/cf_install");
+    const env = fakeEnv();
+    expect(await ensureMinuteSchedule(env.PAPER_KV, async () => null)).toBe("no_key");
+    expect(await ensureMinuteSchedule(env.PAPER_KV, async () => { throw new Error("not called"); })).toBe("later");
+  });
+});
+
+describe("source requests", () => {
+  it("Crossref asks only for papers with abstracts and only the fields it uses", async () => {
+    const { fetchFromCrossref } = await import("../src/services/crossref");
+    const seen: string[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      seen.push(String(url));
+      return new Response(JSON.stringify({ message: { items: [] } }), { headers: { "Content-Type": "application/json" } });
+    });
+    await fetchFromCrossref({ keywords: ["radar"], categories: [], fromDate: recent(48), toDate: recent(0), maxResults: 50 }, logger);
+    expect(seen[0]).toContain("has-abstract:true");
+    expect(seen[0]).toContain("select=");
+  });
+
+  it("a paper containing the word 'constructor' scores instead of crashing", async () => {
+    const { compileTaxonomy, scorePaper } = await import("../src/services/relevance");
+    const { loadTaxonomy } = await import("../src/services/taxonomy");
+    const compiled = compileTaxonomy(await loadTaxonomy(fakeEnv()));
+    const p = { ...paper(1, "arXiv"), title: "A constructor for radar waveforms", abstract: "toString valueOf constructor __proto__ radar" };
+    expect(() => scorePaper(p, compiled)).not.toThrow();
+  });
+});

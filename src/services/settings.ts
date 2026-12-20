@@ -343,7 +343,7 @@ export function dueSlot(nowMs: number, settings: Settings): string | null {
 }
 
 /**
- * The cron fires every 30 minutes. A run is due during a chosen local hour, once per
+ * The cron fires every minute (older installs: every 30 minutes). A run is due during a chosen local hour, once per
  * slot. Two ticks fall inside any hour, whatever the offset (including half- and
  * quarter-hour offsets), so a single missed tick does not skip a delivery.
  * `localDate` is the slot id to store in the guard key.

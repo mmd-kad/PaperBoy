@@ -15,10 +15,11 @@ keep_vars = true
 [[kv_namespaces]]
 binding = "PAPER_KV"
 
-# Checks every 30 minutes; deliveries run at the local times chosen in the
+# Ticks every minute: scans run as small steps (one source request each), and
+# deliveries run at the local times chosen in the
 # bot's /settings (daily, twice a day or weekly; default 06:00 UTC).
 [triggers]
-crons = ["0,30 * * * *"]
+crons = ["* * * * *"]
 
 # Workers Logs: lets `wrangler tail` and the dashboard show log lines.
 [observability]

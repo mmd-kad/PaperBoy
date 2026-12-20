@@ -222,7 +222,7 @@ describe("install sequence", () => {
     expect(byName.CF_SCRIPT_NAME).toEqual({ type: "plain_text", name: "CF_SCRIPT_NAME", text: "paperboy" });
 
     expect(cfCall("POST", "/subdomain")!.body).toEqual({ enabled: true });
-    expect(cfCall("PUT", "/schedules")!.body).toEqual([{ cron: "0,30 * * * *" }]);
+    expect(cfCall("PUT", "/schedules")!.body).toEqual([{ cron: "* * * * *" }]);
 
     const hook = world.tg.find(c => c.method === "setWebhook")!;
     expect(hook.body.url).toBe("https://paperboy.someone.workers.dev/webhook");
@@ -233,7 +233,7 @@ describe("install sequence", () => {
     const bulk = cfCall("PUT", "/bulk")!.body as Array<{ key: string; value: string }>;
     expect(Object.fromEntries(bulk.map(k => [k.key, k.value]))).toMatchObject({
       "setup:origin": "https://paperboy.someone.workers.dev",
-      "setup:schedule": "0,30 * * * *",
+      "setup:schedule": "* * * * *",
     });
     expect(bulk.find(k => k.key === "setup:webhook")!.value).toMatch(/^[0-9a-f]{32}$/);
   });

@@ -5,6 +5,19 @@ the owner is told an update is available. Keep them short and in plain English.
 Bullets under a "### Manual wrangler steps" heading are shown as a manual step
 (an update never changes your wrangler.toml).
 
+## 1.4.1 — 2026-12-20
+
+- Fixed: the first scan could stop silently on the free plan — "Searching…" and then nothing. Cloudflare stops work started from a Telegram message 30 seconds after the reply, and a scan takes longer than that.
+- Scans now run in small steps in the background and pick up where they left off. You always get a message at the end: the papers found, "no new papers matched your topics", or what went wrong.
+- The bot now checks in every minute instead of every 30 minutes, so scans finish within a few minutes. With one-tap updates on, it changes this by itself after updating.
+- A scan that gets stuck is stopped after 30 minutes and you're told why.
+- Fixed: a paper containing the word "constructor" could make a scan fail.
+- Faster and lighter searches: Crossref now returns only papers with abstracts, and only the fields the bot uses.
+
+### Manual wrangler steps
+
+- Only if one-tap updates are off: set the schedule to every minute — Cloudflare dashboard → your Worker → Settings → Trigger events → `* * * * *` (or `crons = ["* * * * *"]` in wrangler.toml). With one-tap updates the bot does this itself. Without it scans still finish, just more slowly.
+
 ## 1.4.0 — 2026-12-20
 
 - New installer page: fill in your bot token, Telegram user ID and a Cloudflare token, and Paperboy is installed in your own Cloudflare account and connected to Telegram. No GitHub account, no terminal. It stores and logs nothing. (Prefer not to use it? The paste-it-yourself install still works.)

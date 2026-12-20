@@ -12,7 +12,7 @@
 //      else a new one
 //   6. update/version.json + update/worker.js from the pinned upstream, sha256-checked
 //   7. one upload with the code, the KV binding, the secrets and plain settings
-//   8. enable <name>.<subdomain>.workers.dev, set the 30-minute cron
+//   8. enable <name>.<subdomain>.workers.dev, set the every-minute cron
 //   9. Telegram: setWebhook (derived secret, same as the bot computes it; retried while
 //      the new address propagates) and setMyCommands
 //  10. a few KV keys so the bot's own /setup sees the webhook as done

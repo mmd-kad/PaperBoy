@@ -10,7 +10,7 @@
 //   4. download update/worker.js (sha256-checked against version.json) and upload it over
 //      this Worker with the KV binding, the secrets (bot token, Cloudflare token, optional
 //      OWNER_ID) and the right compatibility settings — one PUT, so it is all-or-nothing
-//   5. set the cron trigger (every 30 minutes)
+//   5. set the cron trigger (every minute)
 //
 // Every step is safe to repeat: a retry after a half-way failure reuses the namespace and
 // overwrites the upload. ≤ 18 subrequests (see installSubrequestBudget in the tests).
@@ -20,7 +20,11 @@ import { cf, CfResponse, downloadWorker, hasPaperKv, looksLikeCloudflareToken, s
 import { fetchLatestVersion, UpdateEnv } from "./update";
 import { callTelegram } from "./telegram_api";
 
-export const INSTALL_CRON = "0,30 * * * *";
+// Every minute: scans run as small steps on the cron (see scan_job.ts); a tick with
+// nothing to do is one KV read. Delivery times are decided in code (settings.ts).
+export const INSTALL_CRON = "* * * * *";
+/** Schedules written by earlier versions; replaced by INSTALL_CRON. */
+export const OLD_INSTALL_CRONS = ["0,30 * * * *", "0 * * * *"];
 const ACCOUNT_RE = /^[0-9a-f]{32}$/;
 const KV_ID_RE = /^[0-9a-f]{32}$/;
 /** Bindings the installer sets itself; anything else the Worker already has is inherited. */
@@ -215,21 +219,50 @@ export async function runInstall(env: UpdateEnv, origin: string, input: InstallI
  */
 export const SCHEDULE_MARKER_KEY = "setup:schedule";
 export async function ensureSchedule(
-  kv: { get(k: string): Promise<string | null>; put(k: string, v: string): Promise<void> },
+  kv: { get(k: string): Promise<string | null>; put(k: string, v: string, o?: any): Promise<void> },
   conn: { token: string; accountId: string; scriptName: string }
 ): Promise<"ok" | "set" | "failed"> {
   if ((await kv.get(SCHEDULE_MARKER_KEY)) === INSTALL_CRON) return "ok";
   const base = `/accounts/${conn.accountId}/workers/scripts/${conn.scriptName}/schedules`;
   const now = await cf(conn.token, "GET", base);
-  const list = now.status === 200 && Array.isArray(now.data?.result?.schedules) ? now.data.result.schedules : null;
-  if (list && list.length > 0) {
+  if (now.status !== 200) return "failed";
+  const list: string[] = Array.isArray(now.data?.result?.schedules)
+    ? now.data.result.schedules.map((s: any) => String(s?.cron ?? "")).filter(Boolean)
+    : [];
+  if (list.includes(INSTALL_CRON)) {
     await kv.put(SCHEDULE_MARKER_KEY, INSTALL_CRON);
     return "ok";
   }
-  const put = await cf(conn.token, "PUT", base, JSON.stringify([{ cron: INSTALL_CRON }]), "application/json");
+  // Replace the old every-30-minutes trigger; keep any trigger the owner added.
+  const keep = list.filter(c => !OLD_INSTALL_CRONS.includes(c));
+  const next = [INSTALL_CRON, ...keep].slice(0, 5).map(cron => ({ cron }));
+  const put = await cf(conn.token, "PUT", base, JSON.stringify(next), "application/json");
   if (put.status !== 200) return "failed";
   await kv.put(SCHEDULE_MARKER_KEY, INSTALL_CRON);
   return "set";
+}
+
+/**
+ * Switch an older install to the every-minute trigger (bots updated from 1.4.0 keep
+ * their old schedule, because the 1.4.0 updater restores it). Needs the Cloudflare
+ * key saved at install; without it the owner changes the schedule by hand (README).
+ * One KV read when already done; failures retry at most once an hour.
+ */
+export const SCHEDULE_RETRY_KEY = "setup:schedule_retry";
+export async function ensureMinuteSchedule(
+  kv: { get(k: string): Promise<string | null>; put(k: string, v: string, o?: any): Promise<void> },
+  loadConn: () => Promise<{ token: string; accountId: string; scriptName: string } | null>
+): Promise<"ok" | "set" | "failed" | "no_key" | "later"> {
+  if ((await kv.get(SCHEDULE_MARKER_KEY)) === INSTALL_CRON) return "ok";
+  if (await kv.get(SCHEDULE_RETRY_KEY)) return "later";
+  const conn = await loadConn();
+  if (!conn) {
+    await kv.put(SCHEDULE_RETRY_KEY, "no_key", { expirationTtl: 86400 });
+    return "no_key";
+  }
+  const r = await ensureSchedule(kv, conn).catch(() => "failed" as const);
+  if (r === "failed") await kv.put(SCHEDULE_RETRY_KEY, "failed", { expirationTtl: 3600 });
+  return r;
 }
 
 export { hasPaperKv };

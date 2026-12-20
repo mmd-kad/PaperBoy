@@ -1,6 +1,219 @@
 var __defProp = Object.defineProperty;
 var __name = (target, value) => __defProp(target, "name", { value, configurable: true });
 
+// src/services/settings.ts
+var SETTINGS_KEY = "config:settings";
+var CLAIM_KEY = "setup:claim";
+var ORIGIN_KEY = "setup:origin";
+var SCHEDULE_GUARD_KEY = "schedule:last_local_date";
+var CLAIM_TTL_SECONDS = 3600;
+var DEFAULT_UTC_OFFSET_MINUTES = 0;
+var DEFAULT_HOUR = 6;
+async function loadSettings(env) {
+  const raw = await env.PAPER_KV.get(SETTINGS_KEY);
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+__name(loadSettings, "loadSettings");
+async function saveSettings(env, settings) {
+  const next = { ...settings, updatedAt: (/* @__PURE__ */ new Date()).toISOString() };
+  await env.PAPER_KV.put(SETTINGS_KEY, JSON.stringify(next));
+  return next;
+}
+__name(saveSettings, "saveSettings");
+async function updateSettings(env, patch) {
+  const current = await loadSettings(env);
+  const next = { ...current, ...patch };
+  for (const key of Object.keys(patch)) {
+    if (patch[key] === void 0) delete next[key];
+  }
+  return saveSettings(env, next);
+}
+__name(updateSettings, "updateSettings");
+function parseAuthorizedUserIds(raw) {
+  return String(raw || "").split(",").map((s) => s.trim()).filter((s) => /^\d+$/.test(s)).map(Number);
+}
+__name(parseAuthorizedUserIds, "parseAuthorizedUserIds");
+function envOwnerId(env) {
+  const raw = String(env.OWNER_ID ?? "").trim();
+  if (!/^\d{1,16}$/.test(raw)) return void 0;
+  const id = Number(raw);
+  return Number.isSafeInteger(id) && id > 0 ? id : void 0;
+}
+__name(envOwnerId, "envOwnerId");
+function operatorIds(env, ownerId) {
+  const ids = parseAuthorizedUserIds(env.AUTHORIZED_USER_IDS);
+  const locked = envOwnerId(env);
+  const owner = locked ?? ownerId;
+  if (typeof owner === "number" && Number.isSafeInteger(owner) && owner > 0) {
+    const at = ids.indexOf(owner);
+    if (at !== -1) ids.splice(at, 1);
+    ids.unshift(owner);
+  }
+  return ids;
+}
+__name(operatorIds, "operatorIds");
+function hasOwner(env, settings) {
+  return operatorIds(env, settings.ownerId).length > 0;
+}
+__name(hasOwner, "hasOwner");
+function constantTimeEqual(a, b) {
+  if (a.length !== b.length) return false;
+  let result = 0;
+  for (let i = 0; i < a.length; i++) result |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return result === 0;
+}
+__name(constantTimeEqual, "constantTimeEqual");
+function randomClaimCode() {
+  const bytes = new Uint8Array(18);
+  crypto.getRandomValues(bytes);
+  let binary = "";
+  for (const b of bytes) binary += String.fromCharCode(b);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+__name(randomClaimCode, "randomClaimCode");
+async function getOrCreateClaimCode(env, now = Date.now()) {
+  const raw = await env.PAPER_KV.get(CLAIM_KEY);
+  if (raw) {
+    try {
+      const record2 = JSON.parse(raw);
+      if (record2.code && record2.expiresAt - now > 5 * 60 * 1e3) return record2;
+    } catch {
+    }
+  }
+  const record = { code: randomClaimCode(), expiresAt: now + CLAIM_TTL_SECONDS * 1e3 };
+  await env.PAPER_KV.put(CLAIM_KEY, JSON.stringify(record), { expirationTtl: CLAIM_TTL_SECONDS });
+  return record;
+}
+__name(getOrCreateClaimCode, "getOrCreateClaimCode");
+async function redeemClaim(env, userId, code, now = Date.now()) {
+  const settings = await loadSettings(env);
+  if (hasOwner(env, settings)) return { ok: false, reason: "already_owned" };
+  if (!Number.isSafeInteger(userId) || userId <= 0) return { ok: false, reason: "invalid" };
+  const raw = await env.PAPER_KV.get(CLAIM_KEY);
+  if (!raw) return { ok: false, reason: "invalid" };
+  let record;
+  try {
+    record = JSON.parse(raw);
+  } catch {
+    return { ok: false, reason: "invalid" };
+  }
+  if (!record.code || !constantTimeEqual(String(code || ""), record.code)) return { ok: false, reason: "invalid" };
+  if (record.expiresAt <= now) {
+    await env.PAPER_KV.delete(CLAIM_KEY);
+    return { ok: false, reason: "expired" };
+  }
+  await env.PAPER_KV.delete(CLAIM_KEY);
+  const saved = await saveSettings(env, { ...settings, ownerId: userId, onboarded: false });
+  return { ok: true, settings: saved };
+}
+__name(redeemClaim, "redeemClaim");
+function legacyChannel(env) {
+  const value = String(env.TELEGRAM_CHANNEL_ID || "").trim();
+  return /^-100\d+$/.test(value) || /^@\w{4,}$/.test(value) ? value : null;
+}
+__name(legacyChannel, "legacyChannel");
+function resolveDeliveryTarget(settings, env) {
+  const ownerChat = operatorIds(env, settings.ownerId)[0];
+  const channel = settings.channelId ?? legacyChannel(env);
+  if (settings.delivery === "chat") {
+    return ownerChat !== void 0 ? { chatId: ownerChat, kind: "chat" } : null;
+  }
+  if (settings.delivery === "channel") {
+    if (channel !== null && channel !== void 0) return { chatId: channel, kind: "channel" };
+    return ownerChat !== void 0 ? { chatId: ownerChat, kind: "chat", fallback: true } : null;
+  }
+  if (channel !== null && channel !== void 0) return { chatId: channel, kind: "channel" };
+  return ownerChat !== void 0 ? { chatId: ownerChat, kind: "chat" } : null;
+}
+__name(resolveDeliveryTarget, "resolveDeliveryTarget");
+function decideChannelEvent(update, settings, env) {
+  const chat = update?.chat;
+  const status = update?.new_chat_member?.status;
+  const fromId = update?.from?.id;
+  if (!chat || chat.type !== "channel" || typeof chat.id !== "number") return { action: "ignore", reason: "not a channel" };
+  const title = String(chat.title || "your channel");
+  if ((status === "left" || status === "kicked") && settings.channelId === chat.id) {
+    return { action: "removed", channelId: chat.id, title };
+  }
+  if (status !== "administrator") return { action: "ignore", reason: `status ${status}` };
+  if (!operatorIds(env, settings.ownerId).includes(fromId)) return { action: "ignore", reason: "not added by the owner" };
+  const canPost = update?.new_chat_member?.can_post_messages !== false;
+  return { action: "saved", channelId: chat.id, title, canPost };
+}
+__name(decideChannelEvent, "decideChannelEvent");
+var MIN_UTC_OFFSET = -12 * 60;
+var MAX_UTC_OFFSET = 14 * 60;
+function parseUtcOffset(input) {
+  const text = String(input || "").trim().toUpperCase().replace(/^(UTC|GMT)\s*/, "");
+  if (text === "" || text === "0" || text === "Z") return text === "" ? null : 0;
+  let m = text.match(/^([+-]?)(\d{1,2})(?::?(\d{2}))?$/);
+  let minutes;
+  if (m) {
+    minutes = Number(m[2]) * 60 + (m[3] ? Number(m[3]) : 0);
+    if (m[3] && Number(m[3]) >= 60) return null;
+    if (m[1] === "-") minutes = -minutes;
+  } else {
+    m = text.match(/^([+-]?)(\d{1,2})\.(\d+)$/);
+    if (!m) return null;
+    minutes = Math.round(Number(`${m[2]}.${m[3]}`) * 60);
+    if (m[1] === "-") minutes = -minutes;
+  }
+  if (minutes < MIN_UTC_OFFSET || minutes > MAX_UTC_OFFSET || minutes % 15 !== 0) return null;
+  return minutes;
+}
+__name(parseUtcOffset, "parseUtcOffset");
+function formatUtcOffset(minutes) {
+  const sign = minutes < 0 ? "-" : "+";
+  const abs = Math.abs(minutes);
+  const h = Math.floor(abs / 60);
+  const mm = abs % 60;
+  return `UTC${sign}${h}${mm ? ":" + String(mm).padStart(2, "0") : ""}`;
+}
+__name(formatUtcOffset, "formatUtcOffset");
+var WEEKDAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+function scheduleOf(settings) {
+  const offset = typeof settings.utcOffsetMinutes === "number" ? settings.utcOffsetMinutes : DEFAULT_UTC_OFFSET_MINUTES;
+  const hour = typeof settings.hour === "number" && settings.hour >= 0 && settings.hour <= 23 ? settings.hour : DEFAULT_HOUR;
+  const period = settings.period === "twice" || settings.period === "weekly" ? settings.period : "daily";
+  const weekday = typeof settings.weekday === "number" && settings.weekday >= 0 && settings.weekday <= 6 ? settings.weekday : 1;
+  return { offset, hour, period, weekday };
+}
+__name(scheduleOf, "scheduleOf");
+function deliveryHours(settings) {
+  const { hour, period } = scheduleOf(settings);
+  return period === "twice" ? [hour, (hour + 12) % 24].sort((a, b) => a - b) : [hour];
+}
+__name(deliveryHours, "deliveryHours");
+function localParts(nowMs, offsetMinutes) {
+  const local = new Date(nowMs + offsetMinutes * 60 * 1e3);
+  return { date: local.toISOString().slice(0, 10), hour: local.getUTCHours(), minute: local.getUTCMinutes(), weekday: local.getUTCDay() };
+}
+__name(localParts, "localParts");
+function dueSlot(nowMs, settings) {
+  const { offset, period, weekday } = scheduleOf(settings);
+  const local = localParts(nowMs, offset);
+  if (!deliveryHours(settings).includes(local.hour)) return null;
+  if (period === "weekly" && local.weekday !== weekday) return null;
+  return period === "twice" ? `${local.date}@${String(local.hour).padStart(2, "0")}` : local.date;
+}
+__name(dueSlot, "dueSlot");
+function isDue(nowMs, settings, lastSlot) {
+  const slot = dueSlot(nowMs, settings);
+  if (slot === null) return { due: false, localDate: localParts(nowMs, scheduleOf(settings).offset).date };
+  return { due: lastSlot !== slot, localDate: slot };
+}
+__name(isDue, "isDue");
+function isDueHour(nowMs, settings) {
+  return dueSlot(nowMs, settings) !== null;
+}
+__name(isDueHour, "isDueHour");
+
 // config/keywords.ts
 var PRIMARY_KEYWORDS = [
   "radar",
@@ -86,15 +299,11 @@ var LAST_RUN_STATUS_KEY = "last_run_status";
 var COOLDOWN_PREFIX = "cooldown:";
 var COOLDOWN_SECONDS = 30;
 var SCAN_COOLDOWN_SECONDS = 120;
-var MANUAL_MAX_PAPERS = 10;
 var SCHEDULED_MAX_PAPERS = 38;
 var REQUEST_TIMEOUT_MS = 12e3;
-var MANUAL_RUN_BUDGET_MS = 28e3;
-var MAX_SCORED_PAPERS = 400;
 var ARXIV_PAGE_SIZE = 100;
 var ARXIV_MAX_PAGES = 5;
 var ARXIV_POLITE_DELAY_MS = 3e3;
-var IEEE_ROWS = 100;
 var REVIEW_KEY = "last_review";
 var RUN_LOG_PREFIX = "runlog:";
 var RUN_LOG_TTL_DAYS = 60;
@@ -105,7 +314,6 @@ var REVIEW_LIST_CAP = 25;
 var ABSTRACT_MAX_CHARS = 3e3;
 var MAX_RETRIES = 2;
 var RETRY_BASE_DELAY_MS = 1e3;
-var SOURCE_DELAY_MS = 2e3;
 
 // src/utils/helpers.ts
 function normalizeTitle(title) {
@@ -118,6 +326,12 @@ function generatePaperId(paper) {
   return `title:${normalizeTitle(paper.title)}`;
 }
 __name(generatePaperId, "generatePaperId");
+async function markPaperSent(env, paperId) {
+  const key = `${KV_KEY_PREFIX}${paperId}`;
+  const ttlSeconds = KV_TTL_DAYS * 24 * 60 * 60;
+  await env.PAPER_KV.put(key, Date.now().toString(), { expirationTtl: ttlSeconds });
+}
+__name(markPaperSent, "markPaperSent");
 async function batchIsPaperSent(env, paperIds) {
   const results = /* @__PURE__ */ new Map();
   if (paperIds.length === 0) return results;
@@ -215,7 +429,7 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 __name(sleep, "sleep");
-function constantTimeEqual(a, b) {
+function constantTimeEqual2(a, b) {
   if (a.length !== b.length) return false;
   let result = 0;
   for (let i = 0; i < a.length; i++) {
@@ -223,13 +437,13 @@ function constantTimeEqual(a, b) {
   }
   return result === 0;
 }
-__name(constantTimeEqual, "constantTimeEqual");
+__name(constantTimeEqual2, "constantTimeEqual");
 var MIN_SECRET_LENGTH = 16;
 function verifyRunToken(request, env) {
   const expected = typeof env?.RUN_TOKEN === "string" ? env.RUN_TOKEN : "";
   if (expected.length < MIN_SECRET_LENGTH) return false;
   const provided = request.headers.get("X-Run-Token") || "";
-  return constantTimeEqual(provided, expected);
+  return constantTimeEqual2(provided, expected);
 }
 __name(verifyRunToken, "verifyRunToken");
 var WEBHOOK_SECRET_LABEL = "papersift-webhook-secret-v1";
@@ -252,7 +466,7 @@ async function verifyWebhookRequest(request, env) {
   const expected = await expectedWebhookSecret(env);
   if (expected.length < MIN_SECRET_LENGTH) return false;
   const provided = request.headers.get("X-Telegram-Bot-Api-Secret-Token") || "";
-  return constantTimeEqual(provided, expected);
+  return constantTimeEqual2(provided, expected);
 }
 __name(verifyWebhookRequest, "verifyWebhookRequest");
 async function checkCooldown(env, userId, cooldownSeconds = COOLDOWN_SECONDS, scope = "") {
@@ -382,572 +596,180 @@ async function fetchWithRetry(url, options, logger, sourceName) {
 }
 __name(fetchWithRetry, "fetchWithRetry");
 
-// src/services/arxiv.ts
-var ARXIV_API_BASE = "https://export.arxiv.org/api/query";
-function buildArxivQuery(keywords, categories, fromDate, toDate) {
-  const parts = [];
-  if (keywords.length > 0) parts.push(`(${keywords.map((k) => `all:"${k}"`).join(" OR ")})`);
-  if (categories.length > 0) parts.push(`(${categories.map((c) => `cat:${c}`).join(" OR ")})`);
-  const combinedQuery = parts.join(" OR ");
-  const from = fromDate.replace(/-/g, "").substring(0, 8);
-  const to = toDate.replace(/-/g, "").substring(0, 8);
-  const dateQuery = `submittedDate:[${from} TO ${to}]`;
-  return `(${combinedQuery}) AND ${dateQuery}`;
-}
-__name(buildArxivQuery, "buildArxivQuery");
-function extractXmlContent(xml, tag) {
-  const regex = new RegExp("<" + tag + "[^>]*>(.*?)</" + tag + ">", "is");
-  const match = xml.match(regex);
-  return match ? match[1].trim() : null;
-}
-__name(extractXmlContent, "extractXmlContent");
-function parseArxivEntry(entryXml) {
-  const title = extractXmlContent(entryXml, "title");
-  const summary = extractXmlContent(entryXml, "summary");
-  const published = extractXmlContent(entryXml, "published");
-  const id = extractXmlContent(entryXml, "id");
-  const journalRef = extractXmlContent(entryXml, "arxiv:journal_ref") || extractXmlContent(entryXml, "journal_ref");
-  const primaryCategory = extractXmlContent(entryXml, "arxiv:primary_category");
-  const categoryMatch = entryXml.match(/<arxiv:primary_category[^>]*term=["']([^"']+)["']/i);
-  const category = categoryMatch ? categoryMatch[1] : void 0;
-  if (!title || !summary || !published || !id) {
-    return null;
-  }
-  if (!summary.trim()) {
-    return null;
-  }
-  const arxivIdMatch = id.match(/arxiv\.org\/abs\/([^\/]+)/);
-  const arxivId = arxivIdMatch ? arxivIdMatch[1] : void 0;
-  const linkRegex = /<link[^>]*href=["']([^"']*)["'][^>]*rel=["']([^"']*)["'][^>]*>/gi;
-  let linkMatch;
-  let pdfUrl = "";
-  let alternateUrl = "";
-  while ((linkMatch = linkRegex.exec(entryXml)) !== null) {
-    const href = linkMatch[1];
-    const rel = linkMatch[2];
-    const typeMatch = entryXml.substring(linkMatch.index).match(/type=["']([^"']*)["']/);
-    const type = typeMatch ? typeMatch[1] : "";
-    if (type === "application/pdf" || rel === "alternate") {
-      if (type === "application/pdf") {
-        pdfUrl = href;
-      } else if (!pdfUrl) {
-        alternateUrl = href;
-      }
-    }
-  }
-  const url = pdfUrl || alternateUrl || id;
-  const authors = [];
-  const authorRegex = /<author[^>]*>[\s\S]*?<name[^>]*>([^<]*)<\/name>/gi;
-  let authorMatch;
-  while ((authorMatch = authorRegex.exec(entryXml)) !== null) {
-    authors.push(authorMatch[1].trim());
-  }
-  const journalName = journalRef || (primaryCategory ? `arXiv: ${primaryCategory}` : "arXiv");
-  const journalUrl = journalRef ? void 0 : `https://arxiv.org/abs/${arxivId}`;
-  const paperData = {
-    title,
-    source: journalName,
-    url,
-    abstract: summary,
-    publishedAt: published,
-    arxivId
-  };
-  return {
-    id: generatePaperId(paperData),
-    title: title.replace(/\s+/g, " ").trim(),
-    source: journalName,
-    url,
-    abstract: summary.replace(/\s+/g, " ").trim(),
-    publishedAt: published,
-    authors,
-    arxivId,
-    category,
-    journal: journalName,
-    journalUrl
-  };
-}
-__name(parseArxivEntry, "parseArxivEntry");
-async function fetchFromArxiv(options, logger, _apiKey) {
-  const papers = [];
-  const errors = [];
-  const query = buildArxivQuery(
-    options.keywords || ALL_KEYWORDS,
-    options.categories || ARXIV_CATEGORIES,
-    options.fromDate,
-    options.toDate
-  );
+// src/services/telegram_api.ts
+var TELEGRAM_API_BASE = "https://api.telegram.org/bot";
+async function callTelegram(token, method, body) {
   try {
-    const contactEmail = logger.env?.CONTACT_EMAIL || "";
-    const userAgent = `paperboy/1.2 (+https://github.com/mmd-kad/Paper-Boy${contactEmail ? `; mailto:${contactEmail}` : ""})`;
-    const seen = /* @__PURE__ */ new Set();
-    const maxPages = options.maxPages ?? logger.arxivPages ?? ARXIV_MAX_PAGES;
-    let totalEntries = 0;
-    for (let page2 = 0; page2 < maxPages; page2++) {
-      if (logger.deadlineAt && Date.now() > logger.deadlineAt) {
-        logger.warn(`arXiv stopped before page ${page2 + 1} \u2014 fetch budget reached`);
-        break;
-      }
-      const start = page2 * ARXIV_PAGE_SIZE;
-      const url = `${ARXIV_API_BASE}?search_query=${encodeURIComponent(query)}&start=${start}&max_results=${ARXIV_PAGE_SIZE}&sortBy=submittedDate&sortOrder=descending`;
-      const response = await fetchWithRetry(url, {
-        headers: { "User-Agent": userAgent }
-      }, logger, `arXiv page ${page2 + 1}`);
-      if (!response) {
-        errors.push(`arXiv page ${page2 + 1} failed after retries`);
-        break;
-      }
-      if (!response.ok) {
-        errors.push(`arXiv API error on page ${page2 + 1}: ${response.status} ${response.statusText}`);
-        break;
-      }
-      const text = await response.text();
-      const entryRegex = /<entry>([\s\S]*?)<\/entry>/gi;
-      let entryMatch;
-      let pageEntries = 0;
-      while ((entryMatch = entryRegex.exec(text)) !== null) {
-        pageEntries++;
-        totalEntries++;
-        try {
-          const paper = parseArxivEntry(entryMatch[1]);
-          if (paper && !seen.has(paper.id)) {
-            seen.add(paper.id);
-            papers.push(paper);
-          }
-        } catch (e) {
-          errors.push(`Failed to parse arXiv entry: ${e}`);
-        }
-      }
-      logger.debug(`arXiv page ${page2 + 1}: ${pageEntries} entries, ${papers.length} papers so far`);
-      if (pageEntries < ARXIV_PAGE_SIZE) break;
-      if (logger.deadlineAt && Date.now() > logger.deadlineAt) {
-        logger.warn(`arXiv stopped at page ${page2 + 1} \u2014 fetch budget reached`);
-        break;
-      }
-      if (page2 < maxPages - 1) await sleep(ARXIV_POLITE_DELAY_MS);
-    }
-    logger.info(`arXiv: ${papers.length} papers from ${totalEntries} entries`);
+    const response = await fetch(`${TELEGRAM_API_BASE}${token}/${method}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body ?? {})
+    });
+    return await response.json();
   } catch (e) {
-    errors.push(`arXiv fetch failed: ${e}`);
-    logger.error(`arXiv fetch error: ${e}`);
+    return { ok: false, description: String(e) };
   }
-  return { source: "arXiv", papers, errors };
 }
-__name(fetchFromArxiv, "fetchFromArxiv");
-
-// src/services/openalex.ts
-var OPENALEX_API_BASE = "https://api.openalex.org/works";
-function buildOpenAlexFilter(keywords, fromDate, toDate) {
-  const terms = keywords.map((k) => k.trim()).filter(Boolean).map((k) => k.includes(" ") ? `"${k}"` : k).join("|");
-  const from = fromDate.substring(0, 10);
-  const to = toDate.substring(0, 10);
-  const dateFilter = `from_publication_date:${from},to_publication_date:${to}`;
-  return `title_and_abstract.search:${terms},${dateFilter}`;
-}
-__name(buildOpenAlexFilter, "buildOpenAlexFilter");
-function parseOpenAlexWork(work) {
-  if (!work.abstract_inverted_index) {
-    return null;
-  }
-  const abstract = reconstructOpenAlexAbstract(work.abstract_inverted_index);
-  if (!abstract.trim()) return null;
-  const url = work.primary_location?.landing_page_url || work.locations.find((l) => l.landing_page_url)?.landing_page_url || `https://doi.org/${work.doi}`;
-  const journalName = work.primary_location?.source?.display_name || work.locations[0]?.source?.display_name || "OpenAlex";
-  const journalUrl = work.primary_location?.source?.display_name ? `https://www.${work.primary_location.source.display_name.toLowerCase().replace(/\s+/g, "").replace(/[^a-z0-9]/g, "")}.com` : void 0;
-  const paperData = {
-    title: work.title,
-    source: journalName,
-    url,
-    abstract,
-    publishedAt: work.publication_date,
-    doi: work.doi || void 0
+__name(callTelegram, "callTelegram");
+async function sendTelegramMessage(token, chatId, text, logger, replyMarkup) {
+  const url = `${TELEGRAM_API_BASE}${token}/sendMessage`;
+  const finalText = truncateForTelegram(text, TELEGRAM_MAX_LENGTH);
+  const payload = {
+    chat_id: chatId,
+    text: finalText,
+    parse_mode: "HTML",
+    link_preview_options: { is_disabled: true }
   };
-  return {
-    id: generatePaperId(paperData),
-    title: work.title,
-    source: journalName,
-    url,
-    abstract,
-    publishedAt: work.publication_date,
-    authors: work.authorships.map((a) => a.author.display_name),
-    doi: work.doi || void 0,
-    journal: journalName,
-    journalUrl
-  };
-}
-__name(parseOpenAlexWork, "parseOpenAlexWork");
-async function fetchFromOpenAlex(options, logger, _apiKey) {
-  const papers = [];
-  const errors = [];
-  const filter = buildOpenAlexFilter(
-    options.keywords || ALL_KEYWORDS,
-    options.fromDate,
-    options.toDate
-  );
-  const contactEmail = logger.env?.CONTACT_EMAIL || "";
-  const mailtoParam = contactEmail ? `&mailto=${encodeURIComponent(contactEmail)}` : "";
-  const url = `${OPENALEX_API_BASE}?filter=${encodeURIComponent(filter)}&per-page=${options.maxResults || 100}&sort=publication_date:desc${mailtoParam}`;
-  logger.debug(`OpenAlex query: ${filter}`);
+  if (replyMarkup) payload.reply_markup = replyMarkup;
   try {
-    const userAgent = `paperboy/1.2 (+https://github.com/mmd-kad/Paper-Boy${contactEmail ? `; mailto:${contactEmail}` : ""})`;
-    const response = await fetchWithRetry(url, {
-      headers: { "User-Agent": userAgent }
-    }, logger, "OpenAlex");
-    if (!response) {
-      throw new Error("OpenAlex fetch failed after retries");
-    }
-    if (!response.ok) {
-      throw new Error(`OpenAlex API error: ${response.status} ${response.statusText}`);
-    }
-    const data = await response.json();
-    logger.debug(`OpenAlex returned ${data.results.length} results`);
-    for (const work of data.results) {
-      try {
-        const paper = parseOpenAlexWork(work);
-        if (paper) {
-          papers.push(paper);
-        }
-      } catch (e) {
-        errors.push(`Failed to parse OpenAlex work: ${e}`);
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+    const result = await response.json();
+    if (!result.ok) {
+      if (result.parameters?.retry_after) {
+        logger.warn(`Rate limited, waiting ${result.parameters.retry_after}s`);
+        await sleep(result.parameters.retry_after * 1e3);
+        return sendTelegramMessage(token, chatId, text, logger);
       }
+      logger.error(`Telegram send failed: ${result.description}`);
+    }
+    return result;
+  } catch (e) {
+    logger.error(`Telegram request error: ${e}`);
+    return { ok: false, description: String(e) };
+  }
+}
+__name(sendTelegramMessage, "sendTelegramMessage");
+async function answerCallbackQuery(env, callbackId, text, logger) {
+  try {
+    await fetch(`${TELEGRAM_API_BASE}${env.TELEGRAM_BOT_TOKEN}/answerCallbackQuery`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ callback_query_id: callbackId, text })
+    });
+  } catch (e) {
+    logger.error(`answerCallbackQuery failed: ${e}`);
+  }
+}
+__name(answerCallbackQuery, "answerCallbackQuery");
+async function editMessage(env, chatId, messageId, html, keyboard, logger) {
+  try {
+    const body = {
+      chat_id: chatId,
+      message_id: messageId,
+      text: html,
+      parse_mode: "HTML",
+      link_preview_options: { is_disabled: true }
+    };
+    if (keyboard) body.reply_markup = keyboard;
+    const response = await fetch(`${TELEGRAM_API_BASE}${env.TELEGRAM_BOT_TOKEN}/editMessageText`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body)
+    });
+    const result = await response.json();
+    if (!result.ok && !String(result.description || "").includes("not modified")) {
+      logger.error(`editMessageText failed: ${result.description}`);
     }
   } catch (e) {
-    errors.push(`OpenAlex fetch failed: ${e}`);
-    logger.error(`OpenAlex fetch error: ${e}`);
+    logger.error(`editMessageText error: ${e}`);
   }
-  return { source: "OpenAlex", papers, errors };
 }
-__name(fetchFromOpenAlex, "fetchFromOpenAlex");
-function reconstructOpenAlexAbstract(invertedIndex) {
-  if (!invertedIndex) return "";
-  const wordPositions = [];
-  for (const [word, positions] of Object.entries(invertedIndex)) {
-    for (const pos of positions) {
-      wordPositions.push([pos, word]);
-    }
-  }
-  wordPositions.sort((a, b) => a[0] - b[0]);
-  return wordPositions.map(([, word]) => word).join(" ");
-}
-__name(reconstructOpenAlexAbstract, "reconstructOpenAlexAbstract");
-
-// src/services/semantic_scholar.ts
-var SEMANTIC_SCHOLAR_API_BASE = "https://api.semanticscholar.org/graph/v1";
-function buildSemanticScholarQuery(keywords, fromDate, toDate) {
-  return keywords.map((k) => `"${k}"`).join(" OR ");
-}
-__name(buildSemanticScholarQuery, "buildSemanticScholarQuery");
-function parseSemanticScholarPaper(paper) {
-  if (!paper.abstract || !paper.abstract.trim()) {
-    return null;
-  }
-  const publishedAt = paper.publicationDate || (paper.year ? `${paper.year}-01-01` : (/* @__PURE__ */ new Date()).toISOString());
-  const url = paper.url || `https://www.semanticscholar.org/paper/${paper.paperId}`;
-  const journalName = paper.venue || "Semantic Scholar";
-  const journalUrl = paper.venue ? `https://www.${paper.venue.toLowerCase().replace(/\s+/g, "").replace(/[^a-z0-9]/g, "")}.com` : void 0;
-  const paperData = {
-    title: paper.title,
-    source: journalName,
-    url,
-    abstract: paper.abstract,
-    publishedAt,
-    doi: paper.externalIds?.DOI,
-    arxivId: paper.externalIds?.ArXiv
-  };
-  return {
-    id: generatePaperId(paperData),
-    title: paper.title,
-    source: journalName,
-    url,
-    abstract: paper.abstract,
-    publishedAt,
-    authors: paper.authors.map((a) => a.name),
-    doi: paper.externalIds?.DOI,
-    arxivId: paper.externalIds?.ArXiv,
-    journal: journalName,
-    journalUrl
-  };
-}
-__name(parseSemanticScholarPaper, "parseSemanticScholarPaper");
-async function fetchFromSemanticScholar(options, logger, apiKey) {
-  const papers = [];
-  const errors = [];
-  if (!apiKey) {
-    logger.warn("Semantic Scholar: no API key provided, skipping");
-    return { source: "Semantic Scholar", papers: [], errors: [], skipped: "no API key" };
-  }
-  const query = buildSemanticScholarQuery(options.keywords || ALL_KEYWORDS, options.fromDate, options.toDate);
-  const fields = "paperId,title,abstract,year,publicationDate,authors,url,venue,externalIds";
-  const url = `${SEMANTIC_SCHOLAR_API_BASE}/paper/search?query=${encodeURIComponent(query)}&limit=${options.maxResults || 100}&fields=${fields}`;
-  logger.debug(`Semantic Scholar query: ${query}`);
-  const contactEmail = logger.env?.CONTACT_EMAIL || "";
-  const userAgent = `paperboy/1.2 (+https://github.com/mmd-kad/Paper-Boy${contactEmail ? `; mailto:${contactEmail}` : ""})`;
-  const headers = {
-    "User-Agent": userAgent,
-    "x-api-key": apiKey
-  };
+__name(editMessage, "editMessage");
+async function sendTelegramDocument(token, chatId, filename, content, caption, mimeType = "application/json") {
   try {
-    const response = await fetchWithRetry(url, { headers }, logger, "Semantic Scholar");
-    if (!response) {
-      throw new Error("Semantic Scholar fetch failed after retries");
-    }
-    if (!response.ok) {
-      throw new Error(`Semantic Scholar API error: ${response.status} ${response.statusText}`);
-    }
-    const data = await response.json();
-    logger.debug(`Semantic Scholar returned ${data.data.length} results`);
-    for (const paper of data.data) {
-      try {
-        const parsed = parseSemanticScholarPaper(paper);
-        if (parsed) {
-          const paperDate = new Date(parsed.publishedAt);
-          const fromDate = new Date(options.fromDate);
-          const toDate = new Date(options.toDate);
-          if (paperDate >= fromDate && paperDate <= toDate) {
-            papers.push(parsed);
-          }
-        }
-      } catch (e) {
-        errors.push(`Failed to parse Semantic Scholar paper: ${e}`);
-      }
-    }
+    const form = new FormData();
+    form.append("chat_id", String(chatId));
+    form.append("caption", caption.slice(0, 1024));
+    form.append("parse_mode", "HTML");
+    form.append("document", new Blob([content], { type: mimeType }), filename);
+    const response = await fetch(`${TELEGRAM_API_BASE}${token}/sendDocument`, { method: "POST", body: form });
+    const result = await response.json().catch(() => null);
+    if (result?.ok) return { ok: true };
+    return { ok: false, description: String(result?.description || `HTTP ${response.status}`).slice(0, 200) };
   } catch (e) {
-    errors.push(`Semantic Scholar fetch failed: ${e}`);
-    logger.error(`Semantic Scholar fetch error: ${e}`);
+    return { ok: false, description: "network error" };
   }
-  return { source: "Semantic Scholar", papers, errors };
 }
-__name(fetchFromSemanticScholar, "fetchFromSemanticScholar");
-
-// src/services/crossref.ts
-var CROSSREF_API_BASE = "https://api.crossref.org/works";
-function parseDate(dateObj) {
-  if (!dateObj || !dateObj["date-parts"] || dateObj["date-parts"].length === 0 || dateObj["date-parts"][0].length === 0) {
-    return (/* @__PURE__ */ new Date()).toISOString();
-  }
-  const [year, month = 1, day = 1] = dateObj["date-parts"][0];
-  return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
-}
-__name(parseDate, "parseDate");
-function buildCrossrefQuery(keywords, fromDate, toDate) {
-  const query = keywords.join(" OR ");
-  return query;
-}
-__name(buildCrossrefQuery, "buildCrossrefQuery");
-function decodeHtmlEntities(str) {
-  return str.replace(/&#(\d+);/g, (_, dec) => String.fromCharCode(parseInt(dec, 10))).replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCharCode(parseInt(hex, 16))).replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/"/g, '"').replace(/&apos;/g, "'").replace(/&nbsp;/g, " ").replace(/&rsquo;/g, "'").replace(/&lsquo;/g, "'").replace(/&rdquo;/g, '"').replace(/&ldquo;/g, '"').replace(/&ndash;/g, "\u2013").replace(/&mdash;/g, "\u2014").replace(/&bull;/g, "\u2022").replace(/&hellip;/g, "\u2026").replace(/&copy;/g, "\xA9").replace(/&reg;/g, "\xAE").replace(/&trade;/g, "\u2122");
-}
-__name(decodeHtmlEntities, "decodeHtmlEntities");
-function parseCrossrefWork(work) {
-  if (!work.abstract || !work.abstract.trim()) {
+__name(sendTelegramDocument, "sendTelegramDocument");
+async function downloadTelegramFileText(token, fileId) {
+  try {
+    const info = await callTelegram(token, "getFile", { file_id: fileId });
+    if (!info?.ok || !info.result?.file_path) return null;
+    const res = await fetch(`https://api.telegram.org/file/bot${token}/${info.result.file_path}`);
+    if (!res.ok) return null;
+    return await res.text();
+  } catch {
     return null;
   }
-  let abstract = decodeHtmlEntities(work.abstract);
-  abstract = decodeHtmlEntities(abstract);
-  abstract = abstract.replace(/<[^>]*>/g, " ");
-  abstract = abstract.replace(/\s+/g, " ").trim();
-  if (!abstract) return null;
-  if (!work.title || work.title.length === 0) {
-    return null;
-  }
-  const publishedAt = parseDate(work.published || work["published-online"] || work["published-print"]);
-  const url = work.URL || `https://doi.org/${work.DOI}`;
-  const journalName = work["container-title"]?.[0] || "Crossref";
-  const journalUrl = work.publisher ? `https://www.${work.publisher.toLowerCase().replace(/\s+/g, "").replace(/[^a-z0-9]/g, "")}.com` : void 0;
-  const paperData = {
-    title: work.title[0] || "",
-    source: journalName,
-    url,
-    abstract,
-    publishedAt,
-    doi: work.DOI
-  };
-  return {
-    id: generatePaperId(paperData),
-    title: work.title[0] || "",
-    source: journalName,
-    url,
-    abstract,
-    publishedAt,
-    authors: work.author?.map((a) => `${a.given} ${a.family}`.trim()) || [],
-    doi: work.DOI,
-    journal: journalName,
-    journalUrl
-  };
 }
-__name(parseCrossrefWork, "parseCrossrefWork");
-async function fetchFromCrossref(options, logger, _apiKey) {
-  const papers = [];
-  const errors = [];
-  const query = buildCrossrefQuery(options.keywords || ALL_KEYWORDS, options.fromDate, options.toDate);
-  const from = options.fromDate.substring(0, 10);
-  const to = options.toDate.substring(0, 10);
-  const contactEmail = logger.env?.CONTACT_EMAIL || "";
-  const mailtoParam = contactEmail ? `&mailto=${encodeURIComponent(contactEmail)}` : "";
-  const url = `${CROSSREF_API_BASE}?query=${encodeURIComponent(query)}&filter=from-pub-date:${from},until-pub-date:${to}&rows=${options.maxResults || 100}&sort=published&order=desc${mailtoParam}`;
-  logger.debug(`Crossref query: ${query}`);
-  try {
-    const userAgent = `paperboy/1.2 (+https://github.com/mmd-kad/Paper-Boy${contactEmail ? `; mailto:${contactEmail}` : ""})`;
-    const response = await fetchWithRetry(url, {
-      headers: {
-        "User-Agent": userAgent,
-        "Accept": "application/json"
-      }
-    }, logger, "Crossref");
-    if (!response) {
-      throw new Error("Crossref fetch failed after retries");
-    }
-    if (!response.ok) {
-      throw new Error(`Crossref API error: ${response.status} ${response.statusText}`);
-    }
-    const data = await response.json();
-    logger.debug(`Crossref returned ${data.message.items.length} results`);
-    for (const work of data.message.items) {
-      try {
-        const paper = parseCrossrefWork(work);
-        if (paper) {
-          papers.push(paper);
-        }
-      } catch (e) {
-        errors.push(`Failed to parse Crossref work: ${e}`);
-      }
-    }
-  } catch (e) {
-    errors.push(`Crossref fetch failed: ${e}`);
-    logger.error(`Crossref fetch error: ${e}`);
-  }
-  return { source: "Crossref", papers, errors };
-}
-__name(fetchFromCrossref, "fetchFromCrossref");
+__name(downloadTelegramFileText, "downloadTelegramFileText");
 
-// src/services/ieee.ts
-var IEEE_API_BASE = "https://ieeexplore.ieee.org/rest/search";
-function decodeHtmlEntities2(str) {
-  return str.replace(/&#(\d+);/g, (_, dec) => String.fromCharCode(parseInt(dec, 10))).replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCharCode(parseInt(hex, 16))).replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&nbsp;/g, " ").replace(/&rsquo;/g, "'").replace(/&lsquo;/g, "'").replace(/&rdquo;/g, '"').replace(/&ldquo;/g, '"').replace(/&ndash;/g, "\u2013").replace(/&mdash;/g, "\u2014").replace(/&bull;/g, "\u2022").replace(/&hellip;/g, "\u2026");
-}
-__name(decodeHtmlEntities2, "decodeHtmlEntities");
-function cleanIeeeAbstract(raw) {
-  let s = decodeHtmlEntities2(raw || "");
-  s = decodeHtmlEntities2(s);
-  s = s.replace(/<[^>]*>/g, " ");
-  return s.replace(/\s+/g, " ").trim();
-}
-__name(cleanIeeeAbstract, "cleanIeeeAbstract");
-function bestIeeeDate(rec) {
-  const fromObj = /* @__PURE__ */ __name((d) => {
-    if (!d) return null;
-    const year = String(d.year ?? (d.display_date ? String(d.display_date).slice(0, 4) : ""));
-    if (!/^\d{4}$/.test(year)) return null;
-    const month = d.month != null ? String(d.month).padStart(2, "0") : "01";
-    const day = d.day != null ? String(d.day).padStart(2, "0") : "01";
-    return `${year}-${month}-${day}`;
-  }, "fromObj");
-  return fromObj(rec["publication-date"]) || fromObj(rec["cover-date"]) || (rec["publication-year"] != null ? `${rec["publication-year"]}-01-01` : null);
-}
-__name(bestIeeeDate, "bestIeeeDate");
-function parseIeeeRecord(rec) {
-  const title = Array.isArray(rec.title) ? rec.title[0] : rec.title || rec["document-title"] || "";
-  if (!title || !title.trim()) return null;
-  const abstractRaw = Array.isArray(rec.abstract) ? rec.abstract.join(" ") : rec.abstract || rec["abstract-text"] || "";
-  const abstract = cleanIeeeAbstract(abstractRaw);
-  if (!abstract) return null;
-  const publishedAt = bestIeeeDate(rec) || (/* @__PURE__ */ new Date()).toISOString();
-  const doiRaw = rec.doi;
-  const doi = typeof doiRaw === "string" ? doiRaw : doiRaw?.id || doiRaw?.display;
-  const docNumber = rec["document-number"];
-  const venue = rec["publication-venue"] || "IEEE";
-  const url = docNumber ? `https://ieeexplore.ieee.org/document/${docNumber}` : doi ? `https://doi.org/${doi}` : `https://ieeexplore.ieee.org/search?queryText=${encodeURIComponent(title)}`;
-  const authors = rec.authors ? rec.authors.map((a) => a.display_name || `${a.given_name || ""} ${a.surname || ""}`.trim()).filter(Boolean) : [];
-  const paperData = {
-    title,
-    source: venue,
-    url,
-    abstract,
-    publishedAt,
-    doi
-  };
-  return {
-    id: generatePaperId(paperData),
-    title,
-    source: venue,
-    url,
-    abstract,
-    publishedAt,
-    authors,
-    doi,
-    journal: venue
-  };
-}
-__name(parseIeeeRecord, "parseIeeeRecord");
-function buildIeeeQueryText(keywords) {
-  return keywords.map((k) => `"${k.replace(/"/g, "")}"`).join(" OR ");
-}
-__name(buildIeeeQueryText, "buildIeeeQueryText");
-async function fetchFromIEEE(options, logger, apiKey) {
-  const papers = [];
-  const errors = [];
-  if (!apiKey) {
-    logger.warn("IEEE Xplore: no API key provided, skipping");
-    return { source: "IEEE", papers: [], errors: [], skipped: "no API key" };
-  }
-  const queryText = buildIeeeQueryText(options.keywords || ALL_KEYWORDS);
-  const params = new URLSearchParams();
-  params.set("querytext", queryText);
-  params.set("searchMatch", "partial");
-  params.set("rows", String(options.maxResults || IEEE_ROWS));
-  params.set("returnType", "SEARCH");
-  params.set("highlight", "false");
-  const url = `${IEEE_API_BASE}?${params.toString()}`;
-  logger.debug(`IEEE query: ${queryText}`);
-  try {
-    const contactEmail = logger.env?.CONTACT_EMAIL || "";
-    const userAgent = `paperboy/1.2 (+https://github.com/mmd-kad/Paper-Boy${contactEmail ? `; mailto:${contactEmail}` : ""})`;
-    const response = await fetchWithRetry(
-      url,
-      {
-        headers: {
-          "User-Agent": userAgent,
-          "x-api-key": apiKey,
-          Accept: "application/json"
-        }
+// src/brand.ts
+var BOT_NAME = "Paperboy";
+
+// package.json
+var package_default = {
+  name: "paperboy",
+  version: "1.4.1",
+  description: "Self-hosted Telegram paper digest: fetches new papers, filters them with an editable relevance taxonomy, sends the relevant ones to your chat or channel. Runs on Cloudflare Workers (free plan).",
+  main: "src/index.ts",
+  scripts: {
+    dev: "wrangler dev --test-scheduled",
+    deploy: "wrangler deploy",
+    "deploy:dry": "wrangler deploy --dry-run",
+    tail: "wrangler tail",
+    "kv:create": "wrangler kv namespace create PAPER_KV",
+    "kv:create:preview": "wrangler kv namespace create PAPER_KV --preview",
+    "secret:bot": "wrangler secret put TELEGRAM_BOT_TOKEN",
+    test: "vitest run --passWithNoTests",
+    typecheck: "tsc --noEmit",
+    "release:bundle": "node scripts/release-bundle.mjs"
+  },
+  keywords: [
+    "cloudflare-workers",
+    "telegram-bot",
+    "arxiv",
+    "crossref",
+    "semantic-scholar",
+    "research-papers",
+    "paper-digest"
+  ],
+  author: "mmd-kad",
+  license: "MIT",
+  private: true,
+  devDependencies: {
+    "@cloudflare/workers-types": "^5.20261103.1",
+    typescript: "^5.6.0",
+    vitest: "^2.1.0",
+    wrangler: "^4.157.0"
+  },
+  engines: {
+    node: ">=18"
+  },
+  cloudflare: {
+    bindings: {
+      PAPER_KV: {
+        description: "Storage for the bot's settings, topic list, run history and votes. Created automatically."
       },
-      logger,
-      "IEEE"
-    );
-    if (!response) {
-      throw new Error("IEEE fetch failed after retries");
-    }
-    if (!response.ok) {
-      let detail = "";
-      try {
-        detail = (await response.text()).slice(0, 200);
-      } catch {
-      }
-      throw new Error(`IEEE API error: ${response.status} ${response.statusText}${detail ? " " + detail : ""}`.trim());
-    }
-    const data = await response.json();
-    logger.debug(`IEEE returned ${data.records?.length ?? 0} of ${data.totalRecords ?? "?"} records`);
-    for (const record of data.records || []) {
-      try {
-        const paper = parseIeeeRecord(record);
-        if (paper) {
-          const paperDate = new Date(paper.publishedAt);
-          const from = new Date(options.fromDate);
-          const to = new Date(options.toDate);
-          if (paperDate >= from && paperDate <= to) {
-            papers.push(paper);
-          }
-        }
-      } catch (e) {
-        errors.push(`Failed to parse IEEE record: ${e}`);
+      TELEGRAM_BOT_TOKEN: {
+        description: "From @BotFather: send /newbot, then copy the token it gives you."
+      },
+      OWNER_ID: {
+        description: "Your Telegram numeric user ID. Open @userinfobot in Telegram, send /start, copy the Id number. Only this account can use the bot."
+      },
+      LOG_LEVEL: {
+        description: "Log detail: debug, info, warn or error. Leave as info."
       }
     }
-  } catch (e) {
-    errors.push(`IEEE fetch failed: ${e}`);
-    logger.error(`IEEE fetch error: ${e}`);
   }
-  return { source: "IEEE", papers, errors };
-}
-__name(fetchFromIEEE, "fetchFromIEEE");
+};
+
+// src/version.ts
+var VERSION = package_default.version;
 
 // config/taxonomy.ts
 var TAXONOMY_KEY = "config:topics";
@@ -1348,858 +1170,6 @@ function anchorTermCount(t) {
   return Object.values(t.sections).filter((s) => s.role === "anchor" || s.role === "keyword").reduce((sum, s) => sum + s.terms.length, 0);
 }
 __name(anchorTermCount, "anchorTermCount");
-
-// config/presets.ts
-var RF_CATEGORY_POLICY = {
-  priority: ["eess.sp", "eess.iv", "cs.it"],
-  conditional: [
-    "cs.lg",
-    "cs.ai",
-    "physics.app-ph",
-    "physics.optics",
-    "physics.comp-ph",
-    "math.na",
-    "eess.sy",
-    "physics.ins-det",
-    "physics.acc-ph"
-  ]
-};
-var ML_TAXONOMY = `# Machine learning relevance taxonomy
-# Lines starting with # are comments. Blank lines are ignored.
-# Section headers are in [brackets]; one term per line.
-#
-# include.*             specific anchors (a match makes the paper relevant on its own)
-# include.weak_anchor   ambiguous across fields; only counts with a context term present
-# include.conditional   application areas; never enough on their own
-# context.ml            the words that legitimise a weak anchor
-# exclude.hard_title    reject if found in the title
-# exclude.soft_abstract penalty if found in the abstract
-# exclude.titles        reject if the title contains this text
-
-[include.keywords]
-# Your own keywords, one per line. Always searched first; a paper that mentions
-# one of them in its title or abstract is delivered. Empty by default.
-
-[include.ml_core]
-machine learning
-deep learning
-neural network
-deep neural network
-reinforcement learning
-representation learning
-self-supervised learning
-contrastive learning
-large language model
-llm
-diffusion model
-generative model
-graph neural network
-federated learning
-meta-learning
-few-shot learning
-transfer learning
-domain adaptation
-continual learning
-variational autoencoder
-generative adversarial network
-knowledge distillation
-in-context learning
-vision transformer
-foundation model
-
-[include.ml_methods]
-stochastic gradient descent
-gradient descent
-backpropagation
-attention mechanism
-mixture of experts
-fine-tuning
-instruction tuning
-reinforcement learning from human feedback
-policy gradient
-q-learning
-bayesian optimization
-gaussian process
-kernel method
-support vector machine
-random forest
-gradient boosting
-dimensionality reduction
-hyperparameter optimization
-neural architecture search
-model compression
-quantization aware training
-pruning neural network
-
-[include.ml_theory]
-generalization bound
-pac learning
-sample complexity
-statistical learning theory
-neural tangent kernel
-implicit regularization
-optimization landscape
-convergence analysis of sgd
-double descent
-scaling law
-
-[include.weak_anchor]
-transformer
-embedding
-pretraining
-classification
-regression
-clustering
-benchmark
-dataset
-optimization
-inference
-agent
-alignment
-
-[include.conditional]
-computer vision
-natural language processing
-speech recognition
-robotics
-recommender system
-time series forecasting
-medical imaging
-autonomous driving
-drug discovery
-anomaly detection
-
-[context.ml]
-learning
-learned
-neural
-network
-model
-training
-trained
-supervised
-unsupervised
-gradient
-loss function
-deep
-language model
-
-[exclude.hard_title]
-power transformer
-distribution transformer
-erratum
-corrigendum
-retraction
-
-[exclude.soft_abstract]
-# Empty by default.
-
-[exclude.titles]
-# Title fragments that must always be rejected, regardless of score.
-`;
-var BIOMEDICAL_TAXONOMY = `# Biomedical engineering relevance taxonomy
-# Lines starting with # are comments. Blank lines are ignored.
-# Section headers are in [brackets]; one term per line.
-#
-# include.*             specific anchors (a match makes the paper relevant on its own)
-# include.weak_anchor   ambiguous across fields; only counts with a context term present
-# include.conditional   methods; never enough on their own
-# context.bio           the words that legitimise a weak anchor
-# exclude.hard_title    reject if found in the title
-# exclude.soft_abstract penalty if found in the abstract
-# exclude.titles        reject if the title contains this text
-
-[include.keywords]
-# Your own keywords, one per line. Always searched first; a paper that mentions
-# one of them in its title or abstract is delivered. Empty by default.
-
-[include.biomed_core]
-biomedical engineering
-biomedical signal
-biomedical imaging
-medical imaging
-medical device
-biosensor
-wearable sensor
-physiological signal
-electrocardiogram
-ecg
-electroencephalography
-eeg
-electromyography
-emg
-photoplethysmography
-ppg
-magnetic resonance imaging
-mri
-computed tomography
-ultrasound imaging
-positron emission tomography
-optical coherence tomography
-brain-computer interface
-neural interface
-prosthesis
-implantable device
-
-[include.biomed_applications]
-tissue engineering
-biomaterial
-drug delivery
-medical image segmentation
-computer-aided diagnosis
-digital pathology
-radiology
-cardiac imaging
-neuroimaging
-rehabilitation engineering
-surgical robot
-point-of-care diagnostics
-lab-on-a-chip
-microfluidic device
-blood pressure estimation
-heart rate monitoring
-sleep staging
-seizure detection
-glucose monitoring
-cancer detection
-
-[include.weak_anchor]
-segmentation
-sensor
-imaging
-implant
-monitoring
-diagnosis
-detection
-signal processing
-wearable
-tissue
-
-[include.conditional]
-machine learning
-deep learning
-neural network
-artificial intelligence
-convolutional neural network
-transformer
-federated learning
-explainable ai
-
-[context.bio]
-patient
-clinical
-medical
-biomedical
-physiological
-health
-disease
-tissue
-cell
-brain
-heart
-cardiac
-blood
-hospital
-in vivo
-in vitro
-
-[exclude.hard_title]
-erratum
-corrigendum
-retraction
-study protocol
-
-[exclude.soft_abstract]
-# Empty by default.
-
-[exclude.titles]
-# Title fragments that must always be rejected, regardless of score.
-`;
-var BLANK_TAXONOMY = `# Paperboy relevance taxonomy (blank)
-# No topics yet. Pick a preset with /settings, or fill this file in and send it
-# back to the bot as a .txt (/export gives you the current file).
-#
-# Lines starting with # are comments. Section headers are in [brackets];
-# one term per line.
-#
-# include.keywords      YOUR keywords: always searched; one match in title/abstract delivers
-# include.<name>        specific anchors (a match makes the paper relevant on its own).
-#                       A section whose name ends in _core also earns a bonus.
-# include.weak_anchor   ambiguous across fields; only counts with a context term present
-# include.conditional   generic methods; never enough on their own
-# context.<name>        the words that legitimise a weak anchor
-# exclude.hard_title    reject if found in the title
-# exclude.soft_abstract penalty if found in the abstract
-# exclude.titles        reject if the title contains this text
-
-[include.keywords]
-# The simplest start: list your keywords here, one per line, e.g.
-#   graph neural network
-#   protein folding
-# A paper that mentions one of them in its title or abstract is delivered.
-
-[include.core]
-
-[include.weak_anchor]
-
-[include.conditional]
-
-[context.field]
-
-[search.extra]
-# Extra words used only to find papers; a match alone does not make a paper relevant.
-
-[exclude.hard_title]
-
-[exclude.soft_abstract]
-
-[exclude.titles]
-`;
-var PRESETS = {
-  rf: {
-    id: "rf",
-    name: "RF / microwave / radar",
-    description: "Radar, antennas, RF circuits and electromagnetics",
-    text: DEFAULT_TAXONOMY,
-    arxivCategories: ARXIV_CATEGORIES,
-    categoryPolicy: RF_CATEGORY_POLICY
-  },
-  ml: {
-    id: "ml",
-    name: "Machine learning",
-    description: "Deep learning, LLMs, RL, learning theory",
-    text: ML_TAXONOMY,
-    arxivCategories: ["cs.LG", "stat.ML"],
-    categoryPolicy: {
-      priority: ["cs.lg", "stat.ml", "cs.ai", "cs.cv", "cs.cl", "cs.ne"],
-      conditional: ["cs.ro", "cs.ir", "eess.sp", "eess.iv", "math.oc", "cs.ma"]
-    }
-  },
-  biomedical: {
-    id: "biomedical",
-    name: "Biomedical engineering",
-    description: "Medical imaging, biosignals, devices, biosensors",
-    text: BIOMEDICAL_TAXONOMY,
-    arxivCategories: ["physics.med-ph", "q-bio.QM", "q-bio.TO", "eess.IV"],
-    categoryPolicy: {
-      priority: ["physics.med-ph", "q-bio.qm", "q-bio.to", "q-bio.nc", "q-bio.bm", "eess.iv", "eess.sp"],
-      conditional: ["cs.lg", "cs.cv", "cs.ai", "physics.bio-ph", "q-bio.gn", "cs.ro"]
-    }
-  },
-  blank: {
-    id: "blank",
-    name: "Blank",
-    description: "Start empty and import your own topic file",
-    text: BLANK_TAXONOMY,
-    arxivCategories: [],
-    categoryPolicy: null
-  }
-};
-var PRESET_IDS = ["rf", "ml", "biomedical", "blank"];
-function isPresetId(value) {
-  return PRESET_IDS.includes(value);
-}
-__name(isPresetId, "isPresetId");
-function categoryPolicyFor(field) {
-  if (!field || field === "rf") return RF_CATEGORY_POLICY;
-  if (field === "custom") return null;
-  return PRESETS[field].categoryPolicy;
-}
-__name(categoryPolicyFor, "categoryPolicyFor");
-
-// src/services/query.ts
-var MAX_QUERY_KEYWORDS = 20;
-var MAX_QUERY_CHUNKS_PER_RUN = 3;
-var QUERY_STATE_KEY = "query:state";
-function clean(term) {
-  return term.trim().replace(/\s+/g, " ");
-}
-__name(clean, "clean");
-function pushUnique(list, seen, term) {
-  const t = clean(term);
-  if (t.length < 2 || seen.has(t)) return;
-  seen.add(t);
-  list.push(t);
-}
-__name(pushUnique, "pushUnique");
-function searchUniverse(taxonomy) {
-  const sections = Object.values(taxonomy.sections);
-  const out = [];
-  const seen = /* @__PURE__ */ new Set();
-  for (const role of ["keyword", "anchor", "weak_anchor", "search"]) {
-    for (const s of sections.filter((x) => x.role === role)) for (const term of s.terms) pushUnique(out, seen, term);
-  }
-  return out;
-}
-__name(searchUniverse, "searchUniverse");
-function sectionHeads(taxonomy) {
-  const lists = Object.values(taxonomy.sections).filter((s) => s.role === "anchor" || s.role === "search").map((s) => s.terms.map(clean));
-  const out = [];
-  const seen = /* @__PURE__ */ new Set();
-  const longest = Math.max(0, ...lists.map((l) => l.length));
-  for (let i = 0; i < longest; i++) for (const l of lists) if (l[i]) pushUnique(out, seen, l[i]);
-  return out;
-}
-__name(sectionHeads, "sectionHeads");
-function chunkTerms(terms, size = MAX_QUERY_KEYWORDS) {
-  const chunks = [];
-  for (let i = 0; i < terms.length; i += size) chunks.push(terms.slice(i, i + size));
-  return chunks;
-}
-__name(chunkTerms, "chunkTerms");
-function categoriesFor(field) {
-  if (!field || field === "rf") return PRESETS.rf.arxivCategories;
-  if (field === "custom" || field === "blank") return [];
-  return PRESETS[field].arxivCategories;
-}
-__name(categoriesFor, "categoriesFor");
-function buildFetchPlan(taxonomy, field, state = null, maxChunks = MAX_QUERY_CHUNKS_PER_RUN) {
-  const universe = searchUniverse(taxonomy);
-  const categories = categoriesFor(field);
-  const known = new Set(state?.known ?? universe);
-  const all = chunkTerms(universe);
-  if (all.length <= maxChunks) {
-    return {
-      chunks: all,
-      categories,
-      keywords: universe,
-      totalTerms: universe.length,
-      cycleRuns: 1,
-      nextState: { cursor: 0, known: universe }
-    };
-  }
-  const priority = [];
-  const seen = /* @__PURE__ */ new Set();
-  const keywordTerms = Object.values(taxonomy.sections).filter((s) => s.role === "keyword").flatMap((s) => s.terms);
-  for (const t of keywordTerms) if (priority.length < MAX_QUERY_KEYWORDS) pushUnique(priority, seen, t);
-  for (const t of universe) if (priority.length < MAX_QUERY_KEYWORDS && !known.has(t)) pushUnique(priority, seen, t);
-  for (const t of sectionHeads(taxonomy)) if (priority.length < MAX_QUERY_KEYWORDS) pushUnique(priority, seen, t);
-  const rest = universe.filter((t) => !seen.has(t));
-  const restChunks = chunkTerms(rest);
-  const perRun = Math.max(1, maxChunks - 1);
-  const start = restChunks.length ? ((state?.cursor ?? 0) % restChunks.length + restChunks.length) % restChunks.length : 0;
-  const rotating = [];
-  for (let i = 0; i < Math.min(perRun, restChunks.length); i++) rotating.push(restChunks[(start + i) % restChunks.length]);
-  const chunks = [priority, ...rotating].filter((c) => c.length > 0);
-  return {
-    chunks,
-    categories,
-    keywords: chunks.flat(),
-    totalTerms: universe.length,
-    cycleRuns: Math.max(1, Math.ceil(restChunks.length / perRun)),
-    nextState: { cursor: restChunks.length ? (start + perRun) % restChunks.length : 0, known: universe }
-  };
-}
-__name(buildFetchPlan, "buildFetchPlan");
-async function loadQueryState(env) {
-  const raw = await env.PAPER_KV.get(QUERY_STATE_KEY);
-  if (!raw) return null;
-  try {
-    const s = JSON.parse(raw);
-    if (s && typeof s.cursor === "number" && Array.isArray(s.known)) return s;
-  } catch {
-  }
-  return null;
-}
-__name(loadQueryState, "loadQueryState");
-async function saveQueryState(env, state) {
-  await env.PAPER_KV.put(QUERY_STATE_KEY, JSON.stringify(state));
-}
-__name(saveQueryState, "saveQueryState");
-function describeCoverage(plan) {
-  if (plan.totalTerms === 0) return "No search terms yet.";
-  if (plan.cycleRuns <= 1) return `All ${plan.totalTerms} terms are searched on every run.`;
-  return `${plan.totalTerms} terms: your keywords, new terms and each section's first terms are searched every run; the rest rotate, so every term is searched at least once every ${plan.cycleRuns} runs.`;
-}
-__name(describeCoverage, "describeCoverage");
-
-// src/services/settings.ts
-var SETTINGS_KEY = "config:settings";
-var CLAIM_KEY = "setup:claim";
-var ORIGIN_KEY = "setup:origin";
-var SCHEDULE_GUARD_KEY = "schedule:last_local_date";
-var CLAIM_TTL_SECONDS = 3600;
-var DEFAULT_UTC_OFFSET_MINUTES = 0;
-var DEFAULT_HOUR = 6;
-async function loadSettings(env) {
-  const raw = await env.PAPER_KV.get(SETTINGS_KEY);
-  if (!raw) return {};
-  try {
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === "object" ? parsed : {};
-  } catch {
-    return {};
-  }
-}
-__name(loadSettings, "loadSettings");
-async function saveSettings(env, settings) {
-  const next = { ...settings, updatedAt: (/* @__PURE__ */ new Date()).toISOString() };
-  await env.PAPER_KV.put(SETTINGS_KEY, JSON.stringify(next));
-  return next;
-}
-__name(saveSettings, "saveSettings");
-async function updateSettings(env, patch) {
-  const current = await loadSettings(env);
-  const next = { ...current, ...patch };
-  for (const key of Object.keys(patch)) {
-    if (patch[key] === void 0) delete next[key];
-  }
-  return saveSettings(env, next);
-}
-__name(updateSettings, "updateSettings");
-function parseAuthorizedUserIds(raw) {
-  return String(raw || "").split(",").map((s) => s.trim()).filter((s) => /^\d+$/.test(s)).map(Number);
-}
-__name(parseAuthorizedUserIds, "parseAuthorizedUserIds");
-function envOwnerId(env) {
-  const raw = String(env.OWNER_ID ?? "").trim();
-  if (!/^\d{1,16}$/.test(raw)) return void 0;
-  const id = Number(raw);
-  return Number.isSafeInteger(id) && id > 0 ? id : void 0;
-}
-__name(envOwnerId, "envOwnerId");
-function operatorIds(env, ownerId) {
-  const ids = parseAuthorizedUserIds(env.AUTHORIZED_USER_IDS);
-  const locked = envOwnerId(env);
-  const owner = locked ?? ownerId;
-  if (typeof owner === "number" && Number.isSafeInteger(owner) && owner > 0) {
-    const at = ids.indexOf(owner);
-    if (at !== -1) ids.splice(at, 1);
-    ids.unshift(owner);
-  }
-  return ids;
-}
-__name(operatorIds, "operatorIds");
-function hasOwner(env, settings) {
-  return operatorIds(env, settings.ownerId).length > 0;
-}
-__name(hasOwner, "hasOwner");
-function constantTimeEqual2(a, b) {
-  if (a.length !== b.length) return false;
-  let result = 0;
-  for (let i = 0; i < a.length; i++) result |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return result === 0;
-}
-__name(constantTimeEqual2, "constantTimeEqual");
-function randomClaimCode() {
-  const bytes = new Uint8Array(18);
-  crypto.getRandomValues(bytes);
-  let binary = "";
-  for (const b of bytes) binary += String.fromCharCode(b);
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
-__name(randomClaimCode, "randomClaimCode");
-async function getOrCreateClaimCode(env, now = Date.now()) {
-  const raw = await env.PAPER_KV.get(CLAIM_KEY);
-  if (raw) {
-    try {
-      const record2 = JSON.parse(raw);
-      if (record2.code && record2.expiresAt - now > 5 * 60 * 1e3) return record2;
-    } catch {
-    }
-  }
-  const record = { code: randomClaimCode(), expiresAt: now + CLAIM_TTL_SECONDS * 1e3 };
-  await env.PAPER_KV.put(CLAIM_KEY, JSON.stringify(record), { expirationTtl: CLAIM_TTL_SECONDS });
-  return record;
-}
-__name(getOrCreateClaimCode, "getOrCreateClaimCode");
-async function redeemClaim(env, userId, code, now = Date.now()) {
-  const settings = await loadSettings(env);
-  if (hasOwner(env, settings)) return { ok: false, reason: "already_owned" };
-  if (!Number.isSafeInteger(userId) || userId <= 0) return { ok: false, reason: "invalid" };
-  const raw = await env.PAPER_KV.get(CLAIM_KEY);
-  if (!raw) return { ok: false, reason: "invalid" };
-  let record;
-  try {
-    record = JSON.parse(raw);
-  } catch {
-    return { ok: false, reason: "invalid" };
-  }
-  if (!record.code || !constantTimeEqual2(String(code || ""), record.code)) return { ok: false, reason: "invalid" };
-  if (record.expiresAt <= now) {
-    await env.PAPER_KV.delete(CLAIM_KEY);
-    return { ok: false, reason: "expired" };
-  }
-  await env.PAPER_KV.delete(CLAIM_KEY);
-  const saved = await saveSettings(env, { ...settings, ownerId: userId, onboarded: false });
-  return { ok: true, settings: saved };
-}
-__name(redeemClaim, "redeemClaim");
-function legacyChannel(env) {
-  const value = String(env.TELEGRAM_CHANNEL_ID || "").trim();
-  return /^-100\d+$/.test(value) || /^@\w{4,}$/.test(value) ? value : null;
-}
-__name(legacyChannel, "legacyChannel");
-function resolveDeliveryTarget(settings, env) {
-  const ownerChat = operatorIds(env, settings.ownerId)[0];
-  const channel = settings.channelId ?? legacyChannel(env);
-  if (settings.delivery === "chat") {
-    return ownerChat !== void 0 ? { chatId: ownerChat, kind: "chat" } : null;
-  }
-  if (settings.delivery === "channel") {
-    if (channel !== null && channel !== void 0) return { chatId: channel, kind: "channel" };
-    return ownerChat !== void 0 ? { chatId: ownerChat, kind: "chat", fallback: true } : null;
-  }
-  if (channel !== null && channel !== void 0) return { chatId: channel, kind: "channel" };
-  return ownerChat !== void 0 ? { chatId: ownerChat, kind: "chat" } : null;
-}
-__name(resolveDeliveryTarget, "resolveDeliveryTarget");
-function decideChannelEvent(update, settings, env) {
-  const chat = update?.chat;
-  const status = update?.new_chat_member?.status;
-  const fromId = update?.from?.id;
-  if (!chat || chat.type !== "channel" || typeof chat.id !== "number") return { action: "ignore", reason: "not a channel" };
-  const title = String(chat.title || "your channel");
-  if ((status === "left" || status === "kicked") && settings.channelId === chat.id) {
-    return { action: "removed", channelId: chat.id, title };
-  }
-  if (status !== "administrator") return { action: "ignore", reason: `status ${status}` };
-  if (!operatorIds(env, settings.ownerId).includes(fromId)) return { action: "ignore", reason: "not added by the owner" };
-  const canPost = update?.new_chat_member?.can_post_messages !== false;
-  return { action: "saved", channelId: chat.id, title, canPost };
-}
-__name(decideChannelEvent, "decideChannelEvent");
-var MIN_UTC_OFFSET = -12 * 60;
-var MAX_UTC_OFFSET = 14 * 60;
-function parseUtcOffset(input) {
-  const text = String(input || "").trim().toUpperCase().replace(/^(UTC|GMT)\s*/, "");
-  if (text === "" || text === "0" || text === "Z") return text === "" ? null : 0;
-  let m = text.match(/^([+-]?)(\d{1,2})(?::?(\d{2}))?$/);
-  let minutes;
-  if (m) {
-    minutes = Number(m[2]) * 60 + (m[3] ? Number(m[3]) : 0);
-    if (m[3] && Number(m[3]) >= 60) return null;
-    if (m[1] === "-") minutes = -minutes;
-  } else {
-    m = text.match(/^([+-]?)(\d{1,2})\.(\d+)$/);
-    if (!m) return null;
-    minutes = Math.round(Number(`${m[2]}.${m[3]}`) * 60);
-    if (m[1] === "-") minutes = -minutes;
-  }
-  if (minutes < MIN_UTC_OFFSET || minutes > MAX_UTC_OFFSET || minutes % 15 !== 0) return null;
-  return minutes;
-}
-__name(parseUtcOffset, "parseUtcOffset");
-function formatUtcOffset(minutes) {
-  const sign = minutes < 0 ? "-" : "+";
-  const abs = Math.abs(minutes);
-  const h = Math.floor(abs / 60);
-  const mm = abs % 60;
-  return `UTC${sign}${h}${mm ? ":" + String(mm).padStart(2, "0") : ""}`;
-}
-__name(formatUtcOffset, "formatUtcOffset");
-var WEEKDAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-function scheduleOf(settings) {
-  const offset = typeof settings.utcOffsetMinutes === "number" ? settings.utcOffsetMinutes : DEFAULT_UTC_OFFSET_MINUTES;
-  const hour = typeof settings.hour === "number" && settings.hour >= 0 && settings.hour <= 23 ? settings.hour : DEFAULT_HOUR;
-  const period = settings.period === "twice" || settings.period === "weekly" ? settings.period : "daily";
-  const weekday = typeof settings.weekday === "number" && settings.weekday >= 0 && settings.weekday <= 6 ? settings.weekday : 1;
-  return { offset, hour, period, weekday };
-}
-__name(scheduleOf, "scheduleOf");
-function deliveryHours(settings) {
-  const { hour, period } = scheduleOf(settings);
-  return period === "twice" ? [hour, (hour + 12) % 24].sort((a, b) => a - b) : [hour];
-}
-__name(deliveryHours, "deliveryHours");
-function localParts(nowMs, offsetMinutes) {
-  const local = new Date(nowMs + offsetMinutes * 60 * 1e3);
-  return { date: local.toISOString().slice(0, 10), hour: local.getUTCHours(), minute: local.getUTCMinutes(), weekday: local.getUTCDay() };
-}
-__name(localParts, "localParts");
-function dueSlot(nowMs, settings) {
-  const { offset, period, weekday } = scheduleOf(settings);
-  const local = localParts(nowMs, offset);
-  if (!deliveryHours(settings).includes(local.hour)) return null;
-  if (period === "weekly" && local.weekday !== weekday) return null;
-  return period === "twice" ? `${local.date}@${String(local.hour).padStart(2, "0")}` : local.date;
-}
-__name(dueSlot, "dueSlot");
-function isDue(nowMs, settings, lastSlot) {
-  const slot = dueSlot(nowMs, settings);
-  if (slot === null) return { due: false, localDate: localParts(nowMs, scheduleOf(settings).offset).date };
-  return { due: lastSlot !== slot, localDate: slot };
-}
-__name(isDue, "isDue");
-function isDueHour(nowMs, settings) {
-  return dueSlot(nowMs, settings) !== null;
-}
-__name(isDueHour, "isDueHour");
-
-// src/services/telegram_api.ts
-var TELEGRAM_API_BASE = "https://api.telegram.org/bot";
-async function callTelegram(token, method, body) {
-  try {
-    const response = await fetch(`${TELEGRAM_API_BASE}${token}/${method}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body ?? {})
-    });
-    return await response.json();
-  } catch (e) {
-    return { ok: false, description: String(e) };
-  }
-}
-__name(callTelegram, "callTelegram");
-async function sendTelegramMessage(token, chatId, text, logger, replyMarkup) {
-  const url = `${TELEGRAM_API_BASE}${token}/sendMessage`;
-  const finalText = truncateForTelegram(text, TELEGRAM_MAX_LENGTH);
-  const payload = {
-    chat_id: chatId,
-    text: finalText,
-    parse_mode: "HTML",
-    link_preview_options: { is_disabled: true }
-  };
-  if (replyMarkup) payload.reply_markup = replyMarkup;
-  try {
-    const response = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload)
-    });
-    const result = await response.json();
-    if (!result.ok) {
-      if (result.parameters?.retry_after) {
-        logger.warn(`Rate limited, waiting ${result.parameters.retry_after}s`);
-        await sleep(result.parameters.retry_after * 1e3);
-        return sendTelegramMessage(token, chatId, text, logger);
-      }
-      logger.error(`Telegram send failed: ${result.description}`);
-    }
-    return result;
-  } catch (e) {
-    logger.error(`Telegram request error: ${e}`);
-    return { ok: false, description: String(e) };
-  }
-}
-__name(sendTelegramMessage, "sendTelegramMessage");
-async function answerCallbackQuery(env, callbackId, text, logger) {
-  try {
-    await fetch(`${TELEGRAM_API_BASE}${env.TELEGRAM_BOT_TOKEN}/answerCallbackQuery`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ callback_query_id: callbackId, text })
-    });
-  } catch (e) {
-    logger.error(`answerCallbackQuery failed: ${e}`);
-  }
-}
-__name(answerCallbackQuery, "answerCallbackQuery");
-async function editMessage(env, chatId, messageId, html, keyboard, logger) {
-  try {
-    const body = {
-      chat_id: chatId,
-      message_id: messageId,
-      text: html,
-      parse_mode: "HTML",
-      link_preview_options: { is_disabled: true }
-    };
-    if (keyboard) body.reply_markup = keyboard;
-    const response = await fetch(`${TELEGRAM_API_BASE}${env.TELEGRAM_BOT_TOKEN}/editMessageText`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body)
-    });
-    const result = await response.json();
-    if (!result.ok && !String(result.description || "").includes("not modified")) {
-      logger.error(`editMessageText failed: ${result.description}`);
-    }
-  } catch (e) {
-    logger.error(`editMessageText error: ${e}`);
-  }
-}
-__name(editMessage, "editMessage");
-async function sendTelegramDocument(token, chatId, filename, content, caption, mimeType = "application/json") {
-  try {
-    const form = new FormData();
-    form.append("chat_id", String(chatId));
-    form.append("caption", caption.slice(0, 1024));
-    form.append("parse_mode", "HTML");
-    form.append("document", new Blob([content], { type: mimeType }), filename);
-    const response = await fetch(`${TELEGRAM_API_BASE}${token}/sendDocument`, { method: "POST", body: form });
-    const result = await response.json().catch(() => null);
-    if (result?.ok) return { ok: true };
-    return { ok: false, description: String(result?.description || `HTTP ${response.status}`).slice(0, 200) };
-  } catch (e) {
-    return { ok: false, description: "network error" };
-  }
-}
-__name(sendTelegramDocument, "sendTelegramDocument");
-async function downloadTelegramFileText(token, fileId) {
-  try {
-    const info = await callTelegram(token, "getFile", { file_id: fileId });
-    if (!info?.ok || !info.result?.file_path) return null;
-    const res = await fetch(`https://api.telegram.org/file/bot${token}/${info.result.file_path}`);
-    if (!res.ok) return null;
-    return await res.text();
-  } catch {
-    return null;
-  }
-}
-__name(downloadTelegramFileText, "downloadTelegramFileText");
-
-// src/brand.ts
-var BOT_NAME = "Paperboy";
-
-// package.json
-var package_default = {
-  name: "paperboy",
-  version: "1.4.0",
-  description: "Self-hosted Telegram paper digest: fetches new papers, filters them with an editable relevance taxonomy, sends the relevant ones to your chat or channel. Runs on Cloudflare Workers (free plan).",
-  main: "src/index.ts",
-  scripts: {
-    dev: "wrangler dev --test-scheduled",
-    deploy: "wrangler deploy",
-    "deploy:dry": "wrangler deploy --dry-run",
-    tail: "wrangler tail",
-    "kv:create": "wrangler kv namespace create PAPER_KV",
-    "kv:create:preview": "wrangler kv namespace create PAPER_KV --preview",
-    "secret:bot": "wrangler secret put TELEGRAM_BOT_TOKEN",
-    test: "vitest run --passWithNoTests",
-    typecheck: "tsc --noEmit",
-    "release:bundle": "node scripts/release-bundle.mjs"
-  },
-  keywords: [
-    "cloudflare-workers",
-    "telegram-bot",
-    "arxiv",
-    "crossref",
-    "semantic-scholar",
-    "research-papers",
-    "paper-digest"
-  ],
-  author: "mmd-kad",
-  license: "MIT",
-  private: true,
-  devDependencies: {
-    "@cloudflare/workers-types": "^5.20261103.1",
-    typescript: "^5.6.0",
-    vitest: "^2.1.0",
-    wrangler: "^4.157.0"
-  },
-  engines: {
-    node: ">=18"
-  },
-  cloudflare: {
-    bindings: {
-      PAPER_KV: {
-        description: "Storage for the bot's settings, topic list, run history and votes. Created automatically."
-      },
-      TELEGRAM_BOT_TOKEN: {
-        description: "From @BotFather: send /newbot, then copy the token it gives you."
-      },
-      OWNER_ID: {
-        description: "Your Telegram numeric user ID. Open @userinfobot in Telegram, send /start, copy the Id number. Only this account can use the bot."
-      },
-      LOG_LEVEL: {
-        description: "Log detail: debug, info, warn or error. Leave as info."
-      }
-    }
-  }
-};
-
-// src/version.ts
-var VERSION = package_default.version;
 
 // src/services/backup.ts
 var BACKUP_FORMAT = "paperboy-backup";
@@ -3058,7 +2028,13 @@ async function getRunLogs(env, days = 14) {
 __name(getRunLogs, "getRunLogs");
 async function saveFeedbackMap(env, tag, records) {
   if (records.length === 0) return;
-  const map = {};
+  let map = {};
+  try {
+    const prev = await env.PAPER_KV.get(FEEDBACK_MAP_PREFIX + tag);
+    if (prev) map = JSON.parse(prev) || {};
+  } catch {
+    map = {};
+  }
   for (const record of records) map[record.code] = record;
   await env.PAPER_KV.put(FEEDBACK_MAP_PREFIX + tag, JSON.stringify(map), {
     expirationTtl: 86400 * RUN_LOG_TTL_DAYS
@@ -3131,6 +2107,364 @@ async function recordFeedback(env, tag, code, vote, record) {
 }
 __name(recordFeedback, "recordFeedback");
 
+// config/presets.ts
+var RF_CATEGORY_POLICY = {
+  priority: ["eess.sp", "eess.iv", "cs.it"],
+  conditional: [
+    "cs.lg",
+    "cs.ai",
+    "physics.app-ph",
+    "physics.optics",
+    "physics.comp-ph",
+    "math.na",
+    "eess.sy",
+    "physics.ins-det",
+    "physics.acc-ph"
+  ]
+};
+var ML_TAXONOMY = `# Machine learning relevance taxonomy
+# Lines starting with # are comments. Blank lines are ignored.
+# Section headers are in [brackets]; one term per line.
+#
+# include.*             specific anchors (a match makes the paper relevant on its own)
+# include.weak_anchor   ambiguous across fields; only counts with a context term present
+# include.conditional   application areas; never enough on their own
+# context.ml            the words that legitimise a weak anchor
+# exclude.hard_title    reject if found in the title
+# exclude.soft_abstract penalty if found in the abstract
+# exclude.titles        reject if the title contains this text
+
+[include.keywords]
+# Your own keywords, one per line. Always searched first; a paper that mentions
+# one of them in its title or abstract is delivered. Empty by default.
+
+[include.ml_core]
+machine learning
+deep learning
+neural network
+deep neural network
+reinforcement learning
+representation learning
+self-supervised learning
+contrastive learning
+large language model
+llm
+diffusion model
+generative model
+graph neural network
+federated learning
+meta-learning
+few-shot learning
+transfer learning
+domain adaptation
+continual learning
+variational autoencoder
+generative adversarial network
+knowledge distillation
+in-context learning
+vision transformer
+foundation model
+
+[include.ml_methods]
+stochastic gradient descent
+gradient descent
+backpropagation
+attention mechanism
+mixture of experts
+fine-tuning
+instruction tuning
+reinforcement learning from human feedback
+policy gradient
+q-learning
+bayesian optimization
+gaussian process
+kernel method
+support vector machine
+random forest
+gradient boosting
+dimensionality reduction
+hyperparameter optimization
+neural architecture search
+model compression
+quantization aware training
+pruning neural network
+
+[include.ml_theory]
+generalization bound
+pac learning
+sample complexity
+statistical learning theory
+neural tangent kernel
+implicit regularization
+optimization landscape
+convergence analysis of sgd
+double descent
+scaling law
+
+[include.weak_anchor]
+transformer
+embedding
+pretraining
+classification
+regression
+clustering
+benchmark
+dataset
+optimization
+inference
+agent
+alignment
+
+[include.conditional]
+computer vision
+natural language processing
+speech recognition
+robotics
+recommender system
+time series forecasting
+medical imaging
+autonomous driving
+drug discovery
+anomaly detection
+
+[context.ml]
+learning
+learned
+neural
+network
+model
+training
+trained
+supervised
+unsupervised
+gradient
+loss function
+deep
+language model
+
+[exclude.hard_title]
+power transformer
+distribution transformer
+erratum
+corrigendum
+retraction
+
+[exclude.soft_abstract]
+# Empty by default.
+
+[exclude.titles]
+# Title fragments that must always be rejected, regardless of score.
+`;
+var BIOMEDICAL_TAXONOMY = `# Biomedical engineering relevance taxonomy
+# Lines starting with # are comments. Blank lines are ignored.
+# Section headers are in [brackets]; one term per line.
+#
+# include.*             specific anchors (a match makes the paper relevant on its own)
+# include.weak_anchor   ambiguous across fields; only counts with a context term present
+# include.conditional   methods; never enough on their own
+# context.bio           the words that legitimise a weak anchor
+# exclude.hard_title    reject if found in the title
+# exclude.soft_abstract penalty if found in the abstract
+# exclude.titles        reject if the title contains this text
+
+[include.keywords]
+# Your own keywords, one per line. Always searched first; a paper that mentions
+# one of them in its title or abstract is delivered. Empty by default.
+
+[include.biomed_core]
+biomedical engineering
+biomedical signal
+biomedical imaging
+medical imaging
+medical device
+biosensor
+wearable sensor
+physiological signal
+electrocardiogram
+ecg
+electroencephalography
+eeg
+electromyography
+emg
+photoplethysmography
+ppg
+magnetic resonance imaging
+mri
+computed tomography
+ultrasound imaging
+positron emission tomography
+optical coherence tomography
+brain-computer interface
+neural interface
+prosthesis
+implantable device
+
+[include.biomed_applications]
+tissue engineering
+biomaterial
+drug delivery
+medical image segmentation
+computer-aided diagnosis
+digital pathology
+radiology
+cardiac imaging
+neuroimaging
+rehabilitation engineering
+surgical robot
+point-of-care diagnostics
+lab-on-a-chip
+microfluidic device
+blood pressure estimation
+heart rate monitoring
+sleep staging
+seizure detection
+glucose monitoring
+cancer detection
+
+[include.weak_anchor]
+segmentation
+sensor
+imaging
+implant
+monitoring
+diagnosis
+detection
+signal processing
+wearable
+tissue
+
+[include.conditional]
+machine learning
+deep learning
+neural network
+artificial intelligence
+convolutional neural network
+transformer
+federated learning
+explainable ai
+
+[context.bio]
+patient
+clinical
+medical
+biomedical
+physiological
+health
+disease
+tissue
+cell
+brain
+heart
+cardiac
+blood
+hospital
+in vivo
+in vitro
+
+[exclude.hard_title]
+erratum
+corrigendum
+retraction
+study protocol
+
+[exclude.soft_abstract]
+# Empty by default.
+
+[exclude.titles]
+# Title fragments that must always be rejected, regardless of score.
+`;
+var BLANK_TAXONOMY = `# Paperboy relevance taxonomy (blank)
+# No topics yet. Pick a preset with /settings, or fill this file in and send it
+# back to the bot as a .txt (/export gives you the current file).
+#
+# Lines starting with # are comments. Section headers are in [brackets];
+# one term per line.
+#
+# include.keywords      YOUR keywords: always searched; one match in title/abstract delivers
+# include.<name>        specific anchors (a match makes the paper relevant on its own).
+#                       A section whose name ends in _core also earns a bonus.
+# include.weak_anchor   ambiguous across fields; only counts with a context term present
+# include.conditional   generic methods; never enough on their own
+# context.<name>        the words that legitimise a weak anchor
+# exclude.hard_title    reject if found in the title
+# exclude.soft_abstract penalty if found in the abstract
+# exclude.titles        reject if the title contains this text
+
+[include.keywords]
+# The simplest start: list your keywords here, one per line, e.g.
+#   graph neural network
+#   protein folding
+# A paper that mentions one of them in its title or abstract is delivered.
+
+[include.core]
+
+[include.weak_anchor]
+
+[include.conditional]
+
+[context.field]
+
+[search.extra]
+# Extra words used only to find papers; a match alone does not make a paper relevant.
+
+[exclude.hard_title]
+
+[exclude.soft_abstract]
+
+[exclude.titles]
+`;
+var PRESETS = {
+  rf: {
+    id: "rf",
+    name: "RF / microwave / radar",
+    description: "Radar, antennas, RF circuits and electromagnetics",
+    text: DEFAULT_TAXONOMY,
+    arxivCategories: ARXIV_CATEGORIES,
+    categoryPolicy: RF_CATEGORY_POLICY
+  },
+  ml: {
+    id: "ml",
+    name: "Machine learning",
+    description: "Deep learning, LLMs, RL, learning theory",
+    text: ML_TAXONOMY,
+    arxivCategories: ["cs.LG", "stat.ML"],
+    categoryPolicy: {
+      priority: ["cs.lg", "stat.ml", "cs.ai", "cs.cv", "cs.cl", "cs.ne"],
+      conditional: ["cs.ro", "cs.ir", "eess.sp", "eess.iv", "math.oc", "cs.ma"]
+    }
+  },
+  biomedical: {
+    id: "biomedical",
+    name: "Biomedical engineering",
+    description: "Medical imaging, biosignals, devices, biosensors",
+    text: BIOMEDICAL_TAXONOMY,
+    arxivCategories: ["physics.med-ph", "q-bio.QM", "q-bio.TO", "eess.IV"],
+    categoryPolicy: {
+      priority: ["physics.med-ph", "q-bio.qm", "q-bio.to", "q-bio.nc", "q-bio.bm", "eess.iv", "eess.sp"],
+      conditional: ["cs.lg", "cs.cv", "cs.ai", "physics.bio-ph", "q-bio.gn", "cs.ro"]
+    }
+  },
+  blank: {
+    id: "blank",
+    name: "Blank",
+    description: "Start empty and import your own topic file",
+    text: BLANK_TAXONOMY,
+    arxivCategories: [],
+    categoryPolicy: null
+  }
+};
+var PRESET_IDS = ["rf", "ml", "biomedical", "blank"];
+function isPresetId(value) {
+  return PRESET_IDS.includes(value);
+}
+__name(isPresetId, "isPresetId");
+function categoryPolicyFor(field) {
+  if (!field || field === "rf") return RF_CATEGORY_POLICY;
+  if (field === "custom") return null;
+  return PRESETS[field].categoryPolicy;
+}
+__name(categoryPolicyFor, "categoryPolicyFor");
+
 // src/services/relevance.ts
 var FIELD_WEIGHT_TITLE = 3;
 var FIELD_WEIGHT_ABSTRACT = 2;
@@ -3146,7 +2480,7 @@ var THRESHOLD_REVIEW = 3;
 var EMPTY_ABSTRACT_PENALTY = 1;
 var STRICT_ARXIV_SCORE = 9;
 var KEYWORD_FLOOR = THRESHOLD_ACCEPT;
-var WORD_SYNONYMS = {
+var WORD_SYNONYM_LIST = {
   mmwave: "mm wave",
   millimetre: "millimeter",
   micrometre: "micrometer",
@@ -3159,9 +2493,10 @@ var WORD_SYNONYMS = {
   thz: "terahertz",
   tHz: "terahertz"
 };
+var WORD_SYNONYMS = new Map(Object.entries(WORD_SYNONYM_LIST));
 function stemWord(word) {
   if (word.length <= 3) return word;
-  if (/(ss|us|is|ics)$/.test(word)) return word;
+  if (word.endsWith("ss") || word.endsWith("us") || word.endsWith("is") || word.endsWith("ics")) return word;
   if (word.endsWith("ies")) return word.slice(0, -3) + "y";
   if (word.endsWith("s")) return word.slice(0, -1);
   return word;
@@ -3169,12 +2504,13 @@ function stemWord(word) {
 __name(stemWord, "stemWord");
 function normalizeText(input) {
   if (!input) return " ";
-  const cleaned = input.toLowerCase().replace(/[-_/]/g, " ").replace(/[^a-z0-9 ]+/g, " ").replace(/\s+/g, " ").trim();
+  const cleaned = input.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
   if (!cleaned) return " ";
-  const words = cleaned.split(" ").map((word) => {
-    const synonym = WORD_SYNONYMS[word] ?? word;
-    return synonym.split(" ").map(stemWord).join(" ");
-  });
+  const words = cleaned.split(" ");
+  for (let i = 0; i < words.length; i++) {
+    const synonym = WORD_SYNONYMS.get(words[i]);
+    words[i] = synonym === void 0 ? stemWord(words[i]) : synonym.split(" ").map(stemWord).join(" ");
+  }
   return " " + words.join(" ") + " ";
 }
 __name(normalizeText, "normalizeText");
@@ -3182,13 +2518,26 @@ function phraseMatch(term, normalizedText) {
   return normalizedText.includes(" " + term + " ");
 }
 __name(phraseMatch, "phraseMatch");
+function indexText(raw) {
+  const text = normalizeText(raw);
+  return { text, words: new Set(text.split(" ")) };
+}
+__name(indexText, "indexText");
+function termIn(term, field) {
+  if (!term.text || !field.words.has(term.first)) return false;
+  return phraseMatch(term.text, field.text);
+}
+__name(termIn, "termIn");
 function isCoreSection(name) {
   return name.startsWith("include.") && name.endsWith("_core");
 }
 __name(isCoreSection, "isCoreSection");
 function compileTerms(section) {
   if (!section) return [];
-  return section.terms.map((term) => ({ raw: term, text: normalizeText(term).trim() }));
+  return section.terms.map((term) => {
+    const text = normalizeText(term).trim();
+    return { raw: term, text, first: text.split(" ")[0] };
+  });
 }
 __name(compileTerms, "compileTerms");
 function compileTaxonomy(taxonomy, categoryPolicy = RF_CATEGORY_POLICY) {
@@ -3230,27 +2579,27 @@ function compileTaxonomy(taxonomy, categoryPolicy = RF_CATEGORY_POLICY) {
 __name(compileTaxonomy, "compileTaxonomy");
 function bestFieldWeight(term, title, abstract, venue) {
   let weight = 0;
-  if (phraseMatch(term.text, title)) weight = Math.max(weight, FIELD_WEIGHT_TITLE);
-  if (phraseMatch(term.text, abstract)) weight = Math.max(weight, FIELD_WEIGHT_ABSTRACT);
-  if (phraseMatch(term.text, venue)) weight = Math.max(weight, FIELD_WEIGHT_VENUE);
+  if (termIn(term, title)) weight = Math.max(weight, FIELD_WEIGHT_TITLE);
+  if (termIn(term, abstract)) weight = Math.max(weight, FIELD_WEIGHT_ABSTRACT);
+  if (termIn(term, venue)) weight = Math.max(weight, FIELD_WEIGHT_VENUE);
   return weight;
 }
 __name(bestFieldWeight, "bestFieldWeight");
 function scorePaper(paper, compiled) {
-  const title = normalizeText(paper.title);
-  const abstract = normalizeText(paper.abstract);
-  const venue = normalizeText(paper.journal || paper.source);
+  const title = indexText(paper.title);
+  const abstract = indexText(paper.abstract);
+  const venue = indexText(paper.journal || paper.source);
   for (const term of compiled.hardTitle) {
-    if (phraseMatch(term.text, title)) {
+    if (termIn(term, title)) {
       return reject(paper, 0, [], "hard negative in title: " + term.raw);
     }
   }
   for (const term of compiled.excludedTitles) {
-    if (title.includes(term.text)) {
+    if (title.text.includes(term.text)) {
       return reject(paper, 0, [], "excluded title: " + term.raw);
     }
   }
-  const rfContext = compiled.context.some((term) => phraseMatch(term.text, title)) || compiled.context.some((term) => phraseMatch(term.text, abstract)) || compiled.context.some((term) => phraseMatch(term.text, venue));
+  const rfContext = compiled.context.some((term) => termIn(term, title)) || compiled.context.some((term) => termIn(term, abstract)) || compiled.context.some((term) => termIn(term, venue));
   const groupScores = [];
   let anchorFound = false;
   let coreInTitleOrAbstract = false;
@@ -3296,7 +2645,7 @@ function scorePaper(paper, compiled) {
   let total = groupScores.reduce((sum, group) => sum + group.score, 0);
   if (coreInTitleOrAbstract) total += CORE_BONUS;
   if (keywordHit) total = Math.max(total, KEYWORD_FLOOR);
-  const softHits = compiled.softAbstract.filter((term) => phraseMatch(term.text, abstract));
+  const softHits = compiled.softAbstract.filter((term) => termIn(term, abstract));
   if (softHits.length > 0) {
     total -= Math.min(SOFT_PENALTY_PER_TERM * softHits.length, SOFT_PENALTY_CAP);
   }
@@ -3334,12 +2683,6 @@ function isSendable(scored) {
   return scored.decision === "strong_accept" || scored.decision === "accept";
 }
 __name(isSendable, "isSendable");
-function countDecisions(scored) {
-  const counts = { strong_accept: 0, accept: 0, review: 0, reject: 0 };
-  for (const paper of scored) counts[paper.decision] += 1;
-  return counts;
-}
-__name(countDecisions, "countDecisions");
 
 // src/services/review.ts
 var STOPWORDS = /* @__PURE__ */ new Set([
@@ -3739,6 +3082,112 @@ Change any of this with /settings. /help lists every command.`;
 }
 __name(doneScreen, "doneScreen");
 var NO_TOPICS_MESSAGE = "\u{1F4ED} <b>No topics yet.</b>\nPick a ready list in /settings \u2192 Topics, or /export the topic file, fill it in and send it back as a .txt.";
+
+// src/services/query.ts
+var MAX_QUERY_KEYWORDS = 20;
+var MAX_QUERY_CHUNKS_PER_RUN = 3;
+var QUERY_STATE_KEY = "query:state";
+function clean(term) {
+  return term.trim().replace(/\s+/g, " ");
+}
+__name(clean, "clean");
+function pushUnique(list, seen, term) {
+  const t = clean(term);
+  if (t.length < 2 || seen.has(t)) return;
+  seen.add(t);
+  list.push(t);
+}
+__name(pushUnique, "pushUnique");
+function searchUniverse(taxonomy) {
+  const sections = Object.values(taxonomy.sections);
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const role of ["keyword", "anchor", "weak_anchor", "search"]) {
+    for (const s of sections.filter((x) => x.role === role)) for (const term of s.terms) pushUnique(out, seen, term);
+  }
+  return out;
+}
+__name(searchUniverse, "searchUniverse");
+function sectionHeads(taxonomy) {
+  const lists = Object.values(taxonomy.sections).filter((s) => s.role === "anchor" || s.role === "search").map((s) => s.terms.map(clean));
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  const longest = Math.max(0, ...lists.map((l) => l.length));
+  for (let i = 0; i < longest; i++) for (const l of lists) if (l[i]) pushUnique(out, seen, l[i]);
+  return out;
+}
+__name(sectionHeads, "sectionHeads");
+function chunkTerms(terms, size = MAX_QUERY_KEYWORDS) {
+  const chunks = [];
+  for (let i = 0; i < terms.length; i += size) chunks.push(terms.slice(i, i + size));
+  return chunks;
+}
+__name(chunkTerms, "chunkTerms");
+function categoriesFor(field) {
+  if (!field || field === "rf") return PRESETS.rf.arxivCategories;
+  if (field === "custom" || field === "blank") return [];
+  return PRESETS[field].arxivCategories;
+}
+__name(categoriesFor, "categoriesFor");
+function buildFetchPlan(taxonomy, field, state = null, maxChunks = MAX_QUERY_CHUNKS_PER_RUN) {
+  const universe = searchUniverse(taxonomy);
+  const categories = categoriesFor(field);
+  const known = new Set(state?.known ?? universe);
+  const all = chunkTerms(universe);
+  if (all.length <= maxChunks) {
+    return {
+      chunks: all,
+      categories,
+      keywords: universe,
+      totalTerms: universe.length,
+      cycleRuns: 1,
+      nextState: { cursor: 0, known: universe }
+    };
+  }
+  const priority = [];
+  const seen = /* @__PURE__ */ new Set();
+  const keywordTerms = Object.values(taxonomy.sections).filter((s) => s.role === "keyword").flatMap((s) => s.terms);
+  for (const t of keywordTerms) if (priority.length < MAX_QUERY_KEYWORDS) pushUnique(priority, seen, t);
+  for (const t of universe) if (priority.length < MAX_QUERY_KEYWORDS && !known.has(t)) pushUnique(priority, seen, t);
+  for (const t of sectionHeads(taxonomy)) if (priority.length < MAX_QUERY_KEYWORDS) pushUnique(priority, seen, t);
+  const rest = universe.filter((t) => !seen.has(t));
+  const restChunks = chunkTerms(rest);
+  const perRun = Math.max(1, maxChunks - 1);
+  const start = restChunks.length ? ((state?.cursor ?? 0) % restChunks.length + restChunks.length) % restChunks.length : 0;
+  const rotating = [];
+  for (let i = 0; i < Math.min(perRun, restChunks.length); i++) rotating.push(restChunks[(start + i) % restChunks.length]);
+  const chunks = [priority, ...rotating].filter((c) => c.length > 0);
+  return {
+    chunks,
+    categories,
+    keywords: chunks.flat(),
+    totalTerms: universe.length,
+    cycleRuns: Math.max(1, Math.ceil(restChunks.length / perRun)),
+    nextState: { cursor: restChunks.length ? (start + perRun) % restChunks.length : 0, known: universe }
+  };
+}
+__name(buildFetchPlan, "buildFetchPlan");
+async function loadQueryState(env) {
+  const raw = await env.PAPER_KV.get(QUERY_STATE_KEY);
+  if (!raw) return null;
+  try {
+    const s = JSON.parse(raw);
+    if (s && typeof s.cursor === "number" && Array.isArray(s.known)) return s;
+  } catch {
+  }
+  return null;
+}
+__name(loadQueryState, "loadQueryState");
+async function saveQueryState(env, state) {
+  await env.PAPER_KV.put(QUERY_STATE_KEY, JSON.stringify(state));
+}
+__name(saveQueryState, "saveQueryState");
+function describeCoverage(plan) {
+  if (plan.totalTerms === 0) return "No search terms yet.";
+  if (plan.cycleRuns <= 1) return `All ${plan.totalTerms} terms are searched on every run.`;
+  return `${plan.totalTerms} terms: your keywords, new terms and each section's first terms are searched every run; the rest rotate, so every term is searched at least once every ${plan.cycleRuns} runs.`;
+}
+__name(describeCoverage, "describeCoverage");
 
 // src/bot_wiring.ts
 var BOT_COMMANDS = [
@@ -4697,7 +4146,7 @@ async function afterSettingChange(env, chatId, messageId, settings, note, logger
   }
 }
 __name(afterSettingChange, "afterSettingChange");
-async function handleSettingsCallback(env, query, parts, settings, logger, fetchAndSendPapers2) {
+async function handleSettingsCallback(env, query, parts, settings, logger, startScan) {
   const chatId = query.message?.chat?.id;
   const messageId = query.message?.message_id;
   const action = parts[1];
@@ -4891,7 +4340,7 @@ async function handleSettingsCallback(env, query, parts, settings, logger, fetch
   }
   if (action === "scan") {
     await answerCallbackQuery(env, query.id, "Scanning\u2026", logger);
-    await runScan(env, chatId, query.from.id, query.from?.username || "unknown", logger, fetchAndSendPapers2);
+    await runScan(env, chatId, query.from.id, query.from?.username || "unknown", logger, startScan);
     return new Response("OK");
   }
   await answerCallbackQuery(env, query.id, "Unknown action.", logger);
@@ -5096,7 +4545,7 @@ Or use /export, edit the file and send it back.`, logger);
   return false;
 }
 __name(handleTaxonomyCommand, "handleTaxonomyCommand");
-async function handleCallbackQuery(env, query, logger, fetchAndSendPapers2) {
+async function handleCallbackQuery(env, query, logger, startScan) {
   const userId = query.from?.id;
   const data = String(query.data || "");
   const settings = await loadSettings(env);
@@ -5110,7 +4559,7 @@ async function handleCallbackQuery(env, query, logger, fetchAndSendPapers2) {
     await answerCallbackQuery(env, query.id, "", logger);
     return new Response("OK");
   }
-  if (parts[0] === "s") return handleSettingsCallback(env, query, parts, settings, logger, fetchAndSendPapers2);
+  if (parts[0] === "s") return handleSettingsCallback(env, query, parts, settings, logger, startScan);
   if (parts[0] === "u") return handleUpdateCallback(env, query, parts, settings, logger);
   if (parts[0] === "b") return handleBackupCallback(env, query, parts, logger);
   if (parts[0] === "rc") return renderReviewCard(env, query, Number(parts[1]), logger);
@@ -5137,7 +4586,7 @@ async function handleCallbackQuery(env, query, logger, fetchAndSendPapers2) {
   return new Response("OK");
 }
 __name(handleCallbackQuery, "handleCallbackQuery");
-async function runScan(env, chatId, userId, username, logger, fetchAndSendPapers2) {
+async function runScan(env, chatId, userId, username, logger, startScan) {
   const taxonomy = await loadTaxonomy(env);
   if (anchorTermCount(taxonomy) === 0) {
     await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, NO_TOPICS_MESSAGE, logger);
@@ -5155,64 +4604,31 @@ async function runScan(env, chatId, userId, username, logger, fetchAndSendPapers
     );
     return;
   }
-  const startedAt = Date.now();
-  await sendTelegramMessage(
-    env.TELEGRAM_BOT_TOKEN,
-    chatId,
-    "\u{1F50D} <b>Scan started\u2026</b>\nQuerying the paper sources. A report follows when it finishes.",
-    logger
-  );
-  let report;
-  logger.maxRetries = 1;
-  logger.requestTimeoutMs = 12e3;
+  let status;
   try {
-    const result = await fetchAndSendPapers2();
-    const seconds = ((Date.now() - startedAt) / 1e3).toFixed(0);
-    const found = result.papersFound ?? 0;
-    const isNew = result.papersNew ?? 0;
-    const header = result.errors.length > 0 ? "\u26A0\uFE0F <b>Scan finished with warnings</b>" : "\u2705 <b>Scan finished</b>";
-    const accepted = result.papersAccepted ?? found;
-    const tally = result.decisions ? ` (strong ${result.decisions.strong_accept}, accept ${result.decisions.accept}, review ${result.decisions.review}, reject ${result.decisions.reject})` : "";
-    report = `${header}
-<b>Fetched:</b> ${found} papers from the last 7 days
-<b>Relevant:</b> ${accepted} passed the filter${tally}
-<b>New since last run:</b> ${isNew}
-<b>Delivered:</b> ${result.totalSent}
-<b>Failed:</b> ${result.totalFailed}
-<b>Took:</b> ${seconds}s`;
-    if (result.sourceStatuses && result.sourceStatuses.length > 0) {
-      report += "\n\n<b>Per source:</b>";
-      for (const s of result.sourceStatuses) {
-        report += `
-\u2022 <b>${escapeHtml(s.source)}</b>: ${s.papersFound} found`;
-        if (s.skipped) report += ` \u2014 skipped (${escapeHtml(s.skipped)})`;
-        if (s.errors.length > 0) report += ` \u2014 ${s.errors.length} error(s)`;
-      }
-    }
-    if (isNew === 0 && result.errors.length === 0) {
-      report += "\n\n<i>Nothing new: no unsent papers in the 7-day window. That is normal when today's papers were already posted.</i>";
-    }
-    if (result.errors.length > 0) {
-      report += "\n\n<b>Errors:</b>\n" + result.errors.map((e) => `\u2022 ${escapeHtml(e)}`).join("\n");
-    }
-    await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, report, logger);
-    logger.info(`/scan complete: found=${found}, new=${isNew}, sent=${result.totalSent} in ${seconds}s`);
+    status = await startScan(chatId);
   } catch (e) {
-    logger.error(`/scan failed: ${e}`);
-    report = `\u274C <b>Scan failed</b>
-<b>Error:</b> ${escapeHtml(String(e))}
-
-The daily run is unaffected.`;
-    await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, report, logger);
+    logger.error(`/scan could not start: ${e}`);
+    await sendTelegramMessage(
+      env.TELEGRAM_BOT_TOKEN,
+      chatId,
+      `\u274C <b>The scan couldn't start.</b>
+${escapeHtml(String(e)).slice(0, 300)}`,
+      logger
+    );
+    return;
   }
+  const text = status === "running" ? "\u23F3 A scan is already running. I'll message you when it's done." : status === "no_topics" ? NO_TOPICS_MESSAGE : status === "no_target" ? "\u26A0\uFE0F No delivery chat is set yet. Open /settings and choose where papers go." : "\u{1F50D} <b>Searching for new papers\u2026</b>\nThis takes a few minutes. I'll message you when it's done.";
+  await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, text, logger);
+  logger.info(`/scan: ${status}`);
 }
 __name(runScan, "runScan");
-async function handleUpdateInner(env, update, logger, fetchAndSendPapers2) {
+async function handleUpdateInner(env, update, logger, startScan) {
   if (update.my_chat_member) {
     return handleMyChatMember(env, update.my_chat_member, logger);
   }
   if (update.callback_query) {
-    return handleCallbackQuery(env, update.callback_query, logger, fetchAndSendPapers2);
+    return handleCallbackQuery(env, update.callback_query, logger, startScan);
   }
   const message = update.message;
   if (!message) {
@@ -5435,7 +4851,7 @@ Nothing was changed.`,
     return new Response("OK");
   }
   if (text === "/scan" || text.startsWith("/scan ") || text.startsWith("/scan@")) {
-    await runScan(env, chatId, userId, username, logger, fetchAndSendPapers2);
+    await runScan(env, chatId, userId, username, logger, startScan);
     return new Response("OK");
   }
   if (text === "/review" || text.startsWith("/review ")) {
@@ -5625,9 +5041,9 @@ Nothing was changed.`,
   return new Response("OK");
 }
 __name(handleUpdateInner, "handleUpdateInner");
-async function handleTelegramUpdate(env, update, logger, fetchAndSendPapers2) {
+async function handleTelegramUpdate(env, update, logger, startScan) {
   try {
-    return await handleUpdateInner(env, update, logger, fetchAndSendPapers2);
+    return await handleUpdateInner(env, update, logger, startScan);
   } catch (e) {
     logger.error(`command handler threw: ${e}`);
     const chatId = update?.message?.chat?.id ?? update?.callback_query?.message?.chat?.id;
@@ -5653,7 +5069,8 @@ async function handleTelegramUpdate(env, update, logger, fetchAndSendPapers2) {
 __name(handleTelegramUpdate, "handleTelegramUpdate");
 
 // src/services/cf_install.ts
-var INSTALL_CRON = "0,30 * * * *";
+var INSTALL_CRON = "* * * * *";
+var OLD_INSTALL_CRONS = ["0,30 * * * *", "0 * * * *"];
 var ACCOUNT_RE2 = /^[0-9a-f]{32}$/;
 var KV_ID_RE = /^[0-9a-f]{32}$/;
 var MANAGED = /* @__PURE__ */ new Set(["PAPER_KV", "TELEGRAM_BOT_TOKEN", "CF_API_TOKEN", "CF_ACCOUNT_ID", "CF_SCRIPT_NAME", "OWNER_ID", "LOG_LEVEL", "TELEGRAM_WEBHOOK_SECRET"]);
@@ -5791,17 +5208,34 @@ async function ensureSchedule(kv, conn) {
   if (await kv.get(SCHEDULE_MARKER_KEY) === INSTALL_CRON) return "ok";
   const base = `/accounts/${conn.accountId}/workers/scripts/${conn.scriptName}/schedules`;
   const now = await cf(conn.token, "GET", base);
-  const list = now.status === 200 && Array.isArray(now.data?.result?.schedules) ? now.data.result.schedules : null;
-  if (list && list.length > 0) {
+  if (now.status !== 200) return "failed";
+  const list = Array.isArray(now.data?.result?.schedules) ? now.data.result.schedules.map((s) => String(s?.cron ?? "")).filter(Boolean) : [];
+  if (list.includes(INSTALL_CRON)) {
     await kv.put(SCHEDULE_MARKER_KEY, INSTALL_CRON);
     return "ok";
   }
-  const put = await cf(conn.token, "PUT", base, JSON.stringify([{ cron: INSTALL_CRON }]), "application/json");
+  const keep = list.filter((c) => !OLD_INSTALL_CRONS.includes(c));
+  const next = [INSTALL_CRON, ...keep].slice(0, 5).map((cron) => ({ cron }));
+  const put = await cf(conn.token, "PUT", base, JSON.stringify(next), "application/json");
   if (put.status !== 200) return "failed";
   await kv.put(SCHEDULE_MARKER_KEY, INSTALL_CRON);
   return "set";
 }
 __name(ensureSchedule, "ensureSchedule");
+var SCHEDULE_RETRY_KEY = "setup:schedule_retry";
+async function ensureMinuteSchedule(kv, loadConn) {
+  if (await kv.get(SCHEDULE_MARKER_KEY) === INSTALL_CRON) return "ok";
+  if (await kv.get(SCHEDULE_RETRY_KEY)) return "later";
+  const conn = await loadConn();
+  if (!conn) {
+    await kv.put(SCHEDULE_RETRY_KEY, "no_key", { expirationTtl: 86400 });
+    return "no_key";
+  }
+  const r = await ensureSchedule(kv, conn).catch(() => "failed");
+  if (r === "failed") await kv.put(SCHEDULE_RETRY_KEY, "failed", { expirationTtl: 3600 });
+  return r;
+}
+__name(ensureMinuteSchedule, "ensureMinuteSchedule");
 
 // src/handlers/setup.ts
 function page(title, body, status = 200, head = "") {
@@ -6056,19 +5490,692 @@ async function handleInstallPost(request, env, logger) {
 }
 __name(handleInstallPost, "handleInstallPost");
 
-// src/index.ts
-function deduplicatePapers(papers) {
-  const seen = /* @__PURE__ */ new Set();
-  const unique = [];
-  for (const paper of papers) {
-    if (!seen.has(paper.id)) {
-      seen.add(paper.id);
-      unique.push(paper);
+// src/services/arxiv.ts
+var ARXIV_API_BASE = "https://export.arxiv.org/api/query";
+function buildArxivQuery(keywords, categories, fromDate, toDate) {
+  const parts = [];
+  if (keywords.length > 0) parts.push(`(${keywords.map((k) => `all:"${k}"`).join(" OR ")})`);
+  if (categories.length > 0) parts.push(`(${categories.map((c) => `cat:${c}`).join(" OR ")})`);
+  const combinedQuery = parts.join(" OR ");
+  const from = fromDate.replace(/-/g, "").substring(0, 8);
+  const to = toDate.replace(/-/g, "").substring(0, 8);
+  const dateQuery = `submittedDate:[${from} TO ${to}]`;
+  return `(${combinedQuery}) AND ${dateQuery}`;
+}
+__name(buildArxivQuery, "buildArxivQuery");
+function extractXmlContent(xml, tag) {
+  const regex = new RegExp("<" + tag + "[^>]*>(.*?)</" + tag + ">", "is");
+  const match = xml.match(regex);
+  return match ? match[1].trim() : null;
+}
+__name(extractXmlContent, "extractXmlContent");
+function parseArxivEntry(entryXml) {
+  const title = extractXmlContent(entryXml, "title");
+  const summary = extractXmlContent(entryXml, "summary");
+  const published = extractXmlContent(entryXml, "published");
+  const id = extractXmlContent(entryXml, "id");
+  const journalRef = extractXmlContent(entryXml, "arxiv:journal_ref") || extractXmlContent(entryXml, "journal_ref");
+  const primaryCategory = extractXmlContent(entryXml, "arxiv:primary_category");
+  const categoryMatch = entryXml.match(/<arxiv:primary_category[^>]*term=["']([^"']+)["']/i);
+  const category = categoryMatch ? categoryMatch[1] : void 0;
+  if (!title || !summary || !published || !id) {
+    return null;
+  }
+  if (!summary.trim()) {
+    return null;
+  }
+  const arxivIdMatch = id.match(/arxiv\.org\/abs\/([^\/]+)/);
+  const arxivId = arxivIdMatch ? arxivIdMatch[1] : void 0;
+  const linkRegex = /<link[^>]*href=["']([^"']*)["'][^>]*rel=["']([^"']*)["'][^>]*>/gi;
+  let linkMatch;
+  let pdfUrl = "";
+  let alternateUrl = "";
+  while ((linkMatch = linkRegex.exec(entryXml)) !== null) {
+    const href = linkMatch[1];
+    const rel = linkMatch[2];
+    const typeMatch = entryXml.substring(linkMatch.index).match(/type=["']([^"']*)["']/);
+    const type = typeMatch ? typeMatch[1] : "";
+    if (type === "application/pdf" || rel === "alternate") {
+      if (type === "application/pdf") {
+        pdfUrl = href;
+      } else if (!pdfUrl) {
+        alternateUrl = href;
+      }
     }
   }
-  return unique;
+  const url = pdfUrl || alternateUrl || id;
+  const authors = [];
+  const authorRegex = /<author[^>]*>[\s\S]*?<name[^>]*>([^<]*)<\/name>/gi;
+  let authorMatch;
+  while ((authorMatch = authorRegex.exec(entryXml)) !== null) {
+    authors.push(authorMatch[1].trim());
+  }
+  const journalName = journalRef || (primaryCategory ? `arXiv: ${primaryCategory}` : "arXiv");
+  const journalUrl = journalRef ? void 0 : `https://arxiv.org/abs/${arxivId}`;
+  const paperData = {
+    title,
+    source: journalName,
+    url,
+    abstract: summary,
+    publishedAt: published,
+    arxivId
+  };
+  return {
+    id: generatePaperId(paperData),
+    title: title.replace(/\s+/g, " ").trim(),
+    source: journalName,
+    url,
+    abstract: summary.replace(/\s+/g, " ").trim(),
+    publishedAt: published,
+    authors,
+    arxivId,
+    category,
+    journal: journalName,
+    journalUrl
+  };
 }
-__name(deduplicatePapers, "deduplicatePapers");
+__name(parseArxivEntry, "parseArxivEntry");
+async function fetchFromArxiv(options, logger, _apiKey) {
+  const papers = [];
+  const errors = [];
+  let exhausted = false;
+  const query = buildArxivQuery(
+    options.keywords || ALL_KEYWORDS,
+    options.categories || ARXIV_CATEGORIES,
+    options.fromDate,
+    options.toDate
+  );
+  try {
+    const contactEmail = logger.env?.CONTACT_EMAIL || "";
+    const userAgent = `paperboy/1.4 (+https://github.com/mmd-kad/Paper-Boy${contactEmail ? `; mailto:${contactEmail}` : ""})`;
+    const seen = /* @__PURE__ */ new Set();
+    const maxPages = options.maxPages ?? logger.arxivPages ?? ARXIV_MAX_PAGES;
+    let totalEntries = 0;
+    const startPage = options.startPage ?? 0;
+    const endPage = startPage + maxPages;
+    for (let page2 = startPage; page2 < endPage; page2++) {
+      if (logger.deadlineAt && Date.now() > logger.deadlineAt) {
+        logger.warn(`arXiv stopped before page ${page2 + 1} \u2014 fetch budget reached`);
+        break;
+      }
+      const start = page2 * ARXIV_PAGE_SIZE;
+      const url = `${ARXIV_API_BASE}?search_query=${encodeURIComponent(query)}&start=${start}&max_results=${ARXIV_PAGE_SIZE}&sortBy=submittedDate&sortOrder=descending`;
+      const response = await fetchWithRetry(url, {
+        headers: { "User-Agent": userAgent }
+      }, logger, `arXiv page ${page2 + 1}`);
+      if (!response) {
+        errors.push(`arXiv page ${page2 + 1} failed after retries`);
+        break;
+      }
+      if (!response.ok) {
+        errors.push(`arXiv API error on page ${page2 + 1}: ${response.status} ${response.statusText}`);
+        break;
+      }
+      const text = await response.text();
+      const entryRegex = /<entry>([\s\S]*?)<\/entry>/gi;
+      let entryMatch;
+      let pageEntries = 0;
+      while ((entryMatch = entryRegex.exec(text)) !== null) {
+        pageEntries++;
+        totalEntries++;
+        try {
+          const paper = parseArxivEntry(entryMatch[1]);
+          if (paper && !seen.has(paper.id)) {
+            seen.add(paper.id);
+            papers.push(paper);
+          }
+        } catch (e) {
+          errors.push(`Failed to parse arXiv entry: ${e}`);
+        }
+      }
+      logger.debug(`arXiv page ${page2 + 1}: ${pageEntries} entries, ${papers.length} papers so far`);
+      if (pageEntries < ARXIV_PAGE_SIZE) {
+        exhausted = true;
+        break;
+      }
+      if (logger.deadlineAt && Date.now() > logger.deadlineAt) {
+        logger.warn(`arXiv stopped at page ${page2 + 1} \u2014 fetch budget reached`);
+        break;
+      }
+      if (page2 < endPage - 1) await sleep(ARXIV_POLITE_DELAY_MS);
+    }
+    logger.info(`arXiv: ${papers.length} papers from ${totalEntries} entries`);
+  } catch (e) {
+    errors.push(`arXiv fetch failed: ${e}`);
+    logger.error(`arXiv fetch error: ${e}`);
+  }
+  return { source: "arXiv", papers, errors, exhausted };
+}
+__name(fetchFromArxiv, "fetchFromArxiv");
+
+// src/services/crossref.ts
+var CROSSREF_API_BASE = "https://api.crossref.org/works";
+function parseDate(dateObj) {
+  if (!dateObj || !dateObj["date-parts"] || dateObj["date-parts"].length === 0 || dateObj["date-parts"][0].length === 0) {
+    return (/* @__PURE__ */ new Date()).toISOString();
+  }
+  const [year, month = 1, day = 1] = dateObj["date-parts"][0];
+  return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+}
+__name(parseDate, "parseDate");
+function buildCrossrefQuery(keywords, fromDate, toDate) {
+  const query = keywords.join(" OR ");
+  return query;
+}
+__name(buildCrossrefQuery, "buildCrossrefQuery");
+function decodeHtmlEntities(str) {
+  return str.replace(/&#(\d+);/g, (_, dec) => String.fromCharCode(parseInt(dec, 10))).replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCharCode(parseInt(hex, 16))).replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/"/g, '"').replace(/&apos;/g, "'").replace(/&nbsp;/g, " ").replace(/&rsquo;/g, "'").replace(/&lsquo;/g, "'").replace(/&rdquo;/g, '"').replace(/&ldquo;/g, '"').replace(/&ndash;/g, "\u2013").replace(/&mdash;/g, "\u2014").replace(/&bull;/g, "\u2022").replace(/&hellip;/g, "\u2026").replace(/&copy;/g, "\xA9").replace(/&reg;/g, "\xAE").replace(/&trade;/g, "\u2122");
+}
+__name(decodeHtmlEntities, "decodeHtmlEntities");
+function parseCrossrefWork(work) {
+  if (!work.abstract || !work.abstract.trim()) {
+    return null;
+  }
+  let abstract = decodeHtmlEntities(work.abstract);
+  abstract = decodeHtmlEntities(abstract);
+  abstract = abstract.replace(/<[^>]*>/g, " ");
+  abstract = abstract.replace(/\s+/g, " ").trim();
+  if (!abstract) return null;
+  if (!work.title || work.title.length === 0) {
+    return null;
+  }
+  const publishedAt = parseDate(work.published || work["published-online"] || work["published-print"]);
+  const url = work.URL || `https://doi.org/${work.DOI}`;
+  const journalName = work["container-title"]?.[0] || "Crossref";
+  const journalUrl = work.publisher ? `https://www.${work.publisher.toLowerCase().replace(/\s+/g, "").replace(/[^a-z0-9]/g, "")}.com` : void 0;
+  const paperData = {
+    title: work.title[0] || "",
+    source: journalName,
+    url,
+    abstract,
+    publishedAt,
+    doi: work.DOI
+  };
+  return {
+    id: generatePaperId(paperData),
+    title: work.title[0] || "",
+    source: journalName,
+    url,
+    abstract,
+    publishedAt,
+    authors: work.author?.map((a) => `${a.given} ${a.family}`.trim()) || [],
+    doi: work.DOI,
+    journal: journalName,
+    journalUrl
+  };
+}
+__name(parseCrossrefWork, "parseCrossrefWork");
+var CROSSREF_SELECT = "DOI,title,abstract,author,container-title,published,published-online,published-print,URL,publisher";
+async function fetchFromCrossref(options, logger, _apiKey) {
+  const papers = [];
+  const errors = [];
+  const query = buildCrossrefQuery(options.keywords || ALL_KEYWORDS, options.fromDate, options.toDate);
+  const from = options.fromDate.substring(0, 10);
+  const to = options.toDate.substring(0, 10);
+  const contactEmail = logger.env?.CONTACT_EMAIL || "";
+  const mailtoParam = contactEmail ? `&mailto=${encodeURIComponent(contactEmail)}` : "";
+  const url = `${CROSSREF_API_BASE}?query=${encodeURIComponent(query)}&filter=from-pub-date:${from},until-pub-date:${to},has-abstract:true&rows=${options.maxResults || 100}&sort=published&order=desc&select=${CROSSREF_SELECT}${mailtoParam}`;
+  logger.debug(`Crossref query: ${query}`);
+  try {
+    const userAgent = `paperboy/1.4 (+https://github.com/mmd-kad/Paper-Boy${contactEmail ? `; mailto:${contactEmail}` : ""})`;
+    const response = await fetchWithRetry(url, {
+      headers: {
+        "User-Agent": userAgent,
+        "Accept": "application/json"
+      }
+    }, logger, "Crossref");
+    if (!response) {
+      throw new Error("Crossref fetch failed after retries");
+    }
+    if (!response.ok) {
+      throw new Error(`Crossref API error: ${response.status} ${response.statusText}`);
+    }
+    const data = await response.json();
+    logger.debug(`Crossref returned ${data.message.items.length} results`);
+    for (const work of data.message.items) {
+      try {
+        const paper = parseCrossrefWork(work);
+        if (paper) {
+          papers.push(paper);
+        }
+      } catch (e) {
+        errors.push(`Failed to parse Crossref work: ${e}`);
+      }
+    }
+  } catch (e) {
+    errors.push(`Crossref fetch failed: ${e}`);
+    logger.error(`Crossref fetch error: ${e}`);
+  }
+  return { source: "Crossref", papers, errors };
+}
+__name(fetchFromCrossref, "fetchFromCrossref");
+
+// src/services/semantic_scholar.ts
+var SEMANTIC_SCHOLAR_API_BASE = "https://api.semanticscholar.org/graph/v1";
+function buildSemanticScholarQuery(keywords, fromDate, toDate) {
+  return keywords.map((k) => `"${k}"`).join(" OR ");
+}
+__name(buildSemanticScholarQuery, "buildSemanticScholarQuery");
+function parseSemanticScholarPaper(paper) {
+  if (!paper.abstract || !paper.abstract.trim()) {
+    return null;
+  }
+  const publishedAt = paper.publicationDate || (paper.year ? `${paper.year}-01-01` : (/* @__PURE__ */ new Date()).toISOString());
+  const url = paper.url || `https://www.semanticscholar.org/paper/${paper.paperId}`;
+  const journalName = paper.venue || "Semantic Scholar";
+  const journalUrl = paper.venue ? `https://www.${paper.venue.toLowerCase().replace(/\s+/g, "").replace(/[^a-z0-9]/g, "")}.com` : void 0;
+  const paperData = {
+    title: paper.title,
+    source: journalName,
+    url,
+    abstract: paper.abstract,
+    publishedAt,
+    doi: paper.externalIds?.DOI,
+    arxivId: paper.externalIds?.ArXiv
+  };
+  return {
+    id: generatePaperId(paperData),
+    title: paper.title,
+    source: journalName,
+    url,
+    abstract: paper.abstract,
+    publishedAt,
+    authors: paper.authors.map((a) => a.name),
+    doi: paper.externalIds?.DOI,
+    arxivId: paper.externalIds?.ArXiv,
+    journal: journalName,
+    journalUrl
+  };
+}
+__name(parseSemanticScholarPaper, "parseSemanticScholarPaper");
+async function fetchFromSemanticScholar(options, logger, apiKey) {
+  const papers = [];
+  const errors = [];
+  if (!apiKey) {
+    logger.warn("Semantic Scholar: no API key provided, skipping");
+    return { source: "Semantic Scholar", papers: [], errors: [], skipped: "no API key" };
+  }
+  const query = buildSemanticScholarQuery(options.keywords || ALL_KEYWORDS, options.fromDate, options.toDate);
+  const fields = "paperId,title,abstract,year,publicationDate,authors,url,venue,externalIds";
+  const url = `${SEMANTIC_SCHOLAR_API_BASE}/paper/search?query=${encodeURIComponent(query)}&limit=${options.maxResults || 100}&fields=${fields}`;
+  logger.debug(`Semantic Scholar query: ${query}`);
+  const contactEmail = logger.env?.CONTACT_EMAIL || "";
+  const userAgent = `paperboy/1.4 (+https://github.com/mmd-kad/Paper-Boy${contactEmail ? `; mailto:${contactEmail}` : ""})`;
+  const headers = {
+    "User-Agent": userAgent,
+    "x-api-key": apiKey
+  };
+  try {
+    const response = await fetchWithRetry(url, { headers }, logger, "Semantic Scholar");
+    if (!response) {
+      throw new Error("Semantic Scholar fetch failed after retries");
+    }
+    if (!response.ok) {
+      throw new Error(`Semantic Scholar API error: ${response.status} ${response.statusText}`);
+    }
+    const data = await response.json();
+    logger.debug(`Semantic Scholar returned ${data.data.length} results`);
+    for (const paper of data.data) {
+      try {
+        const parsed = parseSemanticScholarPaper(paper);
+        if (parsed) {
+          const paperDate = new Date(parsed.publishedAt);
+          const fromDate = new Date(options.fromDate);
+          const toDate = new Date(options.toDate);
+          if (paperDate >= fromDate && paperDate <= toDate) {
+            papers.push(parsed);
+          }
+        }
+      } catch (e) {
+        errors.push(`Failed to parse Semantic Scholar paper: ${e}`);
+      }
+    }
+  } catch (e) {
+    errors.push(`Semantic Scholar fetch failed: ${e}`);
+    logger.error(`Semantic Scholar fetch error: ${e}`);
+  }
+  return { source: "Semantic Scholar", papers, errors };
+}
+__name(fetchFromSemanticScholar, "fetchFromSemanticScholar");
+
+// src/services/scan_job.ts
+var SCAN_JOB_KEY = "scan:job";
+var JOB_TTL_SECONDS = 2 * 86400;
+var ACCEPTED_CAP = 100;
+var REVIEW_CAP = REVIEW_LIST_CAP * 2;
+var ABSTRACT_KEEP_CHARS = 1500;
+var MAX_STEP_TRIES = 2;
+var SENDS_PER_INVOCATION = 20;
+var SEND_GAP_MS = MESSAGE_DELAY_MS;
+async function loadJob(env) {
+  const raw = await env.PAPER_KV.get(SCAN_JOB_KEY);
+  if (!raw) return null;
+  try {
+    const job = JSON.parse(raw);
+    return job && job.v === 1 ? job : null;
+  } catch {
+    return null;
+  }
+}
+__name(loadJob, "loadJob");
+var SAME_KEY_GAP_MS = 1100;
+async function saveJob(env, job, clock = Date.now, nap = sleep) {
+  const wait = job.updatedAt + SAME_KEY_GAP_MS - clock();
+  if (wait > 0) await nap(Math.min(wait, SAME_KEY_GAP_MS));
+  job.updatedAt = clock();
+  const body = JSON.stringify(job);
+  try {
+    await env.PAPER_KV.put(SCAN_JOB_KEY, body, { expirationTtl: JOB_TTL_SECONDS });
+  } catch {
+    await nap(SAME_KEY_GAP_MS + 400);
+    job.updatedAt = clock();
+    await env.PAPER_KV.put(SCAN_JOB_KEY, JSON.stringify(job), { expirationTtl: JOB_TTL_SECONDS });
+  }
+}
+__name(saveJob, "saveJob");
+function isActive(job, now = Date.now()) {
+  return !!job && job.phase !== "done" && now - job.createdAt < 6 * 3600 * 1e3;
+}
+__name(isActive, "isActive");
+function planSteps(chunks, categories, fromDate, toDate, opts) {
+  const steps = [];
+  const n = chunks.length;
+  const otherPages = n >= 3 ? 1 : 2;
+  const firstPages = n <= 1 ? ARXIV_MAX_PAGES : Math.max(1, ARXIV_MAX_PAGES - otherPages * (n - 1));
+  const base = { fromDate, toDate, maxResults: 200 };
+  if (SOURCES.crossref.enabled) {
+    chunks.forEach((chunk, i) => steps.push({ source: "Crossref", chunk: i, opts: { ...base, keywords: chunk, categories: [] } }));
+  }
+  if (SOURCES.arxiv.enabled) {
+    chunks.forEach((chunk, i) => {
+      const pages = i === 0 ? firstPages : otherPages;
+      for (let p = 0; p < pages; p++) {
+        steps.push({
+          source: "arXiv",
+          chunk: i,
+          opts: { ...base, keywords: chunk, categories: i === 0 ? categories : [], maxPages: 1, startPage: p }
+        });
+      }
+    });
+  }
+  if (opts.semanticScholar && SOURCES.semantic_scholar.enabled && chunks[0]) {
+    steps.push({ source: "Semantic Scholar", chunk: 0, opts: { ...base, keywords: chunks[0], categories: [] } });
+  }
+  return steps;
+}
+__name(planSteps, "planSteps");
+async function startScanJob(env, kind, opts = {}) {
+  const now = opts.now ?? Date.now();
+  const existing = await loadJob(env);
+  if (isActive(existing, now)) return { status: "running", job: existing };
+  const settings = await loadSettings(env);
+  const taxonomy = await loadTaxonomy(env);
+  if (anchorTermCount(taxonomy) === 0) return { status: "no_topics" };
+  const target = resolveDeliveryTarget(settings, env);
+  if (!target) return { status: "no_target" };
+  const queryState = await loadQueryState(env);
+  const plan = buildFetchPlan(taxonomy, settings.field, queryState);
+  const toDate = new Date(now).toISOString();
+  const fromDate = new Date(now - QUERY_WINDOW_HOURS * 3600 * 1e3).toISOString();
+  const steps = planSteps(plan.chunks, plan.categories, fromDate, toDate, {
+    semanticScholar: !!env.SEMANTIC_SCHOLAR_API_KEY
+  });
+  const owner = operatorIds(env, settings.ownerId)[0] ?? null;
+  const job = {
+    v: 1,
+    id: `${now.toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+    kind,
+    reportChatId: opts.reportChatId ?? owner,
+    target,
+    field: settings.field,
+    maxPapers: Math.max(1, Math.min(opts.maxPapers ?? SCHEDULED_MAX_PAPERS, MAX_PAPERS_PER_RUN)),
+    createdAt: now,
+    updatedAt: now,
+    phase: "fetch",
+    steps,
+    next: 0,
+    tries: 0,
+    lockUntil: 0,
+    exhaustedChunks: [],
+    found: 0,
+    perSource: {},
+    newestBySource: {},
+    seen: [],
+    accepted: [],
+    review: [],
+    decisions: { strong_accept: 0, accept: 0, review: 0, reject: 0 },
+    errors: [],
+    queue: [],
+    newCount: 0,
+    sent: [],
+    failed: 0,
+    nextQueryState: plan.nextState
+  };
+  await saveJob(env, job);
+  return { status: "started", job };
+}
+__name(startScanJob, "startScanJob");
+var MAX_PAPERS_PER_RUN = 50;
+var WEBHOOK_BUDGET = { wallMs: 8e3, maxFetchSteps: 1, requestTimeoutMs: 12e3, maxRetries: 0, interactive: true, subrequests: 4 };
+var CRON_BUDGET = { wallMs: 12e4, maxFetchSteps: 2, requestTimeoutMs: 25e3, maxRetries: 1, subrequests: 40, watchdogMs: 30 * 60 * 1e3 };
+var SLOW_CRON_BUDGET = { wallMs: 6e5, maxFetchSteps: 12, requestTimeoutMs: 25e3, maxRetries: 1, subrequests: 40, watchdogMs: 3 * 3600 * 1e3 };
+var WATCHDOG_FAST_MS = 30 * 60 * 1e3;
+var DEFAULT_FETCHERS = {
+  Crossref: fetchFromCrossref,
+  arXiv: fetchFromArxiv,
+  "Semantic Scholar": fetchFromSemanticScholar
+};
+async function runScanSteps(env, logger, budget, deps = {}) {
+  const clock = deps.now ?? Date.now;
+  const nap = deps.sleep ?? sleep;
+  const fetchers = deps.fetchers ?? DEFAULT_FETCHERS;
+  const started = clock();
+  const result = { ran: false, finished: false, fetchSteps: 0, sends: 0 };
+  let subrequests = budget.subrequests;
+  const job = await loadJob(env);
+  if (!job || job.phase === "done") return result;
+  if (job.lockUntil > started) return result;
+  if (budget.watchdogMs && started - job.createdAt > budget.watchdogMs) {
+    job.errors.push(`Stopped after ${Math.round((started - job.createdAt) / 6e4)} minutes without finishing`);
+    await finalize(env, job, logger, { stoppedEarly: true }, () => saveJob(env, job, clock, nap));
+    return { ...result, ran: true, finished: true };
+  }
+  result.ran = true;
+  const save = /* @__PURE__ */ __name(() => saveJob(env, job, clock, nap), "save");
+  const lock = /* @__PURE__ */ __name((ms) => {
+    job.lockUntil = clock() + ms;
+  }, "lock");
+  const elapsed = /* @__PURE__ */ __name(() => clock() - started, "elapsed");
+  try {
+    while (true) {
+      if (job.phase === "fetch") {
+        if (job.next >= job.steps.length) {
+          await prepareSend(env, job, logger);
+          lock(3e4);
+          await save();
+          continue;
+        }
+        const step = job.steps[job.next];
+        if (step.source === "arXiv" && job.exhaustedChunks.includes(step.chunk)) {
+          job.next++;
+          continue;
+        }
+        if (budget.interactive && step.source !== "Crossref") break;
+        if (result.fetchSteps >= budget.maxFetchSteps) break;
+        if (result.fetchSteps > 0 && elapsed() + budget.requestTimeoutMs * (budget.maxRetries + 1) > budget.wallMs) break;
+        if (subrequests < budget.maxRetries + 1) break;
+        if (job.tries >= MAX_STEP_TRIES) {
+          job.errors.push(`${step.source} request ${job.next + 1} was skipped: it stopped twice before finishing`);
+          noteSource(job, step.source).errors.push("skipped after two tries");
+          job.next++;
+          job.tries = 0;
+          await save();
+          continue;
+        }
+        if (step.source === "arXiv" && job.lastArxivAt) {
+          const wait = ARXIV_POLITE_DELAY_MS - (clock() - job.lastArxivAt);
+          if (wait > 0) await nap(wait);
+        }
+        job.tries++;
+        lock(budget.requestTimeoutMs * (budget.maxRetries + 1) + 2e4);
+        await save();
+        logger.requestTimeoutMs = budget.requestTimeoutMs;
+        logger.maxRetries = budget.maxRetries;
+        logger.deadlineAt = void 0;
+        const apiKey = step.source === "Semantic Scholar" ? env.SEMANTIC_SCHOLAR_API_KEY : void 0;
+        subrequests -= budget.maxRetries + 1;
+        result.fetchSteps++;
+        let res;
+        try {
+          res = await fetchers[step.source](step.opts, logger, apiKey);
+        } catch (e) {
+          res = { source: step.source, papers: [], errors: [`${step.source} failed: ${e}`] };
+        }
+        if (step.source === "arXiv") job.lastArxivAt = clock();
+        await absorb(env, job, step, res, logger);
+        job.next++;
+        job.tries = 0;
+        await save();
+        continue;
+      }
+      if (job.phase === "send") {
+        if (budget.interactive) break;
+        const remaining = job.queue.filter((id) => !job.sent.includes(id));
+        if (remaining.length === 0) {
+          if (subrequests < 1) break;
+          await finalize(env, job, logger, {}, save);
+          result.finished = true;
+          return result;
+        }
+        if (job.tries >= MAX_STEP_TRIES + 1) {
+          job.errors.push(`Stopped sending after repeated interruptions; ${remaining.length} paper(s) not delivered`);
+          job.queue = job.queue.filter((id) => job.sent.includes(id));
+          job.tries = 0;
+          await save();
+          continue;
+        }
+        const room = Math.min(SENDS_PER_INVOCATION - result.sends, subrequests - 4);
+        if (room < 1 || elapsed() > budget.wallMs) break;
+        job.tries++;
+        lock(12e4);
+        await save();
+        const batch = remaining.slice(0, room);
+        const already = await batchIsPaperSent(env, batch);
+        for (const id of batch) {
+          if (already.get(id)) {
+            job.sent.push(id);
+            continue;
+          }
+          const paper = job.accepted.find((p) => p.id === id);
+          if (!paper) {
+            job.sent.push(id);
+            continue;
+          }
+          subrequests--;
+          result.sends++;
+          try {
+            const r = await sendPaperToChats(env, paper, logger, job.target);
+            if (r.sent > 0) await markPaperSent(env, id);
+            else job.failed++;
+          } catch (e) {
+            job.failed++;
+            job.errors.push(`Failed to send "${paper.title.slice(0, 60)}": ${e}`);
+          }
+          job.sent.push(id);
+          await nap(SEND_GAP_MS);
+        }
+        job.tries = 0;
+        await save();
+        if (elapsed() > budget.wallMs) break;
+        continue;
+      }
+      break;
+    }
+  } catch (e) {
+    logger.error(`scan job failed: ${e}`);
+    job.errors.push(`Unexpected error: ${e}`);
+    await finalize(env, job, logger, { stoppedEarly: true }, save).catch((err) => logger.error(`report failed: ${err}`));
+    return { ...result, finished: true };
+  }
+  job.lockUntil = 0;
+  await save();
+  return result;
+}
+__name(runScanSteps, "runScanSteps");
+function noteSource(job, source) {
+  if (!job.perSource[source]) job.perSource[source] = { found: 0, errors: [], requests: 0 };
+  return job.perSource[source];
+}
+__name(noteSource, "noteSource");
+function compact(p) {
+  return {
+    id: p.id,
+    title: p.title,
+    source: p.source,
+    url: p.url,
+    abstract: (p.abstract || "").slice(0, ABSTRACT_KEEP_CHARS),
+    publishedAt: p.publishedAt,
+    authors: (p.authors || []).slice(0, 8),
+    doi: p.doi,
+    arxivId: p.arxivId,
+    journal: p.journal,
+    journalUrl: p.journalUrl,
+    category: p.category,
+    score: p.score ?? 0,
+    decision: p.decision ?? "reject",
+    matchedGroups: p.matchedGroups || [],
+    reason: p.reason
+  };
+}
+__name(compact, "compact");
+async function absorb(env, job, step, res, logger) {
+  const stat = noteSource(job, step.source);
+  stat.requests++;
+  stat.found += res.papers.length;
+  stat.errors.push(...res.errors);
+  job.errors.push(...res.errors.map((e) => `${step.source}: ${e}`));
+  job.found += res.papers.length;
+  if (step.source === "arXiv" && res.exhausted && !job.exhaustedChunks.includes(step.chunk)) job.exhaustedChunks.push(step.chunk);
+  const seen = new Set(job.seen);
+  const fresh = res.papers.filter((p) => {
+    if (seen.has(p.id)) return false;
+    seen.add(p.id);
+    return true;
+  });
+  job.seen = [...seen];
+  for (const p of fresh) {
+    const newest = job.newestBySource[step.source];
+    if (!newest || p.publishedAt > newest) job.newestBySource[step.source] = p.publishedAt;
+  }
+  if (fresh.length === 0) return;
+  const taxonomy = await loadTaxonomy(env);
+  const compiled = compileTaxonomy(taxonomy, categoryPolicyFor(job.field));
+  for (const p of fresh) {
+    const scored = scorePaper(p, compiled);
+    job.decisions[scored.decision] = (job.decisions[scored.decision] || 0) + 1;
+    if (isSendable(scored)) job.accepted.push(compact(scored));
+    else if (scored.decision === "review") {
+      job.review.push({
+        id: scored.id,
+        title: scored.title,
+        score: scored.score ?? 0,
+        matchedGroups: scored.matchedGroups || [],
+        reason: scored.reason || "",
+        url: scored.url,
+        publishedAt: scored.publishedAt,
+        abstract: (scored.abstract || "").slice(0, ABSTRACT_KEEP_CHARS),
+        authors: scored.authors,
+        journal: scored.journal,
+        doi: scored.doi,
+        arxivId: scored.arxivId
+      });
+    }
+  }
+  job.accepted = sortByScoreThenDate(job.accepted).slice(0, ACCEPTED_CAP);
+  job.review = job.review.sort((a, b) => (b.score ?? 0) - (a.score ?? 0)).slice(0, REVIEW_CAP);
+  logger.info(`scan job ${job.id}: ${step.source} chunk ${step.chunk + 1} \u2192 ${res.papers.length} papers, ${job.accepted.length} accepted so far`);
+}
+__name(absorb, "absorb");
 function sortByScoreThenDate(papers) {
   return [...papers].sort((a, b) => {
     const byScore = (b.score ?? 0) - (a.score ?? 0);
@@ -6077,245 +6184,27 @@ function sortByScoreThenDate(papers) {
   });
 }
 __name(sortByScoreThenDate, "sortByScoreThenDate");
-async function fetchSource(name, fetcher, fetchOptions, logger, apiKey) {
-  const startTime = Date.now();
-  logger.info(`Starting fetch from ${name}...`);
-  const result = await fetcher(fetchOptions, logger, apiKey);
-  const duration = Date.now() - startTime;
-  logger.info(`${name} completed in ${duration}ms: ${result.papers.length} papers, ${result.errors.length} errors`);
-  return { name, result };
+async function prepareSend(env, job, logger) {
+  await saveReviewList(env, job.review.slice(0, REVIEW_LIST_CAP));
+  const cutoff = Date.now() - FRESHNESS_HOURS * 3600 * 1e3;
+  const candidates = job.accepted.filter((p) => new Date(p.publishedAt).getTime() >= cutoff).map((p) => p.id);
+  const sentMap = candidates.length ? await batchIsPaperSent(env, candidates) : /* @__PURE__ */ new Map();
+  const unsent = candidates.filter((id) => !sentMap.get(id));
+  job.newCount = unsent.length;
+  job.queue = unsent.slice(0, job.maxPapers);
+  job.phase = "send";
+  job.tries = 0;
+  logger.info(`scan job ${job.id}: fetching done, ${job.accepted.length} accepted, ${job.newCount} new, sending ${job.queue.length}`);
 }
-__name(fetchSource, "fetchSource");
-async function fetchAndSendPapers(env, logger, opts = {}) {
-  const runStartedAt = Date.now();
-  const fetchDeadline = opts.budgetMs ? runStartedAt + Math.floor(opts.budgetMs * 0.7) : void 0;
-  if (opts.budgetMs) {
-    if (logger.maxRetries === void 0) logger.maxRetries = 1;
-    if (logger.requestTimeoutMs === void 0) logger.requestTimeoutMs = 12e3;
-  }
-  const allErrors = [];
-  let totalSent = 0;
-  let totalFailed = 0;
-  let papersFound = 0;
-  let papersNew = 0;
-  let papersAccepted = 0;
-  const now = /* @__PURE__ */ new Date();
-  const toDate = now.toISOString();
-  const fromDate = new Date(now.getTime() - QUERY_WINDOW_HOURS * 60 * 60 * 1e3).toISOString();
-  logger.info(`Fetching papers from ${fromDate} to ${toDate}`);
-  const settings = await loadSettings(env);
-  const taxonomy = await loadTaxonomy(env);
-  const target = resolveDeliveryTarget(settings, env);
-  const emptyResult = /* @__PURE__ */ __name((reason) => ({
-    totalSent: 0,
-    totalFailed: 0,
-    errors: [reason],
-    papersFound: 0,
-    papersAccepted: 0,
-    papersNew: 0,
-    decisions: { strong_accept: 0, accept: 0, review: 0, reject: 0 },
-    allPapers: [],
-    sourceStatuses: []
-  }), "emptyResult");
-  if (anchorTermCount(taxonomy) === 0) {
-    logger.warn("No topics yet (blank taxonomy): skipping the run");
-    return emptyResult("No topics yet: choose a field in /settings or import a taxonomy file");
-  }
-  if (!target) {
-    logger.warn("No delivery target: claim the bot on /setup first");
-    return emptyResult("No owner or channel yet: open /setup on the Worker and claim the bot");
-  }
-  const queryState = await loadQueryState(env);
-  const plan = buildFetchPlan(taxonomy, settings.field, queryState);
-  logger.info(
-    `Field: ${settings.field || "rf (default)"} \xB7 ${plan.chunks.length} query chunk(s), ${plan.keywords.length} of ${plan.totalTerms} terms this run \xB7 ${plan.categories.length} arXiv categories \xB7 delivering to ${target.kind}`
-  );
-  const n = plan.chunks.length;
-  const otherPages = n >= 3 ? 1 : 2;
-  const firstPages = n <= 1 ? ARXIV_MAX_PAGES : Math.max(1, ARXIV_MAX_PAGES - otherPages * (n - 1));
-  const optionsFor = /* @__PURE__ */ __name((sourceName) => plan.chunks.map((chunk, i) => ({
-    keywords: chunk,
-    categories: i === 0 ? plan.categories : [],
-    fromDate,
-    toDate,
-    maxResults: 200,
-    maxPages: i === 0 ? firstPages : otherPages
-  })).slice(0, sourceName === "Crossref" || sourceName === "arXiv" ? n : 1), "optionsFor");
-  const allPapers = [];
-  const sourceStatuses = [];
-  const newestBySource = {};
-  const sourcesToFetch = [
-    { name: "Crossref", fetcher: fetchFromCrossref, enabled: SOURCES.crossref.enabled, apiKey: void 0 },
-    { name: "arXiv", fetcher: fetchFromArxiv, enabled: SOURCES.arxiv.enabled, apiKey: void 0 },
-    // IEEE is a single fast request; place it after arXiv so the two core
-    // recency sources always run first. It is cut only if the budget is
-    // already exhausted (a manual scan) - the daily cron always reaches it.
-    { name: "IEEE", fetcher: fetchFromIEEE, enabled: SOURCES.ieee_xplore.enabled, apiKey: env.IEEE_API_KEY },
-    { name: "Semantic Scholar", fetcher: fetchFromSemanticScholar, enabled: SOURCES.semantic_scholar.enabled, apiKey: env.SEMANTIC_SCHOLAR_API_KEY },
-    { name: "OpenAlex", fetcher: fetchFromOpenAlex, enabled: SOURCES.openalex.enabled, apiKey: void 0 }
-  ];
-  for (let i = 0; i < sourcesToFetch.length; i++) {
-    const source = sourcesToFetch[i];
-    if (opts.budgetMs && Date.now() - runStartedAt > opts.budgetMs) {
-      logger.warn(`Time budget reached \u2014 skipping ${source.name}`);
-      sourceStatuses.push({
-        source: source.name,
-        papersFound: 0,
-        papersNew: 0,
-        errors: [],
-        skipped: "time budget reached",
-        timestamp: (/* @__PURE__ */ new Date()).toISOString()
-      });
-      continue;
-    }
-    if (!source.enabled) {
-      logger.info(`${source.name} is disabled, skipping`);
-      sourceStatuses.push({
-        source: source.name,
-        papersFound: 0,
-        papersNew: 0,
-        errors: [],
-        skipped: "disabled in config",
-        timestamp: (/* @__PURE__ */ new Date()).toISOString()
-      });
-      continue;
-    }
-    if ((source.name === "Semantic Scholar" || source.name === "IEEE") && !source.apiKey) {
-      logger.warn(`${source.name} skipped: no API key provided`);
-      sourceStatuses.push({
-        source: source.name,
-        papersFound: 0,
-        papersNew: 0,
-        errors: [],
-        skipped: "no API key",
-        timestamp: (/* @__PURE__ */ new Date()).toISOString()
-      });
-      continue;
-    }
-    try {
-      const name = source.name;
-      const result = { source: name, papers: [], errors: [] };
-      const requests = optionsFor(name);
-      for (let r = 0; r < requests.length; r++) {
-        if (r > 0 && fetchDeadline && Date.now() > fetchDeadline) {
-          result.errors.push(`skipped ${requests.length - r} query chunk(s): time budget`);
-          break;
-        }
-        const part = await fetchSource(name, source.fetcher, requests[r], logger, source.apiKey);
-        result.papers.push(...part.result.papers);
-        result.errors.push(...part.result.errors);
-      }
-      papersFound += result.papers.length;
-      allPapers.push(...result.papers);
-      for (const paper of result.papers) {
-        const seen = newestBySource[name];
-        if (!seen || paper.publishedAt > seen) newestBySource[name] = paper.publishedAt;
-      }
-      allErrors.push(...result.errors.map((e) => `${name}: ${e}`));
-      sourceStatuses.push({
-        source: name,
-        papersFound: result.papers.length,
-        papersNew: 0,
-        // Will update after dedup/freshness filter
-        errors: result.errors,
-        timestamp: (/* @__PURE__ */ new Date()).toISOString()
-      });
-      logger.info(`${name} returned ${result.papers.length} papers from ${requests.length} request(s)`);
-    } catch (e) {
-      const errorMsg = `${source.name} fetch failed: ${e}`;
-      allErrors.push(errorMsg);
-      logger.error(errorMsg);
-      sourceStatuses.push({
-        source: source.name,
-        papersFound: 0,
-        papersNew: 0,
-        errors: [String(e)],
-        timestamp: (/* @__PURE__ */ new Date()).toISOString()
-      });
-    }
-    if (i < sourcesToFetch.length - 1) {
-      await sleep(opts.sourceDelayMs ?? SOURCE_DELAY_MS);
-    }
-  }
-  await saveQueryState(env, plan.nextState);
-  const uniquePapers = deduplicatePapers(allPapers);
-  logger.info(`Total unique papers after deduplication: ${uniquePapers.length}`);
-  logger.deadlineAt = fetchDeadline;
-  const compiled = compileTaxonomy(taxonomy, categoryPolicyFor(settings.field));
-  const scoredPapers = uniquePapers.slice(0, MAX_SCORED_PAPERS).map((p) => scorePaper(p, compiled));
-  const decisions = countDecisions(scoredPapers);
-  for (const scored of scoredPapers) {
-    logger.info(
-      `[gate] ${scored.decision} ${scored.score.toFixed(1)} | ${scored.matchedGroups.join(",") || "-"} | ${scored.title.slice(0, 80)}`
-    );
-  }
-  const acceptedPapers = scoredPapers.filter(isSendable);
-  papersAccepted = acceptedPapers.length;
-  const reviewEntries = scoredPapers.filter((p) => p.decision === "review").map((p) => ({
-    id: p.id,
-    title: p.title,
-    score: p.score,
-    matchedGroups: p.matchedGroups,
-    reason: p.reason,
-    url: p.url,
-    publishedAt: p.publishedAt,
-    abstract: p.abstract,
-    authors: p.authors,
-    journal: p.journal,
-    doi: p.doi,
-    arxivId: p.arxivId
-  }));
-  await saveReviewList(env, reviewEntries);
-  logger.info(
-    `Relevance gate: ${scoredPapers.length} scored, ${papersAccepted} accepted (strong=${decisions.strong_accept}, accept=${decisions.accept}, review=${decisions.review}, reject=${decisions.reject})`
-  );
-  const sortedPapers = sortByScoreThenDate(acceptedPapers);
-  const freshnessCutoff = new Date(now.getTime() - FRESHNESS_HOURS * 60 * 60 * 1e3);
-  const paperIds = sortedPapers.filter((p) => new Date(p.publishedAt) >= freshnessCutoff).map((p) => p.id);
-  const sentMap = paperIds.length > 0 ? await batchIsPaperSent(env, paperIds) : /* @__PURE__ */ new Map();
-  const papersToSend = [];
-  for (const paper of sortedPapers) {
-    const paperDate = new Date(paper.publishedAt);
-    if (paperDate < freshnessCutoff) continue;
-    if (sentMap.get(paper.id)) continue;
-    papersToSend.push(paper);
-  }
-  papersNew = papersToSend.length;
-  logger.info(`New accepted papers to send (within ${FRESHNESS_HOURS}h): ${papersNew}`);
-  for (const status of sourceStatuses) {
-    status.papersNew = Math.min(status.papersFound, papersNew);
-  }
-  if (papersToSend.length > 0) {
-    const maxPapers = opts.maxPapers ?? SCHEDULED_MAX_PAPERS;
-    const papersToSendNow = papersToSend.slice(0, maxPapers);
-    if (papersToSend.length > maxPapers) {
-      logger.warn(`Limiting to ${maxPapers} papers for this run (${papersToSend.length} total new papers; the rest go on the next run)`);
-    }
-    const sentPaperIds = [];
-    for (const paper of papersToSendNow) {
-      if (opts.budgetMs && Date.now() - runStartedAt > opts.budgetMs) {
-        logger.warn(`Time budget of ${opts.budgetMs}ms reached \u2014 stopping sends early`);
-        allErrors.push("Stopped early to stay within the time budget; remaining papers will be sent on the next run");
-        break;
-      }
-      try {
-        const result = await sendPaperToChats(env, paper, logger, target);
-        totalSent += result.sent;
-        totalFailed += result.failed;
-        if (result.sent > 0) {
-          sentPaperIds.push(paper.id);
-          logger.info(`Sent paper: ${paper.title} (${result.sent} targets)`);
-        }
-      } catch (e) {
-        totalFailed++;
-        allErrors.push(`Failed to send "${paper.title}": ${e}`);
-        logger.error(`Failed to send paper: ${e}`);
-      }
-    }
+__name(prepareSend, "prepareSend");
+async function finalize(env, job, logger, opts, save) {
+  const delivered = job.accepted.filter((p) => job.sent.includes(p.id));
+  const deliveredCount = delivered.length;
+  if (delivered.length) {
     await saveFeedbackMap(
       env,
       dayTag(),
-      papersToSendNow.map((p) => ({
+      delivered.map((p) => ({
         code: shortCode(p.id),
         id: p.id,
         title: p.title,
@@ -6325,67 +6214,100 @@ async function fetchAndSendPapers(env, logger, opts = {}) {
         url: p.url
       }))
     );
-    if (sentPaperIds.length > 0) {
-      await batchMarkPaperSent(env, sentPaperIds);
-    }
-    if (sentPaperIds.length < papersToSend.length) {
-      allErrors.push(
-        `Sent ${sentPaperIds.length} of ${papersToSend.length} new papers; the remaining ${papersToSend.length - sentPaperIds.length} will be sent on the next scheduled run`
-      );
-    }
-  } else {
-    logger.info("No new papers to send");
   }
-  const lastRunData = {
-    runTime: now.toISOString(),
-    totalPapersFound: papersFound,
-    totalPapersAccepted: papersAccepted,
-    decisions,
-    totalPapersNew: papersNew,
-    totalSent,
-    totalFailed,
-    sources: sourceStatuses,
-    papers: acceptedPapers
-    // Only relevant papers, so /recent can't replay rejects
+  const statuses = Object.entries(job.perSource).map(([source, s]) => ({
+    source,
+    papersFound: s.found,
+    papersNew: 0,
+    errors: s.errors,
+    skipped: s.skipped,
+    timestamp: (/* @__PURE__ */ new Date()).toISOString()
+  }));
+  const lastRun = {
+    runTime: new Date(job.createdAt).toISOString(),
+    totalPapersFound: job.found,
+    totalPapersAccepted: job.accepted.length,
+    decisions: job.decisions,
+    totalPapersNew: job.newCount,
+    totalSent: deliveredCount,
+    totalFailed: job.failed,
+    sources: statuses,
+    papers: job.accepted
   };
-  await saveLastRun(env, lastRunData);
+  await saveLastRun(env, lastRun);
   await saveRunLog(env, {
     date: dayTag(),
-    runTime: now.toISOString(),
-    fetched: papersFound,
-    accepted: papersAccepted,
-    newCount: papersNew,
-    sent: totalSent,
-    decisions,
-    sources: sourceStatuses.map((s) => ({
-      source: s.source,
-      found: s.papersFound,
-      skipped: s.skipped,
-      errorCount: s.errors.length
-    })),
-    reviewTitles: reviewEntries.slice(0, REVIEW_LIST_CAP).map((e) => e.title),
-    newestBySource
+    runTime: new Date(job.createdAt).toISOString(),
+    fetched: job.found,
+    accepted: job.accepted.length,
+    newCount: job.newCount,
+    sent: deliveredCount,
+    decisions: job.decisions,
+    sources: statuses.map((s) => ({ source: s.source, found: s.papersFound, skipped: s.skipped, errorCount: s.errors.length })),
+    reviewTitles: job.review.slice(0, REVIEW_LIST_CAP).map((e) => e.title),
+    newestBySource: job.newestBySource
   });
-  await saveLastRunStatus(env, sourceStatuses);
-  return { totalSent, totalFailed, errors: allErrors, papersFound, papersAccepted, papersNew, decisions, allPapers, sourceStatuses };
-}
-__name(fetchAndSendPapers, "fetchAndSendPapers");
-async function runScheduledFetch(env, scheduledTime, opts = {}) {
-  const logger = createLogger(env);
-  logger.info(`Scheduled run triggered at ${new Date(scheduledTime).toISOString()}`);
-  try {
-    const result = await fetchAndSendPapers(env, logger, opts);
-    logger.info(`Scheduled run complete: sent=${result.totalSent}, failed=${result.totalFailed}, found=${result.papersFound}, new=${result.papersNew}`);
-    if (result.errors.length > 0) {
-      logger.warn(`Errors: ${result.errors.join("; ")}`);
-    }
-    return result;
-  } catch (e) {
-    logger.error(`Scheduled run failed: ${e}`);
-    return null;
+  await saveLastRunStatus(env, statuses);
+  if (job.phase !== "fetch" || job.next >= job.steps.length) await saveQueryState(env, job.nextQueryState);
+  job.phase = "done";
+  job.lockUntil = 0;
+  await save();
+  if (job.reportChatId !== null && job.reportChatId !== void 0) {
+    const text = formatReport(job, deliveredCount, !!opts.stoppedEarly);
+    const r = await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, job.reportChatId, text, logger);
+    if (!r?.ok) logger.warn("scan job: the report could not be sent");
   }
+  logger.info(`scan job ${job.id} finished: found=${job.found} accepted=${job.accepted.length} new=${job.newCount} sent=${deliveredCount}`);
 }
-__name(runScheduledFetch, "runScheduledFetch");
+__name(finalize, "finalize");
+function formatReport(job, delivered, stoppedEarly) {
+  const minutes = Math.max(1, Math.round((Date.now() - job.createdAt) / 6e4));
+  const where = job.target.kind === "channel" && !job.target.fallback ? " to your channel" : "";
+  let head;
+  if (stoppedEarly) {
+    head = delivered > 0 ? `\u26A0\uFE0F <b>Scan stopped early</b> \u2014 delivered ${delivered} new paper${delivered === 1 ? "" : "s"}${where} before it stopped.` : "\u274C <b>The scan couldn't finish.</b>";
+  } else if (delivered > 0) {
+    head = job.kind === "scheduled" ? `\u{1F4EC} That's all for now: <b>${delivered}</b> new paper${delivered === 1 ? "" : "s"}${where}.` : `\u2705 <b>Scan finished</b> \u2014 found <b>${delivered}</b> new paper${delivered === 1 ? "" : "s"}${where}.`;
+  } else {
+    head = job.kind === "scheduled" ? "\u{1F4ED} No new papers matched your topics this time." : "\u{1F4ED} <b>Scan finished</b> \u2014 no new papers matched your topics.";
+  }
+  if (job.kind === "scheduled" && !stoppedEarly && job.errors.length === 0) return head;
+  const lines = [head, ""];
+  lines.push(`Checked ${job.found} papers from the last 7 days \xB7 ${job.accepted.length} matched your topics \xB7 ${job.newCount} not sent before.`);
+  if (job.newCount > job.queue.length) lines.push(`${job.newCount - job.queue.length} more will come with the next delivery (papers per delivery: ${job.maxPapers}).`);
+  const per = Object.entries(job.perSource).map(([s, v]) => `${escapeHtml(s)} ${v.found}${v.errors.length ? ` (${v.errors.length} problem${v.errors.length === 1 ? "" : "s"})` : ""}`);
+  if (per.length) lines.push(`Sources: ${per.join(" \xB7 ")}`);
+  lines.push(`Took about ${minutes} min.`);
+  if (delivered === 0 && !stoppedEarly && job.accepted.length === 0) {
+    lines.push("", "<i>Tip: add your own keywords \u2014 /export, edit the file, send it back.</i>");
+  }
+  if (job.errors.length) {
+    const shown = job.errors.slice(0, 6).map((e) => `\u2022 ${escapeHtml(e.slice(0, 200))}`);
+    if (job.errors.length > 6) shown.push(`\u2022 \u2026and ${job.errors.length - 6} more`);
+    lines.push("", "<b>Problems:</b>", ...shown);
+  }
+  return lines.join("\n");
+}
+__name(formatReport, "formatReport");
+
+// src/index.ts
+async function ensureMinuteCron(env, logger) {
+  const r = await ensureMinuteSchedule(env.PAPER_KV, () => loadCfConnection(env));
+  if (r === "set") logger.info("cron trigger switched to every minute");
+  else if (r === "failed") logger.warn("could not switch the cron trigger to every minute (will retry in an hour)");
+}
+__name(ensureMinuteCron, "ensureMinuteCron");
+function webhookScanStarter(env, logger, ctx) {
+  return async (chatId) => {
+    const settings = await loadSettings(env);
+    const r = await startScanJob(env, "manual", { reportChatId: chatId, maxPapers: scheduledMaxPapers(settings) });
+    if (r.status === "started") {
+      ctx.waitUntil(runScanSteps(env, logger, WEBHOOK_BUDGET).catch((e) => logger.warn(`scan step failed: ${e}`)));
+    }
+    return r.status;
+  };
+}
+__name(webhookScanStarter, "webhookScanStarter");
 function scheduledMaxPapers(settings) {
   return settings.maxPapers && settings.maxPapers > 0 ? Math.min(settings.maxPapers, SCHEDULED_MAX_PAPERS) : SCHEDULED_MAX_PAPERS;
 }
@@ -6436,12 +6358,10 @@ var index_default = {
         return new Response("Unauthorized", { status: 401 });
       }
       logger.info("Manual fetch triggered via HTTP");
-      const result = await fetchAndSendPapers(env, logger, {
-        maxPapers: MANUAL_MAX_PAPERS,
-        budgetMs: MANUAL_RUN_BUDGET_MS,
-        sourceDelayMs: 500
-      });
-      return new Response(JSON.stringify(result), {
+      const settings = await loadSettings(env);
+      const started = await startScanJob(env, "manual", { maxPapers: scheduledMaxPapers(settings) });
+      const run = started.status === "started" || started.status === "running" ? await runScanSteps(env, logger, { ...SLOW_CRON_BUDGET, maxFetchSteps: 20 }) : null;
+      return new Response(JSON.stringify({ status: started.status, run }), {
         headers: { "Content-Type": "application/json" }
       });
     }
@@ -6451,13 +6371,10 @@ var index_default = {
         return new Response("Unauthorized", { status: 401 });
       }
       logger.info("Scheduled pipeline triggered manually via /run-cron");
-      const full = url.searchParams.get("full") === "1";
-      const result = await runScheduledFetch(
-        env,
-        Date.now(),
-        full ? {} : { budgetMs: MANUAL_RUN_BUDGET_MS, sourceDelayMs: 500 }
-      );
-      return new Response(JSON.stringify({ status: result ? "completed" : "failed", result }), {
+      const settings = await loadSettings(env);
+      const started = await startScanJob(env, "scheduled", { maxPapers: scheduledMaxPapers(settings) });
+      const run = started.status === "started" || started.status === "running" ? await runScanSteps(env, logger, { ...SLOW_CRON_BUDGET, maxFetchSteps: 20 }) : null;
+      return new Response(JSON.stringify({ status: started.status, run }), {
         headers: { "Content-Type": "application/json" }
       });
     }
@@ -6471,17 +6388,8 @@ var index_default = {
       }
       const update = await request.json();
       ctx.waitUntil(checkPendingUpdate(env, logger).catch((e) => logger.warn(`pending-update check failed: ${e}`)));
-      const promise = handleTelegramUpdate(
-        env,
-        update,
-        logger,
-        () => fetchAndSendPapers(env, logger, {
-          maxPapers: MANUAL_MAX_PAPERS,
-          budgetMs: MANUAL_RUN_BUDGET_MS,
-          sourceDelayMs: 500
-        })
-      );
-      ctx.waitUntil(promise);
+      ctx.waitUntil(ensureMinuteCron(env, logger).catch((e) => logger.warn(`cron check failed: ${e}`)));
+      ctx.waitUntil(handleTelegramUpdate(env, update, logger, webhookScanStarter(env, logger, ctx)));
       return new Response("OK");
     }
     if (url.pathname === "/" && (request.method === "GET" || request.method === "HEAD")) return handleSetupPage(request, env, logger);
@@ -6493,21 +6401,33 @@ var index_default = {
   // exists, and every cron firing then dies instantly with
   // "Handler does not export a scheduled() function" (0 subrequests, KV untouched).
   //
-  // The cron fires every 30 minutes; deliveries run at the owner's chosen local
+  // The cron fires every minute (older installs: every 30 minutes); deliveries run at the owner's chosen local
   // times (every day, twice a day or weekly; see /settings). A tick that is not due
   // costs one KV read.
   async scheduled(event, env, _ctx) {
     if (needsInstall(env) || !env.PAPER_KV) return;
     const logger = createLogger(env);
     await checkPendingUpdate(env, logger).catch((e) => logger.warn(`pending-update check failed: ${e}`));
+    await ensureMinuteCron(env, logger).catch((e) => logger.warn(`cron check failed: ${e}`));
+    const fast = event.cron === INSTALL_CRON;
+    const budget = fast ? CRON_BUDGET : SLOW_CRON_BUDGET;
+    const job = await loadJob(env);
+    if (isActive(job, event.scheduledTime)) {
+      await runScanSteps(env, logger, budget);
+      return;
+    }
     const settings = await loadSettings(env);
     if (!isDueHour(event.scheduledTime, settings)) return;
     const lastRunDate = await env.PAPER_KV.get(SCHEDULE_GUARD_KEY);
     const { due, localDate } = isDue(event.scheduledTime, settings, lastRunDate);
     if (!due) return;
     await env.PAPER_KV.put(SCHEDULE_GUARD_KEY, localDate, { expirationTtl: 9 * 86400 });
-    const maxPapers = scheduledMaxPapers(settings);
-    await runScheduledFetch(env, event.scheduledTime, { maxPapers });
+    const started = await startScanJob(env, "scheduled", { maxPapers: scheduledMaxPapers(settings) });
+    if (started.status === "started") {
+      await runScanSteps(env, logger, budget);
+    } else {
+      logger.warn(`scheduled delivery skipped: ${started.status}`);
+    }
     const ownerChat = operatorIds(env, settings.ownerId)[0];
     await notifyIfUpdateAvailable(env, ownerChat, logger).catch((e) => logger.warn(`update check failed: ${e}`));
   }

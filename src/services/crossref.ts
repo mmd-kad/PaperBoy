@@ -116,6 +116,9 @@ function parseCrossrefWork(work: CrossrefWork): Paper | null {
   };
 }
 
+/** Only the fields parseCrossrefWork reads. */
+export const CROSSREF_SELECT = "DOI,title,abstract,author,container-title,published,published-online,published-print,URL,publisher";
+
 export async function fetchFromCrossref(
   options: FetchOptions,
   logger: any,
@@ -130,12 +133,16 @@ export async function fetchFromCrossref(
 
   const contactEmail = logger.env?.CONTACT_EMAIL || "";
   const mailtoParam = contactEmail ? `&mailto=${encodeURIComponent(contactEmail)}` : "";
-  const url = `${CROSSREF_API_BASE}?query=${encodeURIComponent(query)}&filter=from-pub-date:${from},until-pub-date:${to}&rows=${options.maxResults || 100}&sort=published&order=desc${mailtoParam}`;
+  // has-abstract + select: papers without an abstract are dropped anyway, and the
+  // full records (references, licences, funders...) were ~4x the bytes: slower to
+  // download and costly to JSON.parse on the free plan's 10 ms CPU budget.
+  const url = `${CROSSREF_API_BASE}?query=${encodeURIComponent(query)}&filter=from-pub-date:${from},until-pub-date:${to},has-abstract:true` +
+    `&rows=${options.maxResults || 100}&sort=published&order=desc&select=${CROSSREF_SELECT}${mailtoParam}`;
 
   logger.debug(`Crossref query: ${query}`);
 
   try {
-    const userAgent = `paperboy/1.2 (+https://github.com/mmd-kad/Paper-Boy${contactEmail ? `; mailto:${contactEmail}` : ""})`;
+    const userAgent = `paperboy/1.4 (+https://github.com/mmd-kad/Paper-Boy${contactEmail ? `; mailto:${contactEmail}` : ""})`;
 
     const response = await fetchWithRetry(url, {
       headers: {

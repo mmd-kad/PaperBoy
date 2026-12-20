@@ -32,6 +32,7 @@
   "src/services/query.ts",
   "src/services/relevance.ts",
   "src/services/review.ts",
+  "src/services/scan_job.ts",
   "src/services/semantic_scholar.ts",
   "src/services/settings.ts",
   "src/services/taxonomy.ts",

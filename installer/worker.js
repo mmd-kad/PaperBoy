@@ -4,7 +4,7 @@ var __name = (target, value) => __defProp(target, "name", { value, configurable:
 // ../package.json
 var package_default = {
   name: "paperboy",
-  version: "1.4.0",
+  version: "1.4.1",
   description: "Self-hosted Telegram paper digest: fetches new papers, filters them with an editable relevance taxonomy, sends the relevant ones to your chat or channel. Runs on Cloudflare Workers (free plan).",
   main: "src/index.ts",
   scripts: {
@@ -209,7 +209,7 @@ async function callTelegram(token, method, body) {
 __name(callTelegram, "callTelegram");
 
 // ../src/services/cf_install.ts
-var INSTALL_CRON = "0,30 * * * *";
+var INSTALL_CRON = "* * * * *";
 var MANAGED = /* @__PURE__ */ new Set(["PAPER_KV", "TELEGRAM_BOT_TOKEN", "CF_API_TOKEN", "CF_ACCOUNT_ID", "CF_SCRIPT_NAME", "OWNER_ID", "LOG_LEVEL", "TELEGRAM_WEBHOOK_SECRET"]);
 function buildInstallMetadata(opts) {
   const bindings = [

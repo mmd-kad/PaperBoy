@@ -1,24 +1,22 @@
 {
-  "version": "1.4.0",
+  "version": "1.4.1",
   "released": "2026-12-20",
   "notes": [
-    "New installer page: fill in your bot token, Telegram user ID and a Cloudflare token, and Paperboy is installed in your own Cloudflare account and connected to Telegram. No GitHub account, no terminal. It stores and logs nothing. (Prefer not to use it? The paste-it-yourself install still works.)",
-    "First-run setup is now five short steps: updates, your topics, where papers go, schedule, and papers per delivery. The bot sends you a topics.txt to fill in, or start from a ready list (RF, Machine learning, Biomedical).",
-    "Step 1 asks \"Keep one-tap updates on?\" — say no and the bot deletes its Cloudflare token and only tells you about new versions. You can change your mind any time in /settings → Updates.",
-    "Schedule choices: every day, twice a day (the second delivery 12 hours later), or once a week on a weekday you pick, in your time zone.",
-    "Choose at most 10, 20 or all papers per delivery.",
-    "Run your own installer: paste installer/worker.js into a new Worker.",
-    "Opening your Worker's address now runs the same setup as /setup.",
-    "Your Telegram user ID is optional on the installer (recommended: it locks the bot to you at once). Without it you get a one-time \"become the owner\" link on the success page.",
-    "Every update asks first and shows what's new. Before updating, the bot sends you a backup file; if it can't, it doesn't update.",
-    "New /backup and Settings → Backup & restore: get a backup any time, and restore it by sending the file back.",
-    "Undo update: after a one-tap update, go back to the previous version for 7 days. Your settings and topics aren't touched."
+    "Fixed: the first scan could stop silently on the free plan — \"Searching…\" and then nothing. Cloudflare stops work started from a Telegram message 30 seconds after the reply, and a scan takes longer than that.",
+    "Scans now run in small steps in the background and pick up where they left off. You always get a message at the end: the papers found, \"no new papers matched your topics\", or what went wrong.",
+    "The bot now checks in every minute instead of every 30 minutes, so scans finish within a few minutes. With one-tap updates on, it changes this by itself after updating.",
+    "A scan that gets stuck is stopped after 30 minutes and you're told why.",
+    "Fixed: a paper containing the word \"constructor\" could make a scan fail.",
+    "Faster and lighter searches: Crossref now returns only papers with abstracts, and only the fields the bot uses."
   ],
   "bundle": "update/bundle.json",
-  "sha256": "0bc35ff33cb57f59ec9d039fb1073a82526e177e1a5f4178b2050817772f4887",
+  "sha256": "f9d0aed7e0296ad717d591d71bf038f3036f5ffb351797c0eefc4b2098cee7f1",
   "worker": "update/worker.js",
-  "worker_sha256": "08b7d253b24b51248cdc32b4b18e31e1995e2cb9a39ef382cfc8142e9336843d",
+  "worker_sha256": "e58f4871310fc4cbe92e720529574f29e448be4634e032bb593dc1e99c956389",
   "main_module": "worker.js",
   "compatibility_date": "2024-11-01",
-  "compatibility_flags": []
+  "compatibility_flags": [],
+  "wrangler_changes": [
+    "Only if one-tap updates are off: set the schedule to every minute — Cloudflare dashboard → your Worker → Settings → Trigger events → `* * * * *` (or `crons = [\"* * * * *\"]` in wrangler.toml). With one-tap updates the bot does this itself. Without it scans still finish, just more slowly."
+  ]
 }

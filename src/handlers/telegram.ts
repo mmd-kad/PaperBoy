@@ -211,17 +211,10 @@ export async function sendPaperToChats(
   return { sent, failed };
 }
 
-// The pipeline result, as returned by fetchAndSendPapers() in index.ts
-export interface FetchRunResult {
-  totalSent: number;
-  totalFailed: number;
-  errors: string[];
-  papersFound?: number;
-  papersAccepted?: number;
-  papersNew?: number;
-  decisions?: Record<string, number>;
-  sourceStatuses?: SourceRunStatus[];
-}
+/** What starting a scan did. The scan job itself reports when it ends. */
+export type ScanStartStatus = "started" | "running" | "no_topics" | "no_target";
+/** Queues a scan job (index.ts supplies it, because it needs the ExecutionContext). */
+export type ScanStarter = (chatId: number) => Promise<ScanStartStatus>;
 
 
 /** Replace the two buttons with the recorded vote, so a message cannot be voted twice. */
@@ -537,7 +530,7 @@ async function handleSettingsCallback(
   parts: string[],
   settings: Settings,
   logger: Logger,
-  fetchAndSendPapers: () => Promise<FetchRunResult>
+  startScan: ScanStarter
 ): Promise<Response> {
   const chatId = query.message?.chat?.id;
   const messageId = query.message?.message_id;
@@ -757,7 +750,7 @@ async function handleSettingsCallback(
 
     if (action === "scan") {
     await answerCallbackQuery(env, query.id, "Scanning…", logger);
-    await runScan(env, chatId, query.from.id, query.from?.username || "unknown", logger, fetchAndSendPapers);
+    await runScan(env, chatId, query.from.id, query.from?.username || "unknown", logger, startScan);
     return new Response("OK");
   }
 
@@ -978,7 +971,7 @@ async function handleCallbackQuery(
   env: Env,
   query: any,
   logger: Logger,
-  fetchAndSendPapers: () => Promise<FetchRunResult>
+  startScan: ScanStarter
 ): Promise<Response> {
   const userId = query.from?.id;
   const data = String(query.data || "");
@@ -997,7 +990,7 @@ async function handleCallbackQuery(
     await answerCallbackQuery(env, query.id, "", logger);
     return new Response("OK");
   }
-  if (parts[0] === "s") return handleSettingsCallback(env, query, parts, settings, logger, fetchAndSendPapers);
+  if (parts[0] === "s") return handleSettingsCallback(env, query, parts, settings, logger, startScan);
   if (parts[0] === "u") return handleUpdateCallback(env, query, parts, settings, logger);
   if (parts[0] === "b") return handleBackupCallback(env, query, parts, logger);
 
@@ -1041,7 +1034,7 @@ async function runScan(
   userId: number,
   username: string,
   logger: Logger,
-  fetchAndSendPapers: () => Promise<FetchRunResult>
+  startScan: ScanStarter
 ): Promise<void> {
   // A blank taxonomy cannot match anything: say so instead of spending a scan.
   const taxonomy = await loadTaxonomy(env);
@@ -1065,94 +1058,45 @@ async function runScan(
         return;
       }
 
-      const startedAt = Date.now();
-
-      await sendTelegramMessage(
-        env.TELEGRAM_BOT_TOKEN,
-        chatId,
-        "\u{1F50D} <b>Scan started…</b>\nQuerying the paper sources. A report follows when it finishes.",
-        logger
-      );
-
-      // A report is sent on EVERY outcome — success, empty result, or failure.
-            // The user must never be left guessing whether a scan ran.
-            let report: string;
-
-            // Manual scans get one fast attempt per source: a Cloudflare HTTP invocation
-            // is killed long before a cron's 15 minutes, and retries were what truncated
-            // earlier /scan runs before this report could be sent.
-            // One retry and a 12s per-attempt timeout: arXiv returns ~470KB and a
-            // single attempt at 7s dropped the entire source on a healthy run.
-            logger.maxRetries = 1;
-            logger.requestTimeoutMs = 12000;
-
-            try {
-        const result = await fetchAndSendPapers();
-        const seconds = ((Date.now() - startedAt) / 1000).toFixed(0);
-        const found = result.papersFound ?? 0;
-        const isNew = result.papersNew ?? 0;
-
-        const header = result.errors.length > 0
-          ? "\u26A0\uFE0F <b>Scan finished with warnings</b>"
-          : "\u2705 <b>Scan finished</b>";
-
-        const accepted = result.papersAccepted ?? found;
-                const tally = result.decisions
-                  ? ` (strong ${result.decisions.strong_accept}, accept ${result.decisions.accept}, review ${result.decisions.review}, reject ${result.decisions.reject})`
-                  : "";
-
-                report =
-                  `${header}\n` +
-                  `<b>Fetched:</b> ${found} papers from the last 7 days\n` +
-                  `<b>Relevant:</b> ${accepted} passed the filter${tally}\n` +
-                  `<b>New since last run:</b> ${isNew}\n` +
-                  `<b>Delivered:</b> ${result.totalSent}\n` +
-                  `<b>Failed:</b> ${result.totalFailed}\n` +
-                  `<b>Took:</b> ${seconds}s`;
-
-        if (result.sourceStatuses && result.sourceStatuses.length > 0) {
-          report += "\n\n<b>Per source:</b>";
-          for (const s of result.sourceStatuses) {
-            report += `\n\u2022 <b>${escapeHtml(s.source)}</b>: ${s.papersFound} found`;
-            if (s.skipped) report += ` — skipped (${escapeHtml(s.skipped)})`;
-            if (s.errors.length > 0) report += ` — ${s.errors.length} error(s)`;
-          }
-        }
-
-        if (isNew === 0 && result.errors.length === 0) {
-          report += "\n\n<i>Nothing new: no unsent papers in the 7-day window. That is normal when today's papers were already posted.</i>";
-        }
-
-        if (result.errors.length > 0) {
-          report += "\n\n<b>Errors:</b>\n" +
-            result.errors.map(e => `\u2022 ${escapeHtml(e)}`).join("\n");
-        }
-
-        await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, report, logger);
-        logger.info(`/scan complete: found=${found}, new=${isNew}, sent=${result.totalSent} in ${seconds}s`);
-      } catch (e) {
-        logger.error(`/scan failed: ${e}`);
-        report =
-          "\u274C <b>Scan failed</b>\n" +
-          `<b>Error:</b> ${escapeHtml(String(e))}\n\n` +
-          "The daily run is unaffected.";
-        await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, report, logger);
-      }
-
+  // The scan itself runs as a background job in small steps (see scan_job.ts); this
+  // only queues it. The job always ends with a report in this chat.
+  let status: ScanStartStatus;
+  try {
+    status = await startScan(chatId);
+  } catch (e) {
+    logger.error(`/scan could not start: ${e}`);
+    await sendTelegramMessage(
+      env.TELEGRAM_BOT_TOKEN,
+      chatId,
+      `\u274C <b>The scan couldn't start.</b>\n${escapeHtml(String(e)).slice(0, 300)}`,
+      logger
+    );
+    return;
+  }
+  const text =
+    status === "running"
+      ? "\u23F3 A scan is already running. I'll message you when it's done."
+      : status === "no_topics"
+        ? NO_TOPICS_MESSAGE
+        : status === "no_target"
+          ? "\u26A0\uFE0F No delivery chat is set yet. Open /settings and choose where papers go."
+          : "\u{1F50D} <b>Searching for new papers…</b>\nThis takes a few minutes. I'll message you when it's done.";
+  await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, text, logger);
+  logger.info(`/scan: ${status}`);
 }
 
 async function handleUpdateInner(
   env: Env,
   update: any,
   logger: Logger,
-  fetchAndSendPapers: () => Promise<FetchRunResult>
+  startScan: ScanStarter
 ): Promise<Response> {
   if (update.my_chat_member) {
     return handleMyChatMember(env, update.my_chat_member, logger);
   }
 
   if (update.callback_query) {
-    return handleCallbackQuery(env, update.callback_query, logger, fetchAndSendPapers);
+    return handleCallbackQuery(env, update.callback_query, logger, startScan);
   }
 
   const message = update.message;
@@ -1418,7 +1362,7 @@ async function handleUpdateInner(
 
   // /scan — run the full fetch pipeline immediately ("scan now")
   if (text === "/scan" || text.startsWith("/scan ") || text.startsWith("/scan@")) {
-    await runScan(env, chatId, userId, username, logger, fetchAndSendPapers);
+    await runScan(env, chatId, userId, username, logger, startScan);
     return new Response("OK");
   }
 
@@ -1643,7 +1587,7 @@ async function handleUpdateInner(
   return new Response("OK");
 }
 
-export async function handleWebhook(env: Env, request: Request, logger: Logger, fetchAndSendPapers: () => Promise<any>): Promise<Response> {
+export async function handleWebhook(env: Env, request: Request, logger: Logger, startScan: ScanStarter): Promise<Response> {
   if (request.method !== "POST") {
     return new Response("Method not allowed", { status: 405 });
   }
@@ -1656,7 +1600,7 @@ export async function handleWebhook(env: Env, request: Request, logger: Logger, 
 
   try {
     const update = await request.json();
-    await handleTelegramUpdate(env, update, logger, fetchAndSendPapers);
+    await handleTelegramUpdate(env, update, logger, startScan);
     return new Response("OK");
   } catch (e) {
     logger.error(`Webhook error: ${e}`);
@@ -1673,10 +1617,10 @@ export async function handleTelegramUpdate(
   env: Env,
   update: any,
   logger: Logger,
-  fetchAndSendPapers: () => Promise<FetchRunResult>
+  startScan: ScanStarter
 ): Promise<Response> {
   try {
-    return await handleUpdateInner(env, update, logger, fetchAndSendPapers);
+    return await handleUpdateInner(env, update, logger, startScan);
   } catch (e) {
     logger.error(`command handler threw: ${e}`);
     const chatId = update?.message?.chat?.id ?? update?.callback_query?.message?.chat?.id;
