@@ -5,6 +5,10 @@ the owner is told an update is available. Keep them short and in plain English.
 Bullets under a "### Manual wrangler steps" heading are shown as a manual step
 (an update never changes your wrangler.toml).
 
+## 1.4.3 — 2026-12-22
+
+- New: the bot tells you about a new version by itself, within about an hour of its release, instead of waiting for your next delivery. It checks once an hour between 08:00 and 22:00 your time, so it never messages you at night, and tells you once per version. Nothing changes until you tap Update now.
+
 ## 1.4.2 — 2026-12-22
 
 - Fixed: scheduled scans could miss arXiv papers. When arXiv was slow or busy for a moment, those pages were given up and listed under "Problems". Now each one is tried again 3 minutes later, and once more after 8 minutes, before the bot gives up.

@@ -344,6 +344,39 @@ describe("scheduled(): every-minute ticks drive the job", () => {
   });
 });
 
+describe("update notice without /update", () => {
+  it("is sent within the hour in the daytime, once per version, never at night", async () => {
+    const env = await owner({ period: "daily", utcOffsetMinutes: 210, hour: 19 }); // UTC+3:30, delivery 19:00
+    let versionFetches = 0;
+    vi.stubGlobal("fetch", async (url: string, init?: any) => {
+      const u = String(url);
+      if (u.includes("raw.githubusercontent.com")) {
+        versionFetches++;
+        return new Response(JSON.stringify({ version: "99.0.0", notes: ["Something new"], bundle: "update/bundle.json", sha256: "0".repeat(64) }));
+      }
+      if (!u.includes("api.telegram.org")) return new Response("unavailable", { status: 503 });
+      tg.push({ method: u.split("/").pop()!, body: init?.body ? JSON.parse(init.body) : {} });
+      return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }), { headers: { "Content-Type": "application/json" } });
+    });
+    const tick = (localIso: string) => {
+      const ms = Date.parse(localIso + "Z") - 210 * 60000; // local time -> UTC
+      return worker.scheduled({ scheduledTime: ms, cron: "* * * * *" } as any, env, {} as any);
+    };
+    const notices = () => texts().filter(t => t.includes("99.0.0") && t.includes("is available"));
+    await tick("2026-01-10T00:07:00"); // night: no check at all
+    await tick("2026-01-10T07:07:00");
+    expect(versionFetches).toBe(0);
+    await tick("2026-01-10T10:06:00"); // not the check minute
+    expect(versionFetches).toBe(0);
+    await tick("2026-01-10T10:07:00");
+    expect(notices().length).toBe(1);
+    expect(notices()[0]).toContain("Something new");
+    await tick("2026-01-10T11:07:00"); // already told about this version
+    expect(versionFetches).toBe(2);
+    expect(notices().length).toBe(1);
+  });
+});
+
 describe("cron trigger: 1.4.0 installs switch to every minute", () => {
   it("replaces the old 30-minute trigger, keeps the owner's own, then costs one KV read", async () => {
     const { ensureMinuteSchedule, SCHEDULE_MARKER_KEY } = await import("../src/services/cf_install");

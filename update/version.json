@@ -1,14 +1,13 @@
 {
-  "version": "1.4.2",
+  "version": "1.4.3",
   "released": "2026-12-22",
   "notes": [
-    "Fixed: scheduled scans could miss arXiv papers. When arXiv was slow or busy for a moment, those pages were given up and listed under \"Problems\". Now each one is tried again 3 minutes later, and once more after 8 minutes, before the bot gives up.",
-    "When a source still fails, the report now says why in plain words, for example \"timed out\" or \"rate-limited\"."
+    "New: the bot tells you about a new version by itself, within about an hour of its release, instead of waiting for your next delivery. It checks once an hour between 08:00 and 22:00 your time, so it never messages you at night, and tells you once per version. Nothing changes until you tap Update now."
   ],
   "bundle": "update/bundle.json",
-  "sha256": "97d7bdc4b31f59a17674f4b71c1e394751f00c3bac2f3acab77659920e51366a",
+  "sha256": "1263ee62d82d6393b5222ca03cc342cc7959f0b97f8780bc86d108ce8dc771a9",
   "worker": "update/worker.js",
-  "worker_sha256": "cc5a9fe6dfcecccef6b2d50cecdf0bd5f1d719cb8a8bf0078f8ad693881d7870",
+  "worker_sha256": "547fe55282e6b0bf15774665797623d0cb0af7f4e3d605b3eff1e8cfc743e910",
   "main_module": "worker.js",
   "compatibility_date": "2024-11-01",
   "compatibility_flags": []

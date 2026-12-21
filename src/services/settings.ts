@@ -354,6 +354,22 @@ export function isDue(nowMs: number, settings: Settings, lastSlot: string | null
   return { due: lastSlot !== slot, localDate: slot };
 }
 
+/**
+ * Hourly "is there a new version?" moment, during the owner's daytime (08:00–21:59
+ * local), so an update notice arrives within about an hour of a release without
+ * waiting for the next delivery and never wakes anyone at night. Pure clock maths:
+ * an idle tick that is not this moment costs nothing extra.
+ * Every-minute trigger: minute 7 of each hour. An older 30-minute trigger (kept
+ * only by 1.4.0 installs without one-tap updates): once a day, around noon.
+ */
+export function isUpdateCheckTick(nowMs: number, settings: Settings, fastCron: boolean): boolean {
+  const local = localParts(nowMs, scheduleOf(settings).offset);
+  if (local.hour < UPDATE_CHECK_FIRST_HOUR || local.hour > UPDATE_CHECK_LAST_HOUR) return false;
+  return fastCron ? local.minute === 7 : local.hour === 12 && local.minute < 30;
+}
+export const UPDATE_CHECK_FIRST_HOUR = 8;
+export const UPDATE_CHECK_LAST_HOUR = 21;
+
 /** Cheap check used by the tick: only touches the guard key when a delivery hour matches. */
 export function isDueHour(nowMs: number, settings: Settings): boolean {
   return dueSlot(nowMs, settings) !== null;

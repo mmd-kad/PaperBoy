@@ -59,7 +59,7 @@ describe("scheduled(): period and guard", () => {
 
   it("a tick that is not due costs no network", async () => {
     const env = await withSettings({ period: "daily", utcOffsetMinutes: 0, hour: 6 });
-    await tick(env, "2026-01-10T12:00:00Z");
+    await tick(env, "2026-01-10T13:00:00Z");
     expect(urls).toEqual([]);
     expect(await env.PAPER_KV.get(SCHEDULE_GUARD_KEY)).toBeNull();
   });

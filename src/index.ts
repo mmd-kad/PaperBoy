@@ -1,7 +1,7 @@
 // Main Cloudflare Worker entry point for Paperboy
 
 import { Env, ScheduledEvent } from "./types";
-import { loadSettings, isDue, isDueHour, SCHEDULE_GUARD_KEY, operatorIds } from "./services/settings";
+import { loadSettings, isDue, isDueHour, isUpdateCheckTick, SCHEDULE_GUARD_KEY, operatorIds } from "./services/settings";
 import { handleSetupPage } from "./handlers/setup";
 import { needsInstall, installPage, handleInstallPost } from "./handlers/install";
 import { checkPendingUpdate, notifyIfUpdateAvailable } from "./handlers/update_ui";
@@ -194,7 +194,14 @@ export default {
 
     // 2. Is a delivery due? (One KV read when it isn't.)
     const settings = await loadSettings(env);
-    if (!isDueHour(event.scheduledTime, settings)) return;
+    if (!isDueHour(event.scheduledTime, settings)) {
+      // Once an hour in the daytime: tell the owner about a new version (once per version).
+      if (isUpdateCheckTick(event.scheduledTime, settings, fast)) {
+        await notifyIfUpdateAvailable(env, operatorIds(env, settings.ownerId)[0], logger)
+          .catch(e => logger.warn(`update check failed: ${e}`));
+      }
+      return;
+    }
     const lastRunDate = await env.PAPER_KV.get(SCHEDULE_GUARD_KEY);
     const { due, localDate } = isDue(event.scheduledTime, settings, lastRunDate);
     if (!due) return;

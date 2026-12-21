@@ -209,6 +209,14 @@ function isDue(nowMs, settings, lastSlot) {
   return { due: lastSlot !== slot, localDate: slot };
 }
 __name(isDue, "isDue");
+function isUpdateCheckTick(nowMs, settings, fastCron) {
+  const local = localParts(nowMs, scheduleOf(settings).offset);
+  if (local.hour < UPDATE_CHECK_FIRST_HOUR || local.hour > UPDATE_CHECK_LAST_HOUR) return false;
+  return fastCron ? local.minute === 7 : local.hour === 12 && local.minute < 30;
+}
+__name(isUpdateCheckTick, "isUpdateCheckTick");
+var UPDATE_CHECK_FIRST_HOUR = 8;
+var UPDATE_CHECK_LAST_HOUR = 21;
 function isDueHour(nowMs, settings) {
   return dueSlot(nowMs, settings) !== null;
 }
@@ -724,7 +732,7 @@ var BOT_NAME = "Paperboy";
 // package.json
 var package_default = {
   name: "paperboy",
-  version: "1.4.2",
+  version: "1.4.3",
   description: "Self-hosted Telegram paper digest: fetches new papers, filters them with an editable relevance taxonomy, sends the relevant ones to your chat or channel. Runs on Cloudflare Workers (free plan).",
   main: "src/index.ts",
   scripts: {
@@ -6443,7 +6451,12 @@ var index_default = {
       return;
     }
     const settings = await loadSettings(env);
-    if (!isDueHour(event.scheduledTime, settings)) return;
+    if (!isDueHour(event.scheduledTime, settings)) {
+      if (isUpdateCheckTick(event.scheduledTime, settings, fast)) {
+        await notifyIfUpdateAvailable(env, operatorIds(env, settings.ownerId)[0], logger).catch((e) => logger.warn(`update check failed: ${e}`));
+      }
+      return;
+    }
     const lastRunDate = await env.PAPER_KV.get(SCHEDULE_GUARD_KEY);
     const { due, localDate } = isDue(event.scheduledTime, settings, lastRunDate);
     if (!due) return;
