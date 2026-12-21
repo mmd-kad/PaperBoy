@@ -556,6 +556,15 @@ function createLogger(env) {
   return logger;
 }
 __name(createLogger, "createLogger");
+function describeFetchError(e) {
+  const m = e?.message || "";
+  if (/timeout|timed out|aborted/i.test(m) || e?.name === "TimeoutError" || e?.name === "AbortError") return "timed out";
+  const code = m.match(/HTTP (\d{3})/)?.[1];
+  if (code === "429") return "rate-limited, HTTP 429";
+  if (code && code.startsWith("5")) return `server busy, HTTP ${code}`;
+  return m ? m.slice(0, 80) : "unknown error";
+}
+__name(describeFetchError, "describeFetchError");
 async function fetchWithRetry(url, options, logger, sourceName) {
   let lastError = null;
   let retryAfterMs = 0;
@@ -592,6 +601,7 @@ async function fetchWithRetry(url, options, logger, sourceName) {
     }
   }
   logger.error(`${sourceName} all ${maxRetries + 1} attempts failed: ${lastError?.message}`);
+  logger.lastFetchError = describeFetchError(lastError);
   return null;
 }
 __name(fetchWithRetry, "fetchWithRetry");
@@ -714,7 +724,7 @@ var BOT_NAME = "Paperboy";
 // package.json
 var package_default = {
   name: "paperboy",
-  version: "1.4.1",
+  version: "1.4.2",
   description: "Self-hosted Telegram paper digest: fetches new papers, filters them with an editable relevance taxonomy, sends the relevant ones to your chat or channel. Runs on Cloudflare Workers (free plan).",
   main: "src/index.ts",
   scripts: {
@@ -5604,8 +5614,9 @@ async function fetchFromArxiv(options, logger, _apiKey) {
         headers: { "User-Agent": userAgent }
       }, logger, `arXiv page ${page2 + 1}`);
       if (!response) {
-        errors.push(`arXiv page ${page2 + 1} failed after retries`);
-        break;
+        const why = logger.lastFetchError ? ` (${logger.lastFetchError})` : "";
+        errors.push(`arXiv page ${page2 + 1} failed after retries${why}`);
+        return { source: "arXiv", papers, errors, retryable: true };
       }
       if (!response.ok) {
         errors.push(`arXiv API error on page ${page2 + 1}: ${response.status} ${response.statusText}`);
@@ -5845,6 +5856,7 @@ var ACCEPTED_CAP = 100;
 var REVIEW_CAP = REVIEW_LIST_CAP * 2;
 var ABSTRACT_KEEP_CHARS = 1500;
 var MAX_STEP_TRIES = 2;
+var DEFER_DELAYS_MS = [3 * 60 * 1e3, 8 * 60 * 1e3];
 var SENDS_PER_INVOCATION = 20;
 var SEND_GAP_MS = MESSAGE_DELAY_MS;
 async function loadJob(env) {
@@ -6000,6 +6012,7 @@ async function runScanSteps(env, logger, budget, deps = {}) {
           job.next++;
           continue;
         }
+        if (step.notBefore && clock() < step.notBefore) break;
         if (budget.interactive && step.source !== "Crossref") break;
         if (result.fetchSteps >= budget.maxFetchSteps) break;
         if (result.fetchSteps > 0 && elapsed() + budget.requestTimeoutMs * (budget.maxRetries + 1) > budget.wallMs) break;
@@ -6029,9 +6042,22 @@ async function runScanSteps(env, logger, budget, deps = {}) {
         try {
           res = await fetchers[step.source](step.opts, logger, apiKey);
         } catch (e) {
-          res = { source: step.source, papers: [], errors: [`${step.source} failed: ${e}`] };
+          const msg = String(e);
+          const why = logger.lastFetchError;
+          const retryable = /failed after retries/i.test(msg);
+          res = { source: step.source, papers: [], errors: [`${step.source} failed: ${msg}${retryable && why ? ` (${why})` : ""}`], retryable };
         }
+        logger.lastFetchError = void 0;
         if (step.source === "arXiv") job.lastArxivAt = clock();
+        const deferrals = step.deferrals ?? 0;
+        if (res.retryable && res.papers.length === 0 && deferrals < DEFER_DELAYS_MS.length) {
+          logger.warn(`${step.source} request ${job.next + 1} failed for now; trying again in ${DEFER_DELAYS_MS[deferrals] / 6e4} min`);
+          job.steps.push({ ...step, deferrals: deferrals + 1, notBefore: clock() + DEFER_DELAYS_MS[deferrals] });
+          job.next++;
+          job.tries = 0;
+          await save();
+          continue;
+        }
         await absorb(env, job, step, res, logger);
         job.next++;
         job.tries = 0;

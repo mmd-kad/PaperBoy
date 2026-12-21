@@ -437,6 +437,16 @@ export function createLogger(env: any): Logger {
 /**
  * Fetch with exponential backoff (max 2 retries)
  */
+/** Plain words for why a request failed, for the scan report. */
+export function describeFetchError(e: Error | null): string {
+  const m = e?.message || "";
+  if (/timeout|timed out|aborted/i.test(m) || e?.name === "TimeoutError" || e?.name === "AbortError") return "timed out";
+  const code = m.match(/HTTP (\d{3})/)?.[1];
+  if (code === "429") return "rate-limited, HTTP 429";
+  if (code && code.startsWith("5")) return `server busy, HTTP ${code}`;
+  return m ? m.slice(0, 80) : "unknown error";
+}
+
 export async function fetchWithRetry(
   url: string,
   options: RequestInit,
@@ -491,5 +501,6 @@ export async function fetchWithRetry(
       }
 
       logger.error(`${sourceName} all ${maxRetries + 1} attempts failed: ${lastError?.message}`);
+      (logger as any).lastFetchError = describeFetchError(lastError);
       return null;
     }

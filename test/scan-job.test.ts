@@ -11,6 +11,7 @@ import {
   CRON_BUDGET,
   WEBHOOK_BUDGET,
   WATCHDOG_FAST_MS,
+  DEFER_DELAYS_MS,
   FetcherMap,
   ScanJob,
 } from "../src/services/scan_job";
@@ -186,6 +187,60 @@ describe("a scan job", () => {
     expect(job.phase).toBe("done");
     expect(job.errors.join(" ")).toContain("skipped");
     expect(report()).toContain("Problems");
+  });
+
+  it("a passing arXiv failure is tried again a few minutes later instead of being lost", async () => {
+    const env = await owner();
+    await startScanJob(env, "manual", { reportChatId: 42 });
+    let t = Date.now();
+    const now = () => t;
+    const f = sources({ ax: 2 });
+    const okArxiv = f.arXiv;
+    let failures = 2; // the first two arXiv requests fail (like 3 pages at the top of the hour)
+    (f as any).arXiv = async (o: FetchOptions, lg: any) => {
+      if (failures-- > 0) return { source: "arXiv", papers: [], errors: ["arXiv page 1 failed after retries (timed out)"], retryable: true };
+      return okArxiv(o, lg);
+    };
+    let deferredSeen = false;
+    for (let i = 0; i < 60; i++) {
+      const job = await loadJob(env);
+      if (!job || job.phase === "done") break;
+      if (job.steps.some(s => s.deferrals)) deferredSeen = true;
+      await runScanSteps(env, logger, CRON_BUDGET, { fetchers: f, sleep: noSleep, now });
+      t += 60_000; // next minute's tick
+    }
+    const job = (await loadJob(env)) as ScanJob;
+    expect(deferredSeen).toBe(true);
+    expect(job.phase).toBe("done");
+    expect(job.errors.join(" ")).not.toContain("arXiv");
+    expect(report()).not.toContain("Problems");
+  });
+
+  it("an arXiv request that keeps failing is given up after two retries, with the reason", async () => {
+    const env = await owner();
+    await startScanJob(env, "manual", { reportChatId: 42 });
+    let t = Date.now();
+    const f = sources();
+    const calls: number[] = [];
+    (f as any).arXiv = async (o: FetchOptions) => {
+      calls.push(t);
+      return { source: "arXiv", papers: [], errors: [`arXiv page ${(o.startPage ?? 0) + 1} failed after retries (rate-limited, HTTP 429)`], retryable: true };
+    };
+    for (let i = 0; i < 80; i++) {
+      const job = await loadJob(env);
+      if (!job || job.phase === "done") break;
+      await runScanSteps(env, logger, CRON_BUDGET, { fetchers: f, sleep: noSleep, now: () => t });
+      t += 60_000;
+    }
+    const job = (await loadJob(env)) as ScanJob;
+    expect(job.phase).toBe("done");
+    // Every arXiv request was tried three times (first try + two retries), then given up.
+    const firstTries = job.steps.filter(s => s.source === "arXiv" && !s.deferrals).length;
+    expect(firstTries).toBeGreaterThan(0);
+    expect(calls.length).toBe(firstTries * 3);
+    // The retries waited: the run spans at least both delays.
+    expect(calls.at(-1)! - calls[0]).toBeGreaterThanOrEqual(DEFER_DELAYS_MS[0] + DEFER_DELAYS_MS[1]);
+    expect(report()).toContain("HTTP 429");
   });
 
   it("an error inside a step is reported to the owner in plain words", async () => {

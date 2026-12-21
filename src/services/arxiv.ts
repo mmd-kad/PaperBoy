@@ -159,8 +159,9 @@ export async function fetchFromArxiv(
       }, logger, `arXiv page ${page + 1}`);
 
       if (!response) {
-        errors.push(`arXiv page ${page + 1} failed after retries`);
-        break;
+        const why = logger.lastFetchError ? ` (${logger.lastFetchError})` : "";
+        errors.push(`arXiv page ${page + 1} failed after retries${why}`);
+        return { source: "arXiv", papers, errors, retryable: true };
       }
       if (!response.ok) {
         errors.push(`arXiv API error on page ${page + 1}: ${response.status} ${response.statusText}`);

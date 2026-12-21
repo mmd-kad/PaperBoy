@@ -54,6 +54,11 @@ const REVIEW_CAP = REVIEW_LIST_CAP * 2;
 const ABSTRACT_KEEP_CHARS = 1500;
 /** A step that died this many times is skipped. */
 const MAX_STEP_TRIES = 2;
+/** A request that timed out or was refused for a passing reason (429/5xx) is tried
+ * again later instead of being given up: first after 3 minutes, then after 8.
+ * Live, a scheduled scan lost three arXiv pages in a row this way while later
+ * arXiv requests in the same scan, a few minutes on, worked. */
+export const DEFER_DELAYS_MS = [3 * 60 * 1000, 8 * 60 * 1000];
 /** Telegram allows about 20 messages a minute to a group or channel
  * (https://core.telegram.org/bots/faq#my-bot-is-hitting-limits-how-do-i-avoid-this);
  * the cron ticks every minute, so 20 per invocation, one a second. */
@@ -67,6 +72,10 @@ export interface FetchStep {
   /** Query chunk index (for arXiv: skip later pages once a page came back short). */
   chunk: number;
   opts: FetchOptions;
+  /** A request that failed for a passing reason is queued again at the end; it waits until this time. */
+  notBefore?: number;
+  /** How many times this request has been put off. */
+  deferrals?: number;
 }
 
 export interface CompactPaper extends Paper {
@@ -351,6 +360,8 @@ export async function runScanSteps(
           job.next++;
           continue;
         }
+        // A put-off request (they sit at the end): wait for a later tick.
+        if (step.notBefore && clock() < step.notBefore) break;
         if (budget.interactive && step.source !== "Crossref") break;
         if (result.fetchSteps >= budget.maxFetchSteps) break;
         // Start another request only if even its slowest outcome fits the wall budget.
@@ -388,9 +399,23 @@ export async function runScanSteps(
         try {
           res = await fetchers[step.source](step.opts, logger, apiKey);
         } catch (e) {
-          res = { source: step.source, papers: [], errors: [`${step.source} failed: ${e}`] };
+          const msg = String(e);
+          const why = (logger as any).lastFetchError;
+          const retryable = /failed after retries/i.test(msg);
+          res = { source: step.source, papers: [], errors: [`${step.source} failed: ${msg}${retryable && why ? ` (${why})` : ""}`], retryable };
         }
+        (logger as any).lastFetchError = undefined;
         if (step.source === "arXiv") job.lastArxivAt = clock();
+        const deferrals = step.deferrals ?? 0;
+        if (res.retryable && res.papers.length === 0 && deferrals < DEFER_DELAYS_MS.length) {
+          // Passing failure: try this request again in a few minutes, at the end of the list.
+          logger.warn(`${step.source} request ${job.next + 1} failed for now; trying again in ${DEFER_DELAYS_MS[deferrals] / 60000} min`);
+          job.steps.push({ ...step, deferrals: deferrals + 1, notBefore: clock() + DEFER_DELAYS_MS[deferrals] });
+          job.next++;
+          job.tries = 0;
+          await save();
+          continue;
+        }
         await absorb(env, job, step, res, logger);
         job.next++;
         job.tries = 0;

@@ -1,22 +1,15 @@
 {
-  "version": "1.4.1",
-  "released": "2026-12-20",
+  "version": "1.4.2",
+  "released": "2026-12-22",
   "notes": [
-    "Fixed: the first scan could stop silently on the free plan — \"Searching…\" and then nothing. Cloudflare stops work started from a Telegram message 30 seconds after the reply, and a scan takes longer than that.",
-    "Scans now run in small steps in the background and pick up where they left off. You always get a message at the end: the papers found, \"no new papers matched your topics\", or what went wrong.",
-    "The bot now checks in every minute instead of every 30 minutes, so scans finish within a few minutes. With one-tap updates on, it changes this by itself after updating.",
-    "A scan that gets stuck is stopped after 30 minutes and you're told why.",
-    "Fixed: a paper containing the word \"constructor\" could make a scan fail.",
-    "Faster and lighter searches: Crossref now returns only papers with abstracts, and only the fields the bot uses."
+    "Fixed: scheduled scans could miss arXiv papers. When arXiv was slow or busy for a moment, those pages were given up and listed under \"Problems\". Now each one is tried again 3 minutes later, and once more after 8 minutes, before the bot gives up.",
+    "When a source still fails, the report now says why in plain words, for example \"timed out\" or \"rate-limited\"."
   ],
   "bundle": "update/bundle.json",
-  "sha256": "63cabd60f07b6e4364c2aaabb0dcfe92075eea3ac3aa9b0e5ba0d87281ea81fe",
+  "sha256": "97d7bdc4b31f59a17674f4b71c1e394751f00c3bac2f3acab77659920e51366a",
   "worker": "update/worker.js",
-  "worker_sha256": "e58f4871310fc4cbe92e720529574f29e448be4634e032bb593dc1e99c956389",
+  "worker_sha256": "cc5a9fe6dfcecccef6b2d50cecdf0bd5f1d719cb8a8bf0078f8ad693881d7870",
   "main_module": "worker.js",
   "compatibility_date": "2024-11-01",
-  "compatibility_flags": [],
-  "wrangler_changes": [
-    "Only if one-tap updates are off: set the schedule to every minute — Cloudflare dashboard → your Worker → Settings → Trigger events → `* * * * *` (or `crons = [\"* * * * *\"]` in wrangler.toml). With one-tap updates the bot does this itself. Without it scans still finish, just more slowly."
-  ]
+  "compatibility_flags": []
 }

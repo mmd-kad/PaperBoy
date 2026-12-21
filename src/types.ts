@@ -33,6 +33,8 @@ export interface SourceResult {
   skipped?: string;  // Reason source was skipped (e.g., "no API key", "disabled in config")
   /** arXiv: the last page read was short, so later pages of this query are empty. */
   exhausted?: boolean;
+  /** The request failed for a passing reason (timeout, 429, 5xx): worth trying again in a few minutes. */
+  retryable?: boolean;
 }
 
 export interface FetchOptions {

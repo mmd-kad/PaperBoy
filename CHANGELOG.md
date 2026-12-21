@@ -5,6 +5,11 @@ the owner is told an update is available. Keep them short and in plain English.
 Bullets under a "### Manual wrangler steps" heading are shown as a manual step
 (an update never changes your wrangler.toml).
 
+## 1.4.2 — 2026-12-22
+
+- Fixed: scheduled scans could miss arXiv papers. When arXiv was slow or busy for a moment, those pages were given up and listed under "Problems". Now each one is tried again 3 minutes later, and once more after 8 minutes, before the bot gives up.
+- When a source still fails, the report now says why in plain words, for example "timed out" or "rate-limited".
+
 ## 1.4.1 — 2026-12-20
 
 - Fixed: the first scan could stop silently on the free plan — "Searching…" and then nothing. Cloudflare stops work started from a Telegram message 30 seconds after the reply, and a scan takes longer than that.
