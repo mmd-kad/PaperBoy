@@ -629,7 +629,7 @@ async function callTelegram(token, method, body) {
   }
 }
 __name(callTelegram, "callTelegram");
-async function sendTelegramMessage(token, chatId, text, logger, replyMarkup) {
+async function sendTelegramMessage(token, chatId, text, logger, replyMarkup, opts = {}) {
   const url = `${TELEGRAM_API_BASE}${token}/sendMessage`;
   const finalText = truncateForTelegram(text, TELEGRAM_MAX_LENGTH);
   const payload = {
@@ -639,6 +639,7 @@ async function sendTelegramMessage(token, chatId, text, logger, replyMarkup) {
     link_preview_options: { is_disabled: true }
   };
   if (replyMarkup) payload.reply_markup = replyMarkup;
+  if (opts.silent) payload.disable_notification = true;
   try {
     const response = await fetch(url, {
       method: "POST",
@@ -650,7 +651,7 @@ async function sendTelegramMessage(token, chatId, text, logger, replyMarkup) {
       if (result.parameters?.retry_after) {
         logger.warn(`Rate limited, waiting ${result.parameters.retry_after}s`);
         await sleep(result.parameters.retry_after * 1e3);
-        return sendTelegramMessage(token, chatId, text, logger);
+        return sendTelegramMessage(token, chatId, text, logger, replyMarkup, opts);
       }
       logger.error(`Telegram send failed: ${result.description}`);
     }
@@ -732,7 +733,7 @@ var BOT_NAME = "Paperboy";
 // package.json
 var package_default = {
   name: "paperboy",
-  version: "1.4.3",
+  version: "1.4.4",
   description: "Self-hosted Telegram paper digest: fetches new papers, filters them with an editable relevance taxonomy, sends the relevant ones to your chat or channel. Runs on Cloudflare Workers (free plan).",
   main: "src/index.ts",
   scripts: {
@@ -3879,7 +3880,7 @@ async function sendPaperToChats(env, paper, logger, target) {
     ]]
   };
   try {
-    const result = await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, message, logger, keyboard);
+    const result = await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, message, logger, keyboard, { silent: true });
     if (result.ok) {
       sent++;
       logger.debug(`Sent paper "${paper.title}" to ${destination.kind} ${chatId}`);

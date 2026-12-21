@@ -29,7 +29,8 @@ export async function sendTelegramMessage(
   chatId: string | number,
   text: string,
   logger: Logger,
-  replyMarkup?: InlineKeyboard
+  replyMarkup?: InlineKeyboard,
+  opts: { silent?: boolean } = {}
 ): Promise<TelegramResponse> {
   const url = `${TELEGRAM_API_BASE}${token}/sendMessage`;
 
@@ -43,6 +44,8 @@ export async function sendTelegramMessage(
     link_preview_options: { is_disabled: true },
   };
   if (replyMarkup) (payload as any).reply_markup = replyMarkup;
+  // Arrives without a sound or vibration (it still shows up as unread).
+  if (opts.silent) (payload as any).disable_notification = true;
 
   try {
     const response = await fetch(url, {
@@ -58,7 +61,7 @@ export async function sendTelegramMessage(
         logger.warn(`Rate limited, waiting ${result.parameters.retry_after}s`);
         await sleep(result.parameters.retry_after * 1000);
         // Retry once
-        return sendTelegramMessage(token, chatId, text, logger);
+        return sendTelegramMessage(token, chatId, text, logger, replyMarkup, opts);
       }
       logger.error(`Telegram send failed: ${result.description}`);
     }

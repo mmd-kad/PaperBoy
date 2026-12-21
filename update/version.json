@@ -1,13 +1,14 @@
 {
-  "version": "1.4.3",
+  "version": "1.4.4",
   "released": "2026-12-22",
   "notes": [
-    "New: the bot tells you about a new version by itself, within about an hour of its release, instead of waiting for your next delivery. It checks once an hour between 08:00 and 22:00 your time, so it never messages you at night, and tells you once per version. Nothing changes until you tap Update now."
+    "Quieter deliveries: papers now arrive silently, without a sound or vibration for each one. Only the summary at the end makes a sound, so you get one notification per delivery.",
+    "Fixed: a paper sent again after a Telegram slowdown lost its 👍/👎 buttons."
   ],
   "bundle": "update/bundle.json",
-  "sha256": "1263ee62d82d6393b5222ca03cc342cc7959f0b97f8780bc86d108ce8dc771a9",
+  "sha256": "4a59d1d3f581119793c32ef432f66ac52df740f36a09caa7e37aded192879876",
   "worker": "update/worker.js",
-  "worker_sha256": "547fe55282e6b0bf15774665797623d0cb0af7f4e3d605b3eff1e8cfc743e910",
+  "worker_sha256": "7d4816b3966ae714d162b8a25d43c2839deeebdf5abbd4e61c8bed335de0c8d5",
   "main_module": "worker.js",
   "compatibility_date": "2024-11-01",
   "compatibility_flags": []

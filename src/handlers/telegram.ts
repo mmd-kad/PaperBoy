@@ -195,7 +195,9 @@ export async function sendPaperToChats(
   };
 
   try {
-    const result = await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, message, logger, keyboard);
+    // Papers arrive silently, so a delivery of many papers doesn't buzz for each one;
+    // the report at the end of a scan is sent with sound.
+    const result = await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, message, logger, keyboard, { silent: true });
     if (result.ok) {
       sent++;
       logger.debug(`Sent paper "${paper.title}" to ${destination.kind} ${chatId}`);

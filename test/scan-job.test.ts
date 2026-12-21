@@ -138,6 +138,19 @@ describe("a scan job", () => {
     expect((await loadJob(env))!.phase).toBe("done");
   });
 
+  it("papers arrive silently; only the final report makes a sound", async () => {
+    const env = await owner();
+    await startScanJob(env, "manual", { reportChatId: 42 });
+    await drain(env, sources({ cr: 3, ax: 0 }));
+    const sends = tg.filter(c => c.method === "sendMessage");
+    const papers = sends.filter(c => String(c.body.text).includes("Wideband"));
+    expect(papers.length).toBeGreaterThan(0);
+    expect(papers.every(c => c.body.disable_notification === true)).toBe(true);
+    const rep = sends.find(c => /That's all|Scan finished|No new papers/.test(String(c.body.text)))!;
+    expect(rep).toBeDefined();
+    expect(rep.body.disable_notification).toBeFalsy();
+  });
+
   it("always reports, also when nothing matches", async () => {
     const env = await owner();
     await startScanJob(env, "manual", { reportChatId: 42 });
