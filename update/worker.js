@@ -431,7 +431,7 @@ function formatPaperMessage(paper) {
     lines.push(`<i>\u{1F3AF} ${escapeHtml(label)}${groups ? " \xB7 " + escapeHtml(groups) : ""}</i>`);
   }
   const abstract = escapeHtml(truncateAbstract(cleanAbstract(paper.abstract)));
-  lines.push(`<blockquote expandable>${abstract}</blockquote>`);
+  lines.push(abstract ? `<blockquote expandable>${abstract}</blockquote>` : `<i>No abstract available from the publisher \u2014 open the title link.</i>`);
   return lines.join("\n");
 }
 __name(formatPaperMessage, "formatPaperMessage");
@@ -735,7 +735,7 @@ var BOT_NAME = "Paperboy";
 // package.json
 var package_default = {
   name: "paperboy",
-  version: "1.4.5",
+  version: "1.4.6",
   description: "Self-hosted Telegram paper digest: fetches new papers, filters them with an editable relevance taxonomy, sends the relevant ones to your chat or channel. Runs on Cloudflare Workers (free plan).",
   main: "src/index.ts",
   scripts: {
@@ -5699,14 +5699,10 @@ function decodeHtmlEntities(str) {
 }
 __name(decodeHtmlEntities, "decodeHtmlEntities");
 function parseCrossrefWork(work) {
-  if (!work.abstract || !work.abstract.trim()) {
-    return null;
-  }
-  let abstract = decodeHtmlEntities(work.abstract);
+  let abstract = decodeHtmlEntities(work.abstract || "");
   abstract = decodeHtmlEntities(abstract);
   abstract = abstract.replace(/<[^>]*>/g, " ");
   abstract = abstract.replace(/\s+/g, " ").trim();
-  if (!abstract) return null;
   if (!work.title || work.title.length === 0) {
     return null;
   }
@@ -5745,10 +5741,10 @@ async function fetchFromCrossref(options, logger, _apiKey) {
   const to = options.toDate.substring(0, 10);
   const contactEmail = logger.env?.CONTACT_EMAIL || "";
   const mailtoParam = contactEmail ? `&mailto=${encodeURIComponent(contactEmail)}` : "";
-  const url = `${CROSSREF_API_BASE}?query=${encodeURIComponent(query)}&filter=from-pub-date:${from},until-pub-date:${to},has-abstract:true&rows=${options.maxResults || 100}&sort=published&order=desc&select=${CROSSREF_SELECT}${mailtoParam}`;
+  const url = `${CROSSREF_API_BASE}?query=${encodeURIComponent(query)}&filter=from-pub-date:${from},until-pub-date:${to}&rows=${options.maxResults || 100}&sort=published&order=desc&select=${CROSSREF_SELECT}${mailtoParam}`;
   logger.debug(`Crossref query: ${query}`);
   try {
-    const userAgent = `paperboy/1.4 (+https://github.com/mmd-kad/Paper-Boy${contactEmail ? `; mailto:${contactEmail}` : ""})`;
+    const userAgent = `paperboy/1.4 (+https://github.com/mmd-kad/PaperBoy${contactEmail ? `; mailto:${contactEmail}` : ""})`;
     const response = await fetchWithRetry(url, {
       headers: {
         "User-Agent": userAgent,

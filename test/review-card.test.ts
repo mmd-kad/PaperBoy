@@ -128,7 +128,7 @@ describe("regression: /review went silent", () => {
     };
     const html = formatPaperMessage(entry as any);
     expect(html).toContain("<b><a href=");
-    expect(html).toContain("<blockquote expandable>");
+    expect(html).toContain("No abstract available");
     expect(html).toContain("4.5");
   });
 

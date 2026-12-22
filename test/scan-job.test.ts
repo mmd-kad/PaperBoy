@@ -420,7 +420,7 @@ describe("cron trigger: 1.4.0 installs switch to every minute", () => {
 });
 
 describe("source requests", () => {
-  it("Crossref asks only for papers with abstracts and only the fields it uses", async () => {
+  it("Crossref keeps papers without abstracts (IEEE/Springer) and asks only for fields it uses", async () => {
     const { fetchFromCrossref } = await import("../src/services/crossref");
     const seen: string[] = [];
     vi.stubGlobal("fetch", async (url: string) => {
@@ -428,8 +428,18 @@ describe("source requests", () => {
       return new Response(JSON.stringify({ message: { items: [] } }), { headers: { "Content-Type": "application/json" } });
     });
     await fetchFromCrossref({ keywords: ["radar"], categories: [], fromDate: recent(48), toDate: recent(0), maxResults: 50 }, logger);
-    expect(seen[0]).toContain("has-abstract:true");
+    expect(seen[0]).not.toContain("has-abstract");
     expect(seen[0]).toContain("select=");
+  });
+
+  it("a Crossref paper with no abstract (typical IEEE) is kept, venue intact", async () => {
+    const { parseCrossrefWork } = await import("../src/services/crossref");
+    const p = parseCrossrefWork({ DOI: "10.1109/x", title: ["Wideband Antenna Array"], abstract: null,
+      published: { "date-parts": [[2026, 12, 20]] }, "published-print": null, "published-online": null,
+      author: [{ given: "A", family: "B" }], URL: null, "container-title": ["IEEE Transactions on Antennas and Propagation"],
+      type: "journal-article", publisher: "Institute of Electrical and Electronics Engineers (IEEE)" } as any);
+    expect(p?.abstract).toBe("");
+    expect(p?.journal).toContain("IEEE Transactions");
   });
 
   it("a paper containing the word 'constructor' scores instead of crashing", async () => {

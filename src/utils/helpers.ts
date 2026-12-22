@@ -219,7 +219,9 @@ export function formatPaperMessage(paper: Paper): string {
     }
 
   const abstract = escapeHtml(truncateAbstract(cleanAbstract(paper.abstract)));
-  lines.push(`<blockquote expandable>${abstract}</blockquote>`);
+  lines.push(abstract
+    ? `<blockquote expandable>${abstract}</blockquote>`
+    : `<i>No abstract available from the publisher — open the title link.</i>`);
 
   return lines.join("\n");
 }

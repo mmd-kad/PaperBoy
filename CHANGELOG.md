@@ -5,6 +5,10 @@ the owner is told an update is available. Keep them short and in plain English.
 Bullets under a "### Manual wrangler steps" heading are shown as a manual step
 (an update never changes your wrangler.toml).
 
+## 1.4.6 — 2026-12-22
+
+- Better publisher coverage: papers without an abstract in Crossref are no longer dropped. IEEE and Springer Nature do not deposit abstracts for much of their catalogue, so requiring one silently removed exactly those publishers (Wiley already deposited most of theirs). Such papers are judged on title and venue, and arrive with a "No abstract available from the publisher" note instead of an empty box.
+
 ## 1.4.5 — 2026-12-22
 
 - The journal or conference a paper was published in now gets its own line (🏛) under the title, instead of hiding in the metadata line. For arXiv papers accepted but not yet published, the venue is read from the arXiv comment ("Accepted to …", "To appear in …"); for conference papers from Crossref, the event name is used when available.

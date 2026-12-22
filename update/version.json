@@ -1,13 +1,13 @@
 {
-  "version": "1.4.5",
+  "version": "1.4.6",
   "released": "2026-12-22",
   "notes": [
-    "The journal or conference a paper was published in now gets its own line (🏛) under the title, instead of hiding in the metadata line. For arXiv papers accepted but not yet published, the venue is read from the arXiv comment (\"Accepted to …\", \"To appear in …\"); for conference papers from Crossref, the event name is used when available."
+    "Better publisher coverage: papers without an abstract in Crossref are no longer dropped. IEEE and Springer Nature do not deposit abstracts for much of their catalogue, so requiring one silently removed exactly those publishers (Wiley already deposited most of theirs). Such papers are judged on title and venue, and arrive with a \"No abstract available from the publisher\" note instead of an empty box."
   ],
   "bundle": "update/bundle.json",
-  "sha256": "a5a16a549fad77a355256863429e43315d91b9ef2c69c0c7d674580538bb9da1",
+  "sha256": "b5924aa3e2c23975b1a259da4dc70b9887940cfd16150fefc0093ee0ad3ed6f3",
   "worker": "update/worker.js",
-  "worker_sha256": "22f5b95765581a9acf0e21fc1c3d06ed227355adeddb5d9d404df5b94c9255f7",
+  "worker_sha256": "b203ae41acc198210d263f47d869db3bd26b3a97cc8621797dff1080da74d33a",
   "main_module": "worker.js",
   "compatibility_date": "2024-11-01",
   "compatibility_flags": []

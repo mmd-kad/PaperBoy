@@ -69,14 +69,12 @@ function decodeHtmlEntities(str: string): string {
     .replace(/&trade;/g, "™");
 }
 
-function parseCrossrefWork(work: CrossrefWork): Paper | null {
-  if (!work.abstract || !work.abstract.trim()) {
-    return null;
-  }
-
-  // Clean abstract (Crossref often includes JATS/XML tags and HTML entities)
-  // First decode entities (tags may be encoded as <div>)
-  let abstract = decodeHtmlEntities(work.abstract);
+export function parseCrossrefWork(work: CrossrefWork): Paper | null {
+  // No abstract is not a reason to drop the paper: IEEE and Springer Nature do
+  // not deposit abstracts for much of their catalogue, so requiring one silently
+  // removed exactly those publishers. Title/venue scoring still applies, with
+  // the empty-abstract penalty in the relevance gate.
+  let abstract = decodeHtmlEntities(work.abstract || "");
   // Second pass for double-encoding
   abstract = decodeHtmlEntities(abstract);
   // Now remove XML/HTML tags (now literal < >)
@@ -84,7 +82,6 @@ function parseCrossrefWork(work: CrossrefWork): Paper | null {
   // Collapse whitespace
   abstract = abstract.replace(/\s+/g, " ").trim();
 
-  if (!abstract) return null;
 
   if (!work.title || work.title.length === 0) {
     return null;
@@ -135,16 +132,15 @@ export async function fetchFromCrossref(
 
   const contactEmail = logger.env?.CONTACT_EMAIL || "";
   const mailtoParam = contactEmail ? `&mailto=${encodeURIComponent(contactEmail)}` : "";
-  // has-abstract + select: papers without an abstract are dropped anyway, and the
-  // full records (references, licences, funders...) were ~4x the bytes: slower to
-  // download and costly to JSON.parse on the free plan's 10 ms CPU budget.
-  const url = `${CROSSREF_API_BASE}?query=${encodeURIComponent(query)}&filter=from-pub-date:${from},until-pub-date:${to},has-abstract:true` +
+  // select keeps records small (full records were ~4x the bytes). No has-abstract
+  // filter: see parseCrossrefWork.
+  const url = `${CROSSREF_API_BASE}?query=${encodeURIComponent(query)}&filter=from-pub-date:${from},until-pub-date:${to}` +
     `&rows=${options.maxResults || 100}&sort=published&order=desc&select=${CROSSREF_SELECT}${mailtoParam}`;
 
   logger.debug(`Crossref query: ${query}`);
 
   try {
-    const userAgent = `paperboy/1.4 (+https://github.com/mmd-kad/Paper-Boy${contactEmail ? `; mailto:${contactEmail}` : ""})`;
+    const userAgent = `paperboy/1.4 (+https://github.com/mmd-kad/PaperBoy${contactEmail ? `; mailto:${contactEmail}` : ""})`;
 
     const response = await fetchWithRetry(url, {
       headers: {
