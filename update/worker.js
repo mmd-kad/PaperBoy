@@ -414,7 +414,8 @@ function formatPaperMessage(paper) {
   lines.push(`<b><a href="${url}">${title}</a></b>`);
   const sourceParts = [];
   const journal = paper.journal || paper.source;
-  if (journal) sourceParts.push(escapeHtml(journal));
+  const isVenue = !!journal && !/^(arXiv|Crossref|Semantic Scholar|OpenAlex|IEEE)(:.*)?$/i.test(journal.trim());
+  if (journal && !isVenue) sourceParts.push(escapeHtml(journal));
   const dateStr = formatDateForDisplay(paper.publishedAt);
   if (dateStr) sourceParts.push(dateStr);
   if (paper.doi) sourceParts.push(`DOI: ${escapeHtml(paper.doi)}`);
@@ -423,6 +424,7 @@ function formatPaperMessage(paper) {
   if (sourceParts.length > 0) {
     lines.push(`<i>${sourceParts.join(" / ")}</i>`);
   }
+  if (isVenue) lines.push(`\u{1F3DB} <i>${escapeHtml(journal)}</i>`);
   if (typeof paper.score === "number" && paper.decision) {
     const label = `${paper.score.toFixed(1)} \xB7 ${paper.decision.replace("_", " ")}`;
     const groups = (paper.matchedGroups || []).join(", ");
@@ -733,7 +735,7 @@ var BOT_NAME = "Paperboy";
 // package.json
 var package_default = {
   name: "paperboy",
-  version: "1.4.4",
+  version: "1.4.5",
   description: "Self-hosted Telegram paper digest: fetches new papers, filters them with an editable relevance taxonomy, sends the relevant ones to your chat or channel. Runs on Cloudflare Workers (free plan).",
   main: "src/index.ts",
   scripts: {
@@ -5528,12 +5530,21 @@ function extractXmlContent(xml, tag) {
   return match ? match[1].trim() : null;
 }
 __name(extractXmlContent, "extractXmlContent");
+function venueFromComment(comment) {
+  if (!comment) return void 0;
+  const m = comment.match(/(?:accepted(?:\s+for\s+publication)?\s+(?:to|at|in)|to appear in|published in|forthcoming in|in proceedings of)\s+([^.;\n]{3,120})/i);
+  if (!m) return void 0;
+  const venue = m[1].replace(/\s+/g, " ").replace(/[,\s]+$/, "").trim();
+  return venue.length >= 3 ? venue : void 0;
+}
+__name(venueFromComment, "venueFromComment");
 function parseArxivEntry(entryXml) {
   const title = extractXmlContent(entryXml, "title");
   const summary = extractXmlContent(entryXml, "summary");
   const published = extractXmlContent(entryXml, "published");
   const id = extractXmlContent(entryXml, "id");
   const journalRef = extractXmlContent(entryXml, "arxiv:journal_ref") || extractXmlContent(entryXml, "journal_ref");
+  const comment = extractXmlContent(entryXml, "arxiv:comment") || extractXmlContent(entryXml, "comment");
   const primaryCategory = extractXmlContent(entryXml, "arxiv:primary_category");
   const categoryMatch = entryXml.match(/<arxiv:primary_category[^>]*term=["']([^"']+)["']/i);
   const category = categoryMatch ? categoryMatch[1] : void 0;
@@ -5569,7 +5580,7 @@ function parseArxivEntry(entryXml) {
   while ((authorMatch = authorRegex.exec(entryXml)) !== null) {
     authors.push(authorMatch[1].trim());
   }
-  const journalName = journalRef || (primaryCategory ? `arXiv: ${primaryCategory}` : "arXiv");
+  const journalName = journalRef || venueFromComment(comment) || (category ? `arXiv: ${category}` : "arXiv");
   const journalUrl = journalRef ? void 0 : `https://arxiv.org/abs/${arxivId}`;
   const paperData = {
     title,
@@ -5701,7 +5712,7 @@ function parseCrossrefWork(work) {
   }
   const publishedAt = parseDate(work.published || work["published-online"] || work["published-print"]);
   const url = work.URL || `https://doi.org/${work.DOI}`;
-  const journalName = work["container-title"]?.[0] || "Crossref";
+  const journalName = work.event?.name || work["container-title"]?.[0] || work["short-container-title"]?.[0] || "Crossref";
   const journalUrl = work.publisher ? `https://www.${work.publisher.toLowerCase().replace(/\s+/g, "").replace(/[^a-z0-9]/g, "")}.com` : void 0;
   const paperData = {
     title: work.title[0] || "",
@@ -5725,7 +5736,7 @@ function parseCrossrefWork(work) {
   };
 }
 __name(parseCrossrefWork, "parseCrossrefWork");
-var CROSSREF_SELECT = "DOI,title,abstract,author,container-title,published,published-online,published-print,URL,publisher";
+var CROSSREF_SELECT = "DOI,title,abstract,author,container-title,short-container-title,event,type,published,published-online,published-print,URL,publisher";
 async function fetchFromCrossref(options, logger, _apiKey) {
   const papers = [];
   const errors = [];

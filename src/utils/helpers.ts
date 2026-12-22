@@ -195,7 +195,10 @@ export function formatPaperMessage(paper: Paper): string {
 
   const sourceParts: string[] = [];
   const journal = paper.journal || paper.source;
-  if (journal) sourceParts.push(escapeHtml(journal));
+  // A real venue (journal/conference) gets its own line so it is easy to spot;
+  // generic source labels stay in the metadata line.
+  const isVenue = !!journal && !/^(arXiv|Crossref|Semantic Scholar|OpenAlex|IEEE)(:.*)?$/i.test(journal.trim());
+  if (journal && !isVenue) sourceParts.push(escapeHtml(journal));
   const dateStr = formatDateForDisplay(paper.publishedAt);
   if (dateStr) sourceParts.push(dateStr);
   if (paper.doi) sourceParts.push(`DOI: ${escapeHtml(paper.doi)}`);
@@ -205,6 +208,7 @@ export function formatPaperMessage(paper: Paper): string {
   if (sourceParts.length > 0) {
       lines.push(`<i>${sourceParts.join(" / ")}</i>`);
     }
+  if (isVenue) lines.push(`🏛 <i>${escapeHtml(journal!)}</i>`);
 
     // One compact line from the relevance gate (docs/SELECTION.md). Deliberately small:
     // the template keeps the title link, metadata line and collapsible abstract.

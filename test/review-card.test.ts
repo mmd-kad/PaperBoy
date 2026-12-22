@@ -3,6 +3,7 @@ import { defaultTaxonomy } from "../src/services/taxonomy";
 import { extractCandidateTerms, buildReviewCard } from "../src/services/review";
 import { Paper } from "../src/types";
 import { formatPaperMessage, cleanAbstract, truncateAbstract } from "../src/utils/helpers";
+import { venueFromComment } from "../src/services/arxiv";
 
 const taxonomy = defaultTaxonomy();
 
@@ -129,6 +130,16 @@ describe("regression: /review went silent", () => {
     expect(html).toContain("<b><a href=");
     expect(html).toContain("<blockquote expandable>");
     expect(html).toContain("4.5");
+  });
+
+  it("shows the journal/conference on its own line; arXiv venue from comment", () => {
+    const base = { id: "x", title: "T", url: "https://doi.org/1", abstract: "a", publishedAt: "2026-11-05", authors: ["A B"] };
+    expect(formatPaperMessage({ ...base, source: "Crossref", journal: "IEEE Transactions on Antennas and Propagation" } as any))
+      .toContain("🏛 <i>IEEE Transactions on Antennas and Propagation</i>");
+    expect(formatPaperMessage({ ...base, source: "arXiv: eess.SP", journal: "arXiv: eess.SP" } as any)).not.toContain("🏛");
+    expect(venueFromComment("Accepted to NeurIPS 2026. 12 pages")).toBe("NeurIPS 2026");
+    expect(venueFromComment("To appear in IEEE Trans. Signal Process.")).toBe("IEEE Trans");
+    expect(venueFromComment("12 pages, 5 figures")).toBeUndefined();
   });
 
   it("tolerates a missing abstract instead of throwing", () => {

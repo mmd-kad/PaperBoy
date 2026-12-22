@@ -1,14 +1,13 @@
 {
-  "version": "1.4.4",
+  "version": "1.4.5",
   "released": "2026-12-22",
   "notes": [
-    "Quieter deliveries: papers now arrive silently, without a sound or vibration for each one. Only the summary at the end makes a sound, so you get one notification per delivery.",
-    "Fixed: a paper sent again after a Telegram slowdown lost its 👍/👎 buttons."
+    "The journal or conference a paper was published in now gets its own line (🏛) under the title, instead of hiding in the metadata line. For arXiv papers accepted but not yet published, the venue is read from the arXiv comment (\"Accepted to …\", \"To appear in …\"); for conference papers from Crossref, the event name is used when available."
   ],
   "bundle": "update/bundle.json",
-  "sha256": "4a59d1d3f581119793c32ef432f66ac52df740f36a09caa7e37aded192879876",
+  "sha256": "a5a16a549fad77a355256863429e43315d91b9ef2c69c0c7d674580538bb9da1",
   "worker": "update/worker.js",
-  "worker_sha256": "7d4816b3966ae714d162b8a25d43c2839deeebdf5abbd4e61c8bed335de0c8d5",
+  "worker_sha256": "22f5b95765581a9acf0e21fc1c3d06ed227355adeddb5d9d404df5b94c9255f7",
   "main_module": "worker.js",
   "compatibility_date": "2024-11-01",
   "compatibility_flags": []

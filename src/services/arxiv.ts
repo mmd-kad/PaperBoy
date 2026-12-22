@@ -36,12 +36,22 @@ function extractXmlContent(xml: string, tag: string): string | null {
   return match ? match[1].trim() : null;
 }
 
+/** Venue named in an arXiv comment, e.g. "Accepted to ICASSP 2026" -> "ICASSP 2026". */
+export function venueFromComment(comment: string | null): string | undefined {
+  if (!comment) return undefined;
+  const m = comment.match(/(?:accepted(?:\s+for\s+publication)?\s+(?:to|at|in)|to appear in|published in|forthcoming in|in proceedings of)\s+([^.;\n]{3,120})/i);
+  if (!m) return undefined;
+  const venue = m[1].replace(/\s+/g, " ").replace(/[,\s]+$/, "").trim();
+  return venue.length >= 3 ? venue : undefined;
+}
+
 function parseArxivEntry(entryXml: string): Paper | null {
   const title = extractXmlContent(entryXml, "title");
   const summary = extractXmlContent(entryXml, "summary");
   const published = extractXmlContent(entryXml, "published");
   const id = extractXmlContent(entryXml, "id");
   const journalRef = extractXmlContent(entryXml, "arxiv:journal_ref") || extractXmlContent(entryXml, "journal_ref");
+  const comment = extractXmlContent(entryXml, "arxiv:comment") || extractXmlContent(entryXml, "comment");
   const primaryCategory = extractXmlContent(entryXml, "arxiv:primary_category");
   // <arxiv:primary_category> is self-closing, so the value lives in the term attribute.
   const categoryMatch = entryXml.match(/<arxiv:primary_category[^>]*term=["']([^"']+)["']/i);
@@ -90,8 +100,9 @@ function parseArxivEntry(entryXml: string): Paper | null {
     authors.push(authorMatch[1].trim());
   }
 
-  // Determine journal/conference info
-  const journalName = journalRef || (primaryCategory ? `arXiv: ${primaryCategory}` : "arXiv");
+  // Determine journal/conference info. Before formal publication the venue often
+  // lives only in the arXiv comment ("Accepted to NeurIPS 2026", "To appear in ...").
+  const journalName = journalRef || venueFromComment(comment) || (category ? `arXiv: ${category}` : "arXiv");
   const journalUrl = journalRef ? undefined : `https://arxiv.org/abs/${arxivId}`;
 
   const paperData = {

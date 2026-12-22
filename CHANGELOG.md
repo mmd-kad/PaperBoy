@@ -5,6 +5,10 @@ the owner is told an update is available. Keep them short and in plain English.
 Bullets under a "### Manual wrangler steps" heading are shown as a manual step
 (an update never changes your wrangler.toml).
 
+## 1.4.5 — 2026-12-22
+
+- The journal or conference a paper was published in now gets its own line (🏛) under the title, instead of hiding in the metadata line. For arXiv papers accepted but not yet published, the venue is read from the arXiv comment ("Accepted to …", "To appear in …"); for conference papers from Crossref, the event name is used when available.
+
 ## 1.4.4 — 2026-12-22
 
 - Quieter deliveries: papers now arrive silently, without a sound or vibration for each one. Only the summary at the end makes a sound, so you get one notification per delivery.

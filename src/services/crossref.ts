@@ -19,6 +19,8 @@ interface CrossrefWork {
   "container-title": string[];
   type: string;
   publisher?: string;
+  event?: { name?: string };
+  "short-container-title"?: string[];
 }
 
 interface CrossrefResponse {
@@ -90,7 +92,7 @@ function parseCrossrefWork(work: CrossrefWork): Paper | null {
 
   const publishedAt = parseDate(work.published || work["published-online"] || work["published-print"]);
   const url = work.URL || `https://doi.org/${work.DOI}`;
-  const journalName = work["container-title"]?.[0] || "Crossref";
+  const journalName = work.event?.name || work["container-title"]?.[0] || work["short-container-title"]?.[0] || "Crossref";
   const journalUrl = work.publisher ? `https://www.${work.publisher.toLowerCase().replace(/\s+/g, "").replace(/[^a-z0-9]/g, "")}.com` : undefined;
 
   const paperData = {
@@ -117,7 +119,7 @@ function parseCrossrefWork(work: CrossrefWork): Paper | null {
 }
 
 /** Only the fields parseCrossrefWork reads. */
-export const CROSSREF_SELECT = "DOI,title,abstract,author,container-title,published,published-online,published-print,URL,publisher";
+export const CROSSREF_SELECT = "DOI,title,abstract,author,container-title,short-container-title,event,type,published,published-online,published-print,URL,publisher";
 
 export async function fetchFromCrossref(
   options: FetchOptions,
