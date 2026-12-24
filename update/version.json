@@ -6,7 +6,7 @@
     "New: /stats shows the same histogram combined over your last 30 runs, with totals and the delivered-by-source split. The chart is drawn inside your own bot; nothing is sent to any chart service."
   ],
   "bundle": "update/bundle.json",
-  "sha256": "9aeae3c7a759782b09c8c05abd1c20fc06a236ffbdce1a0c90374a08895d6093",
+  "sha256": "7d8d771633e8bf823a1bec568a2873d657f959d7232392c4c89c79842074e0d1",
   "worker": "update/worker.js",
   "worker_sha256": "e29114d17d0b343090dbc35ccedf4a0c66b47545dace0ba3650f761a2387bec9",
   "main_module": "worker.js",
