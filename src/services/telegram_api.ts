@@ -147,6 +147,28 @@ export async function sendTelegramDocument(
   }
 }
 
+/** Send a PNG picture with an HTML caption (the venue histogram). Never throws. */
+export async function sendTelegramPhoto(
+  token: string,
+  chatId: string | number,
+  png: Uint8Array,
+  caption: string
+): Promise<{ ok: boolean; description?: string }> {
+  try {
+    const form = new FormData();
+    form.append("chat_id", String(chatId));
+    form.append("caption", caption.slice(0, 1024));
+    form.append("parse_mode", "HTML");
+    form.append("photo", new Blob([png as any], { type: "image/png" }) as any, "paperboy-stats.png");
+    const response = await fetch(`${TELEGRAM_API_BASE}${token}/sendPhoto`, { method: "POST", body: form });
+    const result: any = await response.json().catch(() => null);
+    if (result?.ok) return { ok: true };
+    return { ok: false, description: String(result?.description || `HTTP ${response.status}`).slice(0, 200) };
+  } catch {
+    return { ok: false, description: "network error" };
+  }
+}
+
 /** Download a file the user sent (getFile → file URL) as text; null on any failure. */
 export async function downloadTelegramFileText(token: string, fileId: string): Promise<string | null> {
   try {

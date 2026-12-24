@@ -364,6 +364,7 @@ Private chat only, and only for the bot's owner (plus any IDs in the optional
 | *(send a `.txt`)* | Import a taxonomy file: validated, diffed, and saved only if valid (≤ 200 KB). |
 | `/reset` | Restore the active field's preset list (asks for `/reset confirm`). |
 | `/recent [n]` | Re-send the last run's papers (default 5, max 10). Ignores the dedupe ledger. |
+| `/stats` | Venue histogram picture and totals (checked → matched → delivered) for the last 30 runs. |
 | `/status` | Time of the last run, papers found per source, errors, and how many papers are tracked. |
 | `/update` | Check for a new version; **Update now** installs it after sending you a backup (see [Updating](#updating)). |
 | `/version` | Show the running version. |

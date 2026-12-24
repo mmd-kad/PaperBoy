@@ -1,13 +1,14 @@
 {
-  "version": "1.4.6",
-  "released": "2026-12-22",
+  "version": "1.5.0",
+  "released": "2026-12-24",
   "notes": [
-    "Better publisher coverage: papers without an abstract in Crossref are no longer dropped. IEEE and Springer Nature do not deposit abstracts for much of their catalogue, so requiring one silently removed exactly those publishers (Wiley already deposited most of theirs). Such papers are judged on title and venue, and arrive with a \"No abstract available from the publisher\" note instead of an empty box."
+    "New: every delivery now ends with a picture — a histogram of where this run's papers came from (which journals, conferences and arXiv categories repeat most). The caption shows the funnel: checked → matched your topics → delivered.",
+    "New: /stats shows the same histogram combined over your last 30 runs, with totals and the delivered-by-source split. The chart is drawn inside your own bot; nothing is sent to any chart service."
   ],
   "bundle": "update/bundle.json",
-  "sha256": "b5924aa3e2c23975b1a259da4dc70b9887940cfd16150fefc0093ee0ad3ed6f3",
+  "sha256": "9aeae3c7a759782b09c8c05abd1c20fc06a236ffbdce1a0c90374a08895d6093",
   "worker": "update/worker.js",
-  "worker_sha256": "b203ae41acc198210d263f47d869db3bd26b3a97cc8621797dff1080da74d33a",
+  "worker_sha256": "e29114d17d0b343090dbc35ccedf4a0c66b47545dace0ba3650f761a2387bec9",
   "main_module": "worker.js",
   "compatibility_date": "2024-11-01",
   "compatibility_flags": []

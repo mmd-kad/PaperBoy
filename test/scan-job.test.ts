@@ -31,7 +31,10 @@ beforeEach(() => {
   vi.stubGlobal("fetch", async (url: string, init?: any) => {
     const u = String(url);
     if (!u.includes("api.telegram.org")) throw new Error(`unexpected network call: ${u}`);
-    tg.push({ method: u.split("/").pop()!, body: init?.body ? JSON.parse(init.body) : {} });
+    const body = init?.body instanceof FormData
+      ? { caption: String(init.body.get("caption") || ""), photo: init.body.get("photo") }
+      : init?.body ? JSON.parse(init.body) : {};
+    tg.push({ method: u.split("/").pop()!, body });
     return new Response(JSON.stringify({ ok: true, result: { message_id: tg.length } }), { headers: { "Content-Type": "application/json" } });
   });
 });
@@ -97,7 +100,7 @@ async function drain(env: any, fetchers: FetcherMap, max = 40) {
   throw new Error("job did not finish");
 }
 
-const texts = () => tg.filter(c => c.method === "sendMessage").map(c => String(c.body.text));
+const texts = () => tg.map(c => String(c.body.text ?? c.body.caption ?? ""));
 const report = () => texts().find(t => /Scan finished|No new papers|couldn't finish|stopped early|That's all/.test(t));
 
 describe("planning", () => {
@@ -146,7 +149,12 @@ describe("a scan job", () => {
     const papers = sends.filter(c => String(c.body.text).includes("Wideband"));
     expect(papers.length).toBeGreaterThan(0);
     expect(papers.every(c => c.body.disable_notification === true)).toBe(true);
-    const rep = sends.find(c => /That's all|Scan finished|No new papers/.test(String(c.body.text)))!;
+    // The report is the histogram photo; its caption carries the funnel, with sound.
+    const rep = tg.find(c => c.method === "sendPhoto")!;
+    expect(rep).toBeDefined();
+    expect(String(rep.body.caption)).toMatch(/Scan finished/);
+    expect(String(rep.body.caption)).toMatch(/Checked \d+ papers .* matched your topics .* delivered/);
+    expect(rep.body.disable_notification).toBeFalsy();
     expect(rep).toBeDefined();
     expect(rep.body.disable_notification).toBeFalsy();
   });
@@ -338,7 +346,10 @@ describe("scheduled(): every-minute ticks drive the job", () => {
       vi.stubGlobal("fetch", async (url: string, init?: any) => {
         const u = String(url);
         if (!u.includes("api.telegram.org")) return new Response("unavailable", { status: 503 });
-        tg.push({ method: u.split("/").pop()!, body: init?.body ? JSON.parse(init.body) : {} });
+        const body = init?.body instanceof FormData
+      ? { caption: String(init.body.get("caption") || ""), photo: init.body.get("photo") }
+      : init?.body ? JSON.parse(init.body) : {};
+    tg.push({ method: u.split("/").pop()!, body });
         return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }), { headers: { "Content-Type": "application/json" } });
       });
       await tickAt(t0);
@@ -368,7 +379,10 @@ describe("update notice without /update", () => {
         return new Response(JSON.stringify({ version: "99.0.0", notes: ["Something new"], bundle: "update/bundle.json", sha256: "0".repeat(64) }));
       }
       if (!u.includes("api.telegram.org")) return new Response("unavailable", { status: 503 });
-      tg.push({ method: u.split("/").pop()!, body: init?.body ? JSON.parse(init.body) : {} });
+      const body = init?.body instanceof FormData
+      ? { caption: String(init.body.get("caption") || ""), photo: init.body.get("photo") }
+      : init?.body ? JSON.parse(init.body) : {};
+    tg.push({ method: u.split("/").pop()!, body });
       return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }), { headers: { "Content-Type": "application/json" } });
     });
     const tick = (localIso: string) => {

@@ -5,6 +5,11 @@ the owner is told an update is available. Keep them short and in plain English.
 Bullets under a "### Manual wrangler steps" heading are shown as a manual step
 (an update never changes your wrangler.toml).
 
+## 1.5.0 — 2026-12-24
+
+- New: every delivery now ends with a picture — a histogram of where this run's papers came from (which journals, conferences and arXiv categories repeat most). The caption shows the funnel: checked → matched your topics → delivered.
+- New: /stats shows the same histogram combined over your last 30 runs, with totals and the delivered-by-source split. The chart is drawn inside your own bot; nothing is sent to any chart service.
+
 ## 1.4.6 — 2026-12-22
 
 - Better publisher coverage: papers without an abstract in Crossref are no longer dropped. IEEE and Springer Nature do not deposit abstracts for much of their catalogue, so requiring one silently removed exactly those publishers (Wiley already deposited most of theirs). Such papers are judged on title and venue, and arrive with a "No abstract available from the publisher" note instead of an empty box.

@@ -49,6 +49,7 @@ import {
   editMessage,
   callTelegram,
   InlineKeyboard,
+  sendTelegramPhoto,
 } from "../services/telegram_api";
 
 export { sendTelegramMessage };
@@ -105,6 +106,7 @@ import { loadCfConnection, forgetCfToken } from "../services/cf_update";
 import { effectiveUpdateMethod, methodLabel } from "./update_ui";
 import { envOwnerId } from "../services/settings";
 import { BOT_NAME } from "../brand";
+import { loadRunStats, summarizeRuns, renderHistogramPng, STATS_KEEP_RUNS } from "../services/stats";
 
 /**
  * Operators allowed to use commands and buttons: the owner who claimed the bot
@@ -1156,6 +1158,35 @@ async function handleUpdateInner(
     await showUpdateCheck(env, chatId, logger);
     return new Response("OK");
   }
+  if (text === "/stats" || text.startsWith("/stats@")) {
+    const runs = await loadRunStats(env);
+    if (runs.length === 0) {
+      await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId,
+        "No run statistics yet \u2014 they start with the next finished scan (/scan to run one now).", logger);
+      return new Response("OK");
+    }
+    const sum = summarizeRuns(runs);
+    const sourceLine = sum.sources.map(([name, n]) => `${escapeHtml(name)} ${n}`).join(" \u00B7 ");
+    const caption =
+      `\u{1F4CA} <b>Last ${sum.runs} run${sum.runs === 1 ? "" : "s"}</b> (keeps ${STATS_KEEP_RUNS})\n` +
+      `Checked ${sum.checked} \u2192 matched ${sum.matched} \u2192 <b>${sum.delivered} delivered</b>.` +
+      (sourceLine ? `\nDelivered by source: ${sourceLine}` : "");
+    let sent = false;
+    if (sum.delivered > 0) {
+      try {
+        const png = await renderHistogramPng({
+          title: `Where your papers came from - last ${sum.runs} runs`,
+          subtitle: `${sum.delivered} papers delivered - checked ${sum.checked}, matched ${sum.matched}`,
+          venues: sum.venues,
+        });
+        sent = (await sendTelegramPhoto(env.TELEGRAM_BOT_TOKEN, chatId, png, caption)).ok;
+      } catch (e) {
+        logger.warn(`/stats histogram failed: ${e}`);
+      }
+    }
+    if (!sent) await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, caption, logger);
+    return new Response("OK");
+  }
   if (text === "/version" || text.startsWith("/version@")) {
     await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, versionText(env), logger);
     return new Response("OK");
@@ -1574,6 +1605,7 @@ async function handleUpdateInner(
       "/reset - Restore your field's preset topic list.\n" +
       "/recent [n] - Re-send papers from the last run (default 5, max 10).\n" +
       "/status - Last run time, papers per source, errors.\n" +
+      "/stats - Venue histogram picture and totals for the last 30 runs.\n" +
       "/update - Check for a new version and update in one tap (I send you a backup first).\n" +
       "/backup - Get a backup file of your settings and topics. Send it back to restore.\n" +
       "/version - Show the running version.\n" +

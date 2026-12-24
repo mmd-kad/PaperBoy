@@ -31,7 +31,8 @@ import { categoryPolicyFor, FieldId } from "../../config/presets";
 import { compileTaxonomy, scorePaper, isSendable, ScoredPaper } from "./relevance";
 import { saveReviewList, saveRunLog, saveFeedbackMap, shortCode, dayTag, ReviewEntry } from "./history";
 import { batchIsPaperSent, markPaperSent, saveLastRun, saveLastRunStatus, sleep, escapeHtml, Logger } from "../utils/helpers";
-import { sendTelegramMessage } from "./telegram_api";
+import { sendTelegramMessage, sendTelegramPhoto } from "./telegram_api";
+import { recordRunStat, renderHistogramPng, venueLabel, countBy, STATS_KEEP_RUNS } from "./stats";
 import { sendPaperToChats } from "../handlers/telegram";
 import {
   SOURCES,
@@ -655,15 +656,47 @@ async function finalize(
   job.lockUntil = 0;
   await save();
 
+  // Remember this run for /stats (last 30 runs), then report. With papers
+  // delivered, the report is the venue histogram picture with the funnel as
+  // its caption; if the picture fails for any reason, the plain text goes.
+  const venues = countBy(delivered, venueLabel);
+  let runsKept = 0;
+  try {
+    runsKept = (await recordRunStat(env, {
+      at: new Date().toISOString(),
+      checked: job.found,
+      matched: job.accepted.length,
+      delivered: deliveredCount,
+      venues,
+      sources: countBy(delivered, p => p.source),
+    })).length;
+  } catch (e) {
+    logger.warn(`scan job: could not record run stats: ${e}`);
+  }
   if (job.reportChatId !== null && job.reportChatId !== undefined) {
-    const text = formatReport(job, deliveredCount, !!opts.stoppedEarly);
-    const r = await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, job.reportChatId, text, logger);
-    if (!r?.ok) logger.warn("scan job: the report could not be sent");
+    const text = formatReport(job, deliveredCount, !!opts.stoppedEarly, runsKept);
+    let sent = false;
+    if (deliveredCount > 0) {
+      try {
+        const png = await renderHistogramPng({
+          title: "Where this run's papers came from",
+          subtitle: `${deliveredCount} paper${deliveredCount === 1 ? "" : "s"} delivered - checked ${job.found}, matched ${job.accepted.length}`,
+          venues: Object.entries(venues).sort((a, b) => b[1] - a[1]),
+        });
+        sent = (await sendTelegramPhoto(env.TELEGRAM_BOT_TOKEN, job.reportChatId, png, text)).ok;
+      } catch (e) {
+        logger.warn(`scan job: histogram failed, sending text report: ${e}`);
+      }
+    }
+    if (!sent) {
+      const r = await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, job.reportChatId, text, logger);
+      if (!r?.ok) logger.warn("scan job: the report could not be sent");
+    }
   }
   logger.info(`scan job ${job.id} finished: found=${job.found} accepted=${job.accepted.length} new=${job.newCount} sent=${deliveredCount}`);
 }
 
-export function formatReport(job: ScanJob, delivered: number, stoppedEarly: boolean): string {
+export function formatReport(job: ScanJob, delivered: number, stoppedEarly: boolean, runsKept = 0): string {
   const minutes = Math.max(1, Math.round((Date.now() - job.createdAt) / 60000));
   const where = job.target.kind === "channel" && !job.target.fallback ? " to your channel" : "";
   let head: string;
@@ -680,10 +713,10 @@ export function formatReport(job: ScanJob, delivered: number, stoppedEarly: bool
       ? "\u{1F4ED} No new papers matched your topics this time."
       : "\u{1F4ED} <b>Scan finished</b> — no new papers matched your topics.";
   }
-  if (job.kind === "scheduled" && !stoppedEarly && job.errors.length === 0) return head;
 
   const lines = [head, ""];
-  lines.push(`Checked ${job.found} papers from the last 7 days · ${job.accepted.length} matched your topics · ${job.newCount} not sent before.`);
+  lines.push(`Checked ${job.found} papers from the last 7 days \u2192 ${job.accepted.length} matched your topics \u2192 ${job.newCount} not sent before \u2192 <b>${delivered} delivered</b>.`);
+  if (runsKept > 0) lines.push(`<i>Run ${runsKept} of the last ${STATS_KEEP_RUNS} kept \u2014 /stats shows the venue histogram for all of them.</i>`);
   if (job.newCount > job.queue.length) lines.push(`${job.newCount - job.queue.length} more will come with the next delivery (papers per delivery: ${job.maxPapers}).`);
   const per = Object.entries(job.perSource).map(([s, v]) => `${escapeHtml(s)} ${v.found}${v.errors.length ? ` (${v.errors.length} problem${v.errors.length === 1 ? "" : "s"})` : ""}`);
   if (per.length) lines.push(`Sources: ${per.join(" · ")}`);
