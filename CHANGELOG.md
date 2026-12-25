@@ -5,6 +5,11 @@ the owner is told an update is available. Keep them short and in plain English.
 Bullets under a "### Manual wrangler steps" heading are shown as a manual step
 (an update never changes your wrangler.toml).
 
+## 1.6.8 — 2026-12-25
+
+- 📰 Read now sends the paper chapter by chapter: first the title, authors, abstract and table of contents, then each chapter as its own rich message (figures and tables inside their chapter), references last. A very long chapter continues in a follow-up message. The first message sounds, the chapters arrive silently.
+- Fixed: read now could collapse to one ordinary abstract post when Telegram rejected a rich message (for example a part containing an SVG figure or a table). Now every chapter is checked before sending, retried in a plainer form if rejected, and only then sent as plain text — one bad part can no longer take the whole paper down with it. SVG figures are tappable links instead of embedded pictures.
+
 ## 1.6.7 — 2026-12-25
 
 - 📰 Read now goes straight to rich reading again: tap it and the whole paper arrives as rich messages, no choice step. The 🌐 HTML file option is removed — anyone who wants HTML can open the paper's arXiv/Crossref link.

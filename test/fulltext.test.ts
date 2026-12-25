@@ -187,9 +187,12 @@ describe("buildReadNow source selection", () => {
       `<section><h2>Section ${i}</h2><p>${"word ".repeat(400)}</p></section>`).join("")}</article>`;
     mockFetch(url => url.includes("arxiv.org/html/") ? { body: big } : null);
     const r = await buildReadNow(fakeEnv(), paper, logger);
-    expect(r.parts.length).toBeGreaterThan(1);
+    // Chapter-by-chapter: front matter + one part per section.
+    expect(r.parts.length).toBeGreaterThan(10);
     for (const p of r.parts) expect(p.length).toBeLessThanOrEqual(RICH_MESSAGE_LIMIT);
-    expect(r.parts[1]).toContain("(continued)");
+    expect(r.parts[0]).toContain("## Contents");
+    expect(r.parts[1]).toContain("## Section 0");
+    expect(r.parts[2]).toContain("## Section 1");
   });
 
   it("CPU guard: declared Content-Length over cap degrades without downloading", async () => {
@@ -273,6 +276,8 @@ describe("object/embed figures (arXiv SVG)", () => {
     await env.PAPER_KV.put("fulltext:arxiv:1", JSON.stringify({ parts: ["a", "b"], source: "arxiv-html", v: 2 }));
     expect(await peekCachedReadNow(env, "arxiv:1")).toBeNull(); // v2 math markers regenerate
     await env.PAPER_KV.put("fulltext:arxiv:1", JSON.stringify({ parts: ["a", "b"], source: "arxiv-html", v: 3 }));
+    expect(await peekCachedReadNow(env, "arxiv:1")).toBeNull(); // v3 byte-packed parts regenerate as chapters
+    await env.PAPER_KV.put("fulltext:arxiv:1", JSON.stringify({ parts: ["a", "b"], source: "arxiv-html", v: 4 }));
     expect((await peekCachedReadNow(env, "arxiv:1"))?.parts).toHaveLength(2);
   });
 });
@@ -318,5 +323,72 @@ describe("tables in rich reading", () => {
     expect(md).toContain("- **C0:** v0");
     expect(md).toContain("- **C9:** v9");
     expect(md).not.toContain("| C0 |");
+  });
+});
+
+describe("chapter-by-chapter parts (v1.6.8)", () => {
+  it("front matter, then one part per chapter, references last", async () => {
+    const html = `<article>
+    <div class="ltx_abstract"><h6>Abstract</h6><p>We study things here.</p></div>
+    <section><h2>1 Intro</h2><p>Intro body.</p><h3>1.1 Background</h3><p>Sub body.</p></section>
+    <section><h2>2 Methods</h2><p>Methods body.</p></section>
+    <section><h2>Appendix A</h2><p>Appendix body.</p></section>
+    <section class="ltx_bibliography"><h2>References</h2><ul><li class="ltx_bibitem">[1] Someone, 2020.</li></ul></section>
+    </article>`;
+    const { buildChapterParts } = await import("../src/services/fulltext");
+    const parts = buildChapterParts(
+      { title: "T", url: "https://arxiv.org/abs/1", authors: ["Jane Lee"], arxivId: "1" },
+      convertFullText(html, "https://arxiv.org/html/"),
+      "note");
+    expect(parts).toHaveLength(5);
+    expect(parts[0]).toContain("# 📰 [T]");
+    expect(parts[0]).toContain("## Abstract");
+    expect(parts[0]).toContain("We study things here.");
+    expect(parts[0]).toContain("## Contents");
+    expect(parts[0]).not.toContain("Intro body.");
+    expect(parts[1]).toContain("## 1 Intro");
+    expect(parts[1]).toContain("### 1\\.1 Background"); // subsections stay in their chapter
+    expect(parts[2]).toContain("## 2 Methods");
+    expect(parts[3]).toContain("## Appendix A");
+    expect(parts[4]).toContain("## References");
+    expect(parts[4]).toContain("Someone, 2020.");
+  });
+
+  it("a long chapter sub-splits with (continued), never over the limit", async () => {
+    const para = "word ".repeat(300);
+    const html = `<article><section><h2>1 Big Chapter</h2>${
+      Array.from({ length: 60 }, (_, i) => `<p>Para${i} ${para}</p>`).join("")
+    }</section><section><h2>2 Small</h2><p>tiny</p></section></article>`;
+    const { buildChapterParts } = await import("../src/services/fulltext");
+    const { utf8Bytes } = await import("../src/services/digest");
+    const parts = buildChapterParts(
+      { title: "T", abstract: "Abs." },
+      convertFullText(html, "https://arxiv.org/html/"), "note");
+    expect(parts.length).toBeGreaterThan(3);
+    for (const p of parts) expect(utf8Bytes(p)).toBeLessThanOrEqual(RICH_MESSAGE_LIMIT);
+    expect(parts[1]).toContain("## 1 Big Chapter");
+    expect(parts[2]).toContain("1 Big Chapter (continued)");
+    expect(parts[parts.length - 1]).toContain("## 2 Small");
+  });
+
+  it("no top-level sections: single chunked flow, nothing lost", async () => {
+    const html = `<article><p>Only paragraphs.</p><p>More text.</p><p>Even more.</p></article>`;
+    const { buildChapterParts } = await import("../src/services/fulltext");
+    const parts = buildChapterParts(
+      { title: "T", abstract: "Abs." },
+      convertFullText(html, "https://arxiv.org/html/"), "note");
+    expect(parts).toHaveLength(1);
+    expect(parts[0]).toContain("Only paragraphs.");
+    expect(parts[0]).toContain("Even more.");
+  });
+
+  it("math norm \\| inside a table cell does not break the column count", () => {
+    const html = `<article><section><h2>S</h2><table>
+    <tr><th>Metric</th><th>Value</th></tr>
+    <tr><td>Error</td><td><math alttext="\\|e\\|_2"><mi>e</mi></math> and |x|</td></tr>
+    </table></section></article>`;
+    const md = convertFullText(html, "https://arxiv.org/html/").blocks.join("\n\n");
+    expect(md).toContain("| Error | $\\|e\\|_2$ and \\|x\\| |");
+    expect(md).not.toContain("\\\\|");
   });
 });

@@ -304,7 +304,9 @@ function tableBlock(node: Node, ctx: Ctx): string[] {
         fillCarried();
         const colspan = Math.min(Math.max(parseInt(c.attrs.colspan || "1", 10) || 1, 1), 12);
         const rowspan = Math.min(Math.max(parseInt(c.attrs.rowspan || "1", 10) || 1, 1), 60);
-        cells[col] = inlineText(c, ctx).replace(/\|/g, "\\|").replace(/\n/g, " ") || " ";
+        // Escape bare pipes only: math already carries \| (norms), and
+        // re-escaping it to \\| turns it back into a column delimiter.
+        cells[col] = inlineText(c, ctx).replace(/(?<!\\)\|/g, "\\|").replace(/\n/g, " ") || " ";
         for (let k = 1; k < colspan; k++) cells[col + k] = " ";
         if (rowspan > 1) {
           for (let k = 0; k < colspan; k++) carried.set(col + k, rowspan);
@@ -624,33 +626,89 @@ async function europePmcFullText(doi: string): Promise<{ xml: string; pmcid: str
   return "tooLarge" in fetched ? { tooLarge: true, pmcid } : { xml: fetched.text, pmcid };
 }
 
-function assemble(paper: RichPaper, converted: ConvertedPaper, sourceNote: string): { parts: string[] } {
+function plainHeading(block: string): string {
+  return block.replace(/^#{1,6}\s+/, "").replace(/\\(.)/g, "$1").replace(/[*`]/g, "").trim();
+}
+
+/**
+ * Chapter-by-chapter assembly (v1.6.8, user design): part 1 is the front
+ * matter — title/authors/venue/links, abstract, table of contents — then
+ * each top-level section (chapter, with its subsections, figures and
+ * tables) is its own rich message, references/appendices last as their own
+ * parts. A chapter over the size limit sub-splits at block boundaries with
+ * a "(continued)" heading. Small chapters stay separate (that is the
+ * point); only unheaded material before the first section joins part 1.
+ * A paper with no top-level sections falls back to one chunked flow.
+ */
+export function buildChapterParts(
+  paper: RichPaper, converted: ConvertedPaper, sourceNote: string
+): string[] {
   const enriched: RichPaper = {
     ...paper,
     abstract: paper.abstract || converted.abstract,
   };
-  const head = buildRichHeader(enriched, sourceNote);
-  const blocks = [...head];
-  const docHasAbstract = converted.blocks.some(b => /^##\s+Abstract\b/i.test(b));
-  if (enriched.abstract && !docHasAbstract) {
-    blocks.push("## Abstract", escapeMarkdown(enriched.abstract.replace(/\s+/g, " ").trim()));
+  // Body blocks, capped; an in-body "## Abstract" section is lifted out
+  // (the abstract already lives in part 1, it is not a chapter).
+  const body: string[] = [];
+  let used = 0;
+  let truncated = false;
+  for (let i = 0; i < converted.blocks.length; i++) {
+    const block = converted.blocks[i];
+    if (/^##\s+Abstract\b/i.test(block)) {
+      if (!enriched.abstract && converted.blocks[i + 1]
+        && !/^#{1,6}\s/.test(converted.blocks[i + 1])) {
+        enriched.abstract = converted.blocks[i + 1].replace(/\\(.)/g, "$1");
+        i++;
+      } else if (converted.blocks[i + 1] && !/^#{1,6}\s/.test(converted.blocks[i + 1])) {
+        i++; // duplicate of the part-1 abstract
+      }
+      continue;
+    }
+    if (used + block.length > MAX_BODY_CHARS) { truncated = true; break; }
+    used += block.length;
+    body.push(block);
+  }
+  if (truncated) {
+    body.push("*…the rest of this very long paper is in the original (link at top).*");
+  }
+
+  const front = buildRichHeader(enriched, sourceNote);
+  if (enriched.abstract) {
+    front.push("## Abstract", escapeMarkdown(enriched.abstract.replace(/\s+/g, " ").trim()));
+  } else {
+    front.push("## Abstract", "*No abstract available from the publisher — open the title link.*");
   }
   if (converted.toc.length >= 2) {
     const toc = converted.toc.slice(0, 60)
       .map(t => `${"  ".repeat(Math.max(0, t.level - 2))}- ${escapeMarkdown(t.text)}`)
       .join("\n");
-    blocks.push("## Contents", toc);
+    front.push("## Contents", toc);
   }
-  let used = 0;
-  for (const block of converted.blocks) {
-    if (used + block.length > MAX_BODY_CHARS) {
-      blocks.push("*…the rest of this very long paper is in the original (link at top).*");
-      break;
+
+  // Split body at top-level (##) headings.
+  const chapters: Array<{ title: string; blocks: string[] }> = [];
+  const preface: string[] = [];
+  for (const block of body) {
+    if (/^##\s+/.test(block)) {
+      chapters.push({ title: plainHeading(block), blocks: [block] });
+    } else if (chapters.length) {
+      chapters[chapters.length - 1].blocks.push(block);
+    } else {
+      preface.push(block);
     }
-    used += block.length;
-    blocks.push(block);
   }
-  return { parts: chunkRichBlocks(blocks, enriched.title) };
+  if (!chapters.length) {
+    return chunkRichBlocks([...front, ...body], enriched.title);
+  }
+  const parts = chunkRichBlocks([...front, ...preface], enriched.title);
+  for (const chapter of chapters) {
+    parts.push(...chunkRichBlocks(chapter.blocks, chapter.title || enriched.title));
+  }
+  return parts;
+}
+
+function assemble(paper: RichPaper, converted: ConvertedPaper, sourceNote: string): { parts: string[] } {
+  return { parts: buildChapterParts(paper, converted, sourceNote) };
 }
 
 /** Cached read-now result for a paper, if a previous tap already fetched it. */
@@ -660,8 +718,9 @@ export async function peekCachedReadNow(env: Env, paperId?: string): Promise<Rea
     const cached = await env.PAPER_KV.get(CACHE_PREFIX + paperId);
     if (!cached) return null;
     const parsed = JSON.parse(cached);
-    // Pre-1.6.7 entries carry math markers / soft hyphens — regenerate.
-    if (parsed.v !== 3) return null;
+    // Pre-1.6.8 entries are byte-packed parts (and older ones carry math
+    // markers / soft hyphens) — regenerate as chapter parts.
+    if (parsed.v !== 4) return null;
     return Array.isArray(parsed.parts) && parsed.parts.length ? parsed as ReadNowResult : null;
   } catch {
     return null;
@@ -678,7 +737,7 @@ export async function buildReadNow(env: Env, paper: RichPaper & { id?: string },
   if (cached) return cached;
 
   const finish = async (result: ReadNowResult): Promise<ReadNowResult> => {
-    result = { ...result, v: 3 };
+    result = { ...result, v: 4 };
     if (cacheKey && result.source !== "abstract") {
       try {
         const value = JSON.stringify(result);

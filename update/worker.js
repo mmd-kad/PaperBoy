@@ -923,7 +923,7 @@ var BOT_NAME = "Paperboy";
 // package.json
 var package_default = {
   name: "paperboy",
-  version: "1.6.7",
+  version: "1.6.8",
   description: "Self-hosted Telegram paper digest: fetches new papers, filters them with an editable relevance taxonomy, sends the relevant ones to your chat or channel. Runs on Cloudflare Workers (free plan).",
   main: "src/index.ts",
   scripts: {
@@ -2713,21 +2713,33 @@ function titleOf(paper) {
   return paper.title.replace(/\s+/g, " ").trim() || "Untitled paper";
 }
 __name(titleOf, "titleOf");
+var RICH_BLOCK_LIMIT = 400;
+function blockWeight(block) {
+  let weight = 1;
+  for (const line of block.split("\n")) {
+    if (/^\s*(?:[-*+]|\d+[.)])\s/.test(line) || line.startsWith("|")) weight++;
+  }
+  return weight;
+}
+__name(blockWeight, "blockWeight");
 function chunkRichBlocks(blocks, title) {
   const continued = `## \u{1F4F0} ${escapeMarkdown(title)} (continued)`;
   const parts = [];
   let current = "";
+  let currentWeight = 0;
   const flush = /* @__PURE__ */ __name(() => {
     if (current) {
       parts.push(current);
       current = "";
+      currentWeight = 0;
     }
   }, "flush");
   for (const block of blocks) {
     if (!block.trim()) continue;
     const candidate = current ? current + "\n\n" + block : block;
-    if (utf8Bytes(candidate) <= RICH_MESSAGE_LIMIT) {
+    if (utf8Bytes(candidate) <= RICH_MESSAGE_LIMIT && currentWeight + blockWeight(block) <= RICH_BLOCK_LIMIT) {
       current = candidate;
+      currentWeight += blockWeight(block);
       continue;
     }
     flush();
@@ -2737,6 +2749,7 @@ function chunkRichBlocks(blocks, title) {
       const room = RICH_MESSAGE_LIMIT - utf8Bytes(prefix);
       if (utf8Bytes(rest) <= room) {
         current = prefix + rest;
+        currentWeight = blockWeight(current);
         rest = "";
         break;
       }
@@ -2757,6 +2770,133 @@ function chunkRichBlocks(blocks, title) {
   return parts.length ? parts : [continued];
 }
 __name(chunkRichBlocks, "chunkRichBlocks");
+var IMAGE_RE = /!\[([^\]]*)\]\(([^)\s]+)\)/g;
+function isSvgUrl(url) {
+  return /\.svg(\?|#|$)/i.test(url);
+}
+__name(isSvgUrl, "isSvgUrl");
+function tableCells(line) {
+  const cells = [];
+  let cur = "";
+  const body = line.trim().replace(/^\|/, "").replace(/(?<!\\)\|$/, "");
+  for (let i = 0; i < body.length; i++) {
+    if (body[i] === "\\" && body[i + 1] === "|") {
+      cur += "\\|";
+      i++;
+      continue;
+    }
+    if (body[i] === "|") {
+      cells.push(cur.trim());
+      cur = "";
+      continue;
+    }
+    cur += body[i];
+  }
+  cells.push(cur.trim());
+  return cells;
+}
+__name(tableCells, "tableCells");
+var isTableRow = /* @__PURE__ */ __name((line) => /^\s*\|.*\|\s*$/.test(line), "isTableRow");
+var isTableSeparator = /* @__PURE__ */ __name((line) => /^\s*\|[\s:|-]+\|\s*$/.test(line) && line.includes("-"), "isTableSeparator");
+function validateRichMarkdown(md) {
+  let out = md.replace(IMAGE_RE, (whole, alt, url) => {
+    if (/^https?:\/\//i.test(url) && !isSvgUrl(url)) return whole;
+    const label = alt.trim() || "Figure";
+    return /^https?:\/\//i.test(url) ? `[\u{1F5BC} ${label}](${url})` : `\u{1F5BC} ${label}`;
+  });
+  const lines = out.split("\n");
+  const fixed = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (isTableRow(lines[i]) && i + 1 < lines.length && isTableSeparator(lines[i + 1])) {
+      const width = Math.max(1, tableCells(lines[i]).length);
+      const render = /* @__PURE__ */ __name((cells) => `| ${[...cells, ...Array(width).fill(" ")].slice(0, width).map((c) => c || " ").join(" | ")} |`, "render");
+      fixed.push(render(tableCells(lines[i])));
+      fixed.push(`| ${Array(width).fill("---").join(" | ")} |`);
+      i += 2;
+      while (i < lines.length && isTableRow(lines[i])) {
+        fixed.push(render(tableCells(lines[i])));
+        i++;
+      }
+      i--;
+      continue;
+    }
+    fixed.push(lines[i]);
+  }
+  out = fixed.join("\n");
+  const opens = (out.match(/<details\b[^>]*>/gi) || []).length;
+  const closes = (out.match(/<\/details>/gi) || []).length;
+  if (opens > closes) out += "\n" + "</details>".repeat(opens - closes);
+  else if (closes > opens) {
+    let excess = closes - opens;
+    out = out.replace(/<\/details>/gi, (m) => excess-- > 0 ? "" : m);
+  }
+  return out;
+}
+__name(validateRichMarkdown, "validateRichMarkdown");
+function simplifyRichMarkdown(md) {
+  let out = md.replace(IMAGE_RE, (_w, alt, url) => /^https?:\/\//i.test(url) ? `[\u{1F5BC} ${alt.trim() || "Figure"}](${url})` : `\u{1F5BC} ${alt.trim() || "Figure"}`);
+  out = out.replace(/\$\$([\s\S]*?)\$\$/g, (_w, tex) => `$${tex.replace(/\s+/g, " ").trim()}$`);
+  out = out.replace(/<\/?details\b[^>]*>|<\/?summary\b[^>]*>/gi, "");
+  const lines = [];
+  for (const line of out.split("\n")) {
+    if (isTableSeparator(line)) continue;
+    if (isTableRow(line)) {
+      const cells = tableCells(line).map((c) => c.replace(/\\\|/g, "|")).filter(Boolean);
+      if (cells.length) lines.push(cells.join(" \xB7 "));
+      continue;
+    }
+    lines.push(line);
+  }
+  return lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+__name(simplifyRichMarkdown, "simplifyRichMarkdown");
+function richToClassicChunks(md, limit = 3500) {
+  const plain = simplifyRichMarkdown(md);
+  const htmlLines = [];
+  for (const rawLine of plain.split("\n")) {
+    let line = rawLine;
+    const heading = line.match(/^#{1,6}\s+(.*)$/);
+    if (heading) line = heading[1];
+    const links = [];
+    line = line.replace(/\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)/g, (_w, text, url) => {
+      links.push(`<a href="${escapeHtml(url)}">${escapeHtml(text.replace(/\\(.)/g, "$1"))}</a>`);
+      return `${links.length - 1}`;
+    });
+    line = escapeHtml(line).replace(/\\([`*_[\]~|<>#])/g, "$1").replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>").replace(/\*([^*\n]+)\*/g, "<i>$1</i>").replace(/`([^`]+)`/g, "<code>$1</code>");
+    line = line.replace(/\u0001(\d+)\u0002/g, (_w, n) => links[Number(n)] || "");
+    htmlLines.push(heading && line.trim() ? `<b>${line.trim()}</b>` : line);
+  }
+  const chunks = [];
+  let current = "";
+  const pushLine = /* @__PURE__ */ __name((line) => {
+    if (line.length > limit) {
+      if (current) {
+        chunks.push(current);
+        current = "";
+      }
+      let rest = line;
+      while (rest.length > limit) {
+        let cut = rest.lastIndexOf(" ", limit);
+        if (cut < limit / 2) cut = limit;
+        chunks.push(rest.slice(0, cut).trimEnd());
+        rest = rest.slice(cut).trimStart();
+      }
+      if (rest) pushLine(rest);
+      return;
+    }
+    const candidate = current ? current + "\n" + line : line;
+    if (candidate.length <= limit) {
+      current = candidate;
+      return;
+    }
+    if (current) chunks.push(current);
+    current = line;
+  }, "pushLine");
+  for (const line of htmlLines) pushLine(line);
+  if (current.trim()) chunks.push(current);
+  return chunks.length ? chunks : ["(empty)"];
+}
+__name(richToClassicChunks, "richToClassicChunks");
 
 // src/services/fulltext.ts
 var UA = "paperboy/1.6 (+https://github.com/mmd-kad/PaperBoy)";
@@ -3004,7 +3144,7 @@ function tableBlock(node, ctx) {
         fillCarried();
         const colspan = Math.min(Math.max(parseInt(c.attrs.colspan || "1", 10) || 1, 1), 12);
         const rowspan = Math.min(Math.max(parseInt(c.attrs.rowspan || "1", 10) || 1, 1), 60);
-        cells[col] = inlineText(c, ctx).replace(/\|/g, "\\|").replace(/\n/g, " ") || " ";
+        cells[col] = inlineText(c, ctx).replace(/(?<!\\)\|/g, "\\|").replace(/\n/g, " ") || " ";
         for (let k = 1; k < colspan; k++) cells[col + k] = " ";
         if (rowspan > 1) {
           for (let k = 0; k < colspan; k++) carried.set(col + k, rowspan);
@@ -3309,31 +3449,72 @@ async function europePmcFullText(doi) {
   return "tooLarge" in fetched ? { tooLarge: true, pmcid } : { xml: fetched.text, pmcid };
 }
 __name(europePmcFullText, "europePmcFullText");
-function assemble(paper, converted, sourceNote) {
+function plainHeading(block) {
+  return block.replace(/^#{1,6}\s+/, "").replace(/\\(.)/g, "$1").replace(/[*`]/g, "").trim();
+}
+__name(plainHeading, "plainHeading");
+function buildChapterParts(paper, converted, sourceNote) {
   const enriched = {
     ...paper,
     abstract: paper.abstract || converted.abstract
   };
-  const head = buildRichHeader(enriched, sourceNote);
-  const blocks = [...head];
-  const docHasAbstract = converted.blocks.some((b) => /^##\s+Abstract\b/i.test(b));
-  if (enriched.abstract && !docHasAbstract) {
-    blocks.push("## Abstract", escapeMarkdown(enriched.abstract.replace(/\s+/g, " ").trim()));
-  }
-  if (converted.toc.length >= 2) {
-    const toc = converted.toc.slice(0, 60).map((t) => `${"  ".repeat(Math.max(0, t.level - 2))}- ${escapeMarkdown(t.text)}`).join("\n");
-    blocks.push("## Contents", toc);
-  }
+  const body = [];
   let used = 0;
-  for (const block of converted.blocks) {
+  let truncated = false;
+  for (let i = 0; i < converted.blocks.length; i++) {
+    const block = converted.blocks[i];
+    if (/^##\s+Abstract\b/i.test(block)) {
+      if (!enriched.abstract && converted.blocks[i + 1] && !/^#{1,6}\s/.test(converted.blocks[i + 1])) {
+        enriched.abstract = converted.blocks[i + 1].replace(/\\(.)/g, "$1");
+        i++;
+      } else if (converted.blocks[i + 1] && !/^#{1,6}\s/.test(converted.blocks[i + 1])) {
+        i++;
+      }
+      continue;
+    }
     if (used + block.length > MAX_BODY_CHARS) {
-      blocks.push("*\u2026the rest of this very long paper is in the original (link at top).*");
+      truncated = true;
       break;
     }
     used += block.length;
-    blocks.push(block);
+    body.push(block);
   }
-  return { parts: chunkRichBlocks(blocks, enriched.title) };
+  if (truncated) {
+    body.push("*\u2026the rest of this very long paper is in the original (link at top).*");
+  }
+  const front = buildRichHeader(enriched, sourceNote);
+  if (enriched.abstract) {
+    front.push("## Abstract", escapeMarkdown(enriched.abstract.replace(/\s+/g, " ").trim()));
+  } else {
+    front.push("## Abstract", "*No abstract available from the publisher \u2014 open the title link.*");
+  }
+  if (converted.toc.length >= 2) {
+    const toc = converted.toc.slice(0, 60).map((t) => `${"  ".repeat(Math.max(0, t.level - 2))}- ${escapeMarkdown(t.text)}`).join("\n");
+    front.push("## Contents", toc);
+  }
+  const chapters = [];
+  const preface = [];
+  for (const block of body) {
+    if (/^##\s+/.test(block)) {
+      chapters.push({ title: plainHeading(block), blocks: [block] });
+    } else if (chapters.length) {
+      chapters[chapters.length - 1].blocks.push(block);
+    } else {
+      preface.push(block);
+    }
+  }
+  if (!chapters.length) {
+    return chunkRichBlocks([...front, ...body], enriched.title);
+  }
+  const parts = chunkRichBlocks([...front, ...preface], enriched.title);
+  for (const chapter of chapters) {
+    parts.push(...chunkRichBlocks(chapter.blocks, chapter.title || enriched.title));
+  }
+  return parts;
+}
+__name(buildChapterParts, "buildChapterParts");
+function assemble(paper, converted, sourceNote) {
+  return { parts: buildChapterParts(paper, converted, sourceNote) };
 }
 __name(assemble, "assemble");
 async function peekCachedReadNow(env, paperId) {
@@ -3342,7 +3523,7 @@ async function peekCachedReadNow(env, paperId) {
     const cached = await env.PAPER_KV.get(CACHE_PREFIX + paperId);
     if (!cached) return null;
     const parsed = JSON.parse(cached);
-    if (parsed.v !== 3) return null;
+    if (parsed.v !== 4) return null;
     return Array.isArray(parsed.parts) && parsed.parts.length ? parsed : null;
   } catch {
     return null;
@@ -3354,7 +3535,7 @@ async function buildReadNow(env, paper, logger) {
   const cached = await peekCachedReadNow(env, paper.id);
   if (cached) return cached;
   const finish = /* @__PURE__ */ __name(async (result) => {
-    result = { ...result, v: 3 };
+    result = { ...result, v: 4 };
     if (cacheKey && result.source !== "abstract") {
       try {
         const value = JSON.stringify(result);
@@ -6104,16 +6285,50 @@ __name(readTarget, "readTarget");
 async function sendReadNow(env, query, record, logger) {
   const { chatId: targetChatId } = readTarget(query);
   const { parts } = await buildReadNow(env, record, logger);
-  let sent = 0;
-  for (const part of parts) {
-    const r = await sendTelegramRichMessage(env.TELEGRAM_BOT_TOKEN, targetChatId, part, logger);
+  let delivered = 0;
+  for (let i = 0; i < parts.length; i++) {
+    const silent = i > 0;
+    const label = `part ${i + 1}/${parts.length}`;
+    const validated = validateRichMarkdown(parts[i]);
+    let r = await sendTelegramRichMessage(
+      env.TELEGRAM_BOT_TOKEN,
+      targetChatId,
+      validated,
+      logger,
+      { silent }
+    );
     if (!r.ok) {
-      logger.warn(`read-now rich message failed: ${r.description}`);
-      break;
+      logger.warn(`read-now rich ${label} rejected: ${r.description} \u2014 retrying simplified`);
+      r = await sendTelegramRichMessage(
+        env.TELEGRAM_BOT_TOKEN,
+        targetChatId,
+        simplifyRichMarkdown(validated),
+        logger,
+        { silent }
+      );
     }
-    sent++;
+    if (r.ok) {
+      delivered++;
+      continue;
+    }
+    logger.warn(`read-now rich ${label} rejected again: ${r.description} \u2014 classic text chunks`);
+    let chunkSent = 0;
+    const chunks = richToClassicChunks(validated);
+    for (let c = 0; c < chunks.length; c++) {
+      const sentChunk = await sendTelegramMessage(
+        env.TELEGRAM_BOT_TOKEN,
+        targetChatId,
+        chunks[c],
+        logger,
+        void 0,
+        { silent: silent || c > 0 }
+      );
+      if (sentChunk.ok) chunkSent++;
+      else logger.warn(`read-now classic ${label} chunk ${c + 1}/${chunks.length} failed: ${sentChunk.description}`);
+    }
+    if (chunkSent > 0) delivered++;
   }
-  if (sent === 0) {
+  if (delivered === 0) {
     const fallback = await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, targetChatId, formatPaperMessage({
       id: record.id,
       title: record.title,
@@ -6129,12 +6344,14 @@ async function sendReadNow(env, query, record, logger) {
     }), logger);
     return !!fallback.ok;
   }
-  if (sent < parts.length) {
+  if (delivered < parts.length) {
     await sendTelegramMessage(
       env.TELEGRAM_BOT_TOKEN,
       targetChatId,
-      "\u26A0\uFE0F The rest of that paper could not be sent \u2014 open the title link for the full text.",
-      logger
+      "\u26A0\uFE0F Part of that paper could not be sent \u2014 open the title link for the full text.",
+      logger,
+      void 0,
+      { silent: true }
     );
   }
   return true;

@@ -1,15 +1,14 @@
 {
-  "version": "1.6.7",
+  "version": "1.6.8",
   "released": "2026-12-25",
   "notes": [
-    "📰 Read now goes straight to rich reading again: tap it and the whole paper arrives as rich messages, no choice step. The 🌐 HTML file option is removed — anyone who wants HTML can open the paper's arXiv/Crossref link.",
-    "Fixed: tables in rich reading showed only their caption — arXiv wraps tables in a figure element and the table body was skipped. Tables render now (including merged cells and math in cells); very wide ones become readable key-value rows instead of losing columns.",
-    "Fixed: invisible soft hyphens from publisher markup showed as \"?\" inside words (\"three?dimensional\", \"More?over\"). They are cleaned now: \"three-dimensional\", \"Moreover\"."
+    "📰 Read now sends the paper chapter by chapter: first the title, authors, abstract and table of contents, then each chapter as its own rich message (figures and tables inside their chapter), references last. A very long chapter continues in a follow-up message. The first message sounds, the chapters arrive silently.",
+    "Fixed: read now could collapse to one ordinary abstract post when Telegram rejected a rich message (for example a part containing an SVG figure or a table). Now every chapter is checked before sending, retried in a plainer form if rejected, and only then sent as plain text — one bad part can no longer take the whole paper down with it. SVG figures are tappable links instead of embedded pictures."
   ],
   "bundle": "update/bundle.json",
-  "sha256": "eca603571ed8c456ce787f7985e8dedb2207973e986c86a47eedde7c048b1cbe",
+  "sha256": "9d34a950e91c056a297da2b9115afc3dea44e8be844875a56517653fba9135e7",
   "worker": "update/worker.js",
-  "worker_sha256": "55873cc0d13995de86263baddec12c01d21ced8aa06528d6b1c5a32cae093842",
+  "worker_sha256": "af604795f8707deb557a46ce934fa9b6216153228f13ca05ea1244362f3a1171",
   "main_module": "worker.js",
   "compatibility_date": "2024-11-01",
   "compatibility_flags": []

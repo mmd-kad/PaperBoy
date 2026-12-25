@@ -2,7 +2,7 @@
 // ⭐ bookmark (/saved) and 📰 read now (one paper as a rich message) —
 // plus the final report being the histogram + caption again, no digest.
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { buildRichPaper, escapeMarkdown, markdownUrl, RICH_MESSAGE_LIMIT, RichPaper, utf8Bytes } from "../src/services/digest";
+import { buildRichPaper, escapeMarkdown, markdownUrl, RICH_MESSAGE_LIMIT, RichPaper, utf8Bytes, validateRichMarkdown, simplifyRichMarkdown, richToClassicChunks } from "../src/services/digest";
 import { startScanJob, runScanSteps, loadJob, CRON_BUDGET, jobFeedbackTag } from "../src/services/scan_job";
 import { paperKeyboard, formatSavedList, handleTelegramUpdate } from "../src/handlers/telegram";
 import {
@@ -82,6 +82,48 @@ describe("escapeMarkdown / markdownUrl", () => {
   });
   it("encodes spaces and parentheses in link destinations", () => {
     expect(markdownUrl("https://x.org/a b(c)")).toBe("https://x.org/a%20b%28c%29");
+  });
+});
+
+describe("rich-send robustness (v1.6.8)", () => {
+  it("validate: SVG images become links, raster stays embedded, bad URLs demote", () => {
+    const md = validateRichMarkdown(
+      "![Fig 1](https://arxiv.org/html/x/fig1.svg)\n\n![Fig 2](https://arxiv.org/html/x/fig2.png)\n\n![Fig 3](javascript:evil)");
+    expect(md).toContain("[🖼 Fig 1](https://arxiv.org/html/x/fig1.svg)");
+    expect(md).not.toContain("![Fig 1]");
+    expect(md).toContain("![Fig 2](https://arxiv.org/html/x/fig2.png)");
+    expect(md).not.toContain("javascript:");
+  });
+
+  it("validate: table rows padded/truncated to header width, details balanced", () => {
+    const md = validateRichMarkdown(
+      "| A | B | C |\n|---|---|---|\n| 1 | 2 |\n| 1 | 2 | 3 | 4 |\n\n<details><summary>x</summary>body");
+    expect(md).toContain("| A | B | C |");
+    expect(md).toContain("| 1 | 2 |   |");
+    expect(md).toContain("| 1 | 2 | 3 |");
+    expect(md.trimEnd().endsWith("</details>")).toBe(true);
+  });
+
+  it("simplify: tables to cell lines, images to links, display math inline", () => {
+    const md = simplifyRichMarkdown(
+      "## Ch\n\n| A | B |\n|---|---|\n| 1 | $\\|x\\|$ |\n\n![F](https://x.org/f.png)\n\n$$y = 2$$");
+    expect(md).not.toContain("| A |");
+    expect(md).toContain("A · B");
+    expect(md).toContain("1 · $|x|$");
+    expect(md).toContain("[🖼 F](https://x.org/f.png)");
+    expect(md).toContain("$y = 2$");
+    expect(md).not.toContain("$$");
+  });
+
+  it("classic chunks: headings bold, links real, HTML escaped, size capped", () => {
+    const chunks = richToClassicChunks(
+      `## 1 Intro\n\nSee [paper](https://x.org/a) & <tags>. ${"word ".repeat(2000)}`);
+    expect(chunks.length).toBeGreaterThan(1);
+    for (const c of chunks) expect(c.length).toBeLessThanOrEqual(3500);
+    expect(chunks[0]).toContain("<b>1 Intro</b>");
+    expect(chunks.join("\n")).toContain('<a href="https://x.org/a">paper</a>');
+    expect(chunks.join("\n")).toContain("&#38;");
+    expect(chunks.join("\n")).toContain("&#60;tags&#62;");
   });
 });
 
@@ -165,9 +207,11 @@ describe("bookmarks storage", () => {
 
 let tg: { method: string; body: any }[];
 let richOk = true;
+let richFailures = 0; // reject this many sendRichMessage calls, then accept
 beforeEach(() => {
   tg = [];
   richOk = true;
+  richFailures = 0;
   vi.stubGlobal("fetch", async (url: string, init?: any) => {
     const u = String(url);
     if (!u.includes("api.telegram.org")) throw new Error(`unexpected network call: ${u}`);
@@ -178,7 +222,8 @@ beforeEach(() => {
           document_name: doc?.name, document_type: doc?.type }
       : init?.body ? JSON.parse(init.body) : {};
     tg.push({ method, body });
-    const ok = method !== "sendRichMessage" || richOk;
+    let ok = method !== "sendRichMessage" || richOk;
+    if (method === "sendRichMessage" && richFailures > 0) { richFailures--; ok = false; }
     return new Response(JSON.stringify(ok
       ? { ok: true, result: { message_id: tg.length } }
       : { ok: false, description: "Bad Request: rich message not supported" }),
@@ -275,6 +320,50 @@ describe("➕ menu callbacks", () => {
     expect(fallback).toBeDefined();
     expect(String(fallback!.body.text)).toContain("Wideband Metasurface Antenna");
     expect(String(fallback!.body.text)).toContain("The full abstract text.");
+  });
+
+  it("📰 ladder: a rejected chapter retries simplified, other chapters unaffected", async () => {
+    const env = await owner();
+    const { tag, code } = await seedRecord(env);
+    // Cached chapter parts (v4): front matter + a chapter with a table/SVG.
+    await env.PAPER_KV.put("fulltext:doi:10.1/x", JSON.stringify({
+      v: 4, source: "arxiv-html",
+      parts: [
+        "# 📰 [Wideband Metasurface Antenna](https://example.org/x)\n\n## Abstract\n\nThe full abstract text.",
+        "## 1 Intro\n\n![Fig 1](https://arxiv.org/html/x/fig1.svg)\n\n| A | B |\n|---|---|\n| 1 | 2 |",
+        "## References\n\n- Someone, 2020.",
+      ],
+    }));
+    richFailures = 1; // Telegram rejects the first rich attempt only
+    await handleTelegramUpdate(env, cb(`f|r|${tag}|${code}`), logger, noScan);
+    const rich = tg.filter(c => c.method === "sendRichMessage");
+    // front (rejected) + front simplified + intro + references
+    expect(rich).toHaveLength(4);
+    expect(rich[1].body.rich_message.markdown).toContain("The full abstract text.");
+    // Intro chapter validated: SVG demoted to a link, table kept.
+    expect(rich[2].body.rich_message.markdown).toContain("[🖼 Fig 1](https://arxiv.org/html/x/fig1.svg)");
+    expect(rich[2].body.rich_message.markdown).toContain("| A | B |");
+    expect(rich[3].body.rich_message.markdown).toContain("## References");
+    // Part 1 sounds, chapters silent; no classic collapse.
+    expect(rich[0].body.disable_notification).toBeFalsy();
+    expect(rich[2].body.disable_notification).toBe(true);
+    expect(tg.some(c => c.method === "sendMessage")).toBe(false);
+  });
+
+  it("📰 ladder: rich rejected twice for a part -> classic chunks for that part only", async () => {
+    const env = await owner();
+    const { tag, code } = await seedRecord(env);
+    await env.PAPER_KV.put("fulltext:doi:10.1/x", JSON.stringify({
+      v: 4, source: "arxiv-html",
+      parts: ["## 1 Intro\n\nIntro body text.", "## References\n\n- Someone, 2020."],
+    }));
+    richFailures = 2; // both rich attempts for part 1 rejected
+    await handleTelegramUpdate(env, cb(`f|r|${tag}|${code}`), logger, noScan);
+    const classic = tg.filter(c => c.method === "sendMessage");
+    expect(classic).toHaveLength(1);
+    expect(String(classic[0].body.text)).toContain("Intro body text.");
+    const rich = tg.filter(c => c.method === "sendRichMessage");
+    expect(rich[rich.length - 1].body.rich_message.markdown).toContain("## References");
   });
 
   it("old records without abstract still read-now and bookmark gracefully", async () => {

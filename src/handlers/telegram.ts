@@ -34,6 +34,7 @@ import {
   FeedbackRecord,
 } from "../services/history";
 import { buildReadNow } from "../services/fulltext";
+import { validateRichMarkdown, simplifyRichMarkdown, richToClassicChunks } from "../services/digest";
 import { buildReviewCard, extractCandidateTerms } from "../services/review";
 import {
   parseTaxonomy,
@@ -1178,7 +1179,11 @@ function readTarget(query: any): { chatId: number; fromChannel: boolean } {
   return { chatId: fromChannel || !chat?.id ? query.from.id : chat.id, fromChannel };
 }
 
-/** 📰 Read now: rich messages, classic fallback if rejected.
+/** 📰 Read now: chapter-by-chapter rich messages. Per part, a fallback
+ *  ladder — validated rich → simplified rich → classic text chunks — so
+ *  one construct Telegram rejects can never collapse the whole paper to a
+ *  single classic abstract post (the 1.6.3–1.6.7 regression). Part 1
+ *  sounds, the rest arrive silently: the tapper is already looking.
  *  Returns false when nothing could be delivered. */
 async function sendReadNow(
   env: Env,
@@ -1190,16 +1195,34 @@ async function sendReadNow(
   // Whole paper when an open full text exists (arXiv HTML / Europe PMC /
   // publisher TDM), abstract + links otherwise. Cached in KV after first tap.
   const { parts } = await buildReadNow(env, record, logger);
-  let sent = 0;
-  for (const part of parts) {
-    const r = await sendTelegramRichMessage(env.TELEGRAM_BOT_TOKEN, targetChatId, part, logger);
+  let delivered = 0;
+  for (let i = 0; i < parts.length; i++) {
+    const silent = i > 0;
+    const label = `part ${i + 1}/${parts.length}`;
+    const validated = validateRichMarkdown(parts[i]);
+    let r = await sendTelegramRichMessage(
+      env.TELEGRAM_BOT_TOKEN, targetChatId, validated, logger, { silent });
     if (!r.ok) {
-      logger.warn(`read-now rich message failed: ${r.description}`);
-      break;
+      logger.warn(`read-now rich ${label} rejected: ${r.description} — retrying simplified`);
+      r = await sendTelegramRichMessage(
+        env.TELEGRAM_BOT_TOKEN, targetChatId, simplifyRichMarkdown(validated), logger, { silent });
     }
-    sent++;
+    if (r.ok) { delivered++; continue; }
+    logger.warn(`read-now rich ${label} rejected again: ${r.description} — classic text chunks`);
+    let chunkSent = 0;
+    const chunks = richToClassicChunks(validated);
+    for (let c = 0; c < chunks.length; c++) {
+      const sentChunk = await sendTelegramMessage(
+        env.TELEGRAM_BOT_TOKEN, targetChatId, chunks[c], logger, undefined,
+        { silent: silent || c > 0 });
+      if (sentChunk.ok) chunkSent++;
+      else logger.warn(`read-now classic ${label} chunk ${c + 1}/${chunks.length} failed: ${sentChunk.description}`);
+    }
+    if (chunkSent > 0) delivered++;
   }
-  if (sent === 0) {
+  if (delivered === 0) {
+    // Everything failed (network/Telegram outage): last resort, the
+    // classic abstract post, so the tap is never met with silence.
     const fallback = await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, targetChatId, formatPaperMessage({
       id: record.id,
       title: record.title,
@@ -1215,9 +1238,10 @@ async function sendReadNow(
     } as any), logger);
     return !!fallback.ok;
   }
-  if (sent < parts.length) {
+  if (delivered < parts.length) {
     await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, targetChatId,
-      "⚠️ The rest of that paper could not be sent — open the title link for the full text.", logger);
+      "⚠️ Part of that paper could not be sent — open the title link for the full text.",
+      logger, undefined, { silent: true });
   }
   return true;
 }

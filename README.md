@@ -397,11 +397,14 @@ topics file, which is sent as a `.txt`.
 vote buttons are replaced with the recorded choice so a message cannot be voted twice; ➕
 stays). Votes are kept for two weeks and summarised by `/feedback`. **➕** expands a second
 row: **☆ Bookmark** saves the paper to `/saved` (tap again to remove; ⭐ shows it is saved)
-and **📰 Read now** sends that single paper straight away as readable rich
-messages — the **whole paper**: table of contents, sections, figures
-including SVG vector figures, tables, equations, references; a long paper is
-split across a few messages. (Want HTML? Open the paper's arXiv/Crossref
-link.) It works whenever an open full text exists (arXiv HTML version, Europe PMC open
+and **📰 Read now** sends that single paper straight away, **chapter by
+chapter** as readable rich messages: first the title, authors, abstract and
+table of contents, then each chapter as its own message with its figures
+(SVG vector figures as tappable links), tables and equations, references
+last; a very long chapter continues in a follow-up message. If Telegram
+rejects one chapter's rich format, that chapter alone is retried plainer,
+then as plain text — never the whole paper collapsing to an abstract post.
+(Want HTML? Open the paper's arXiv/Crossref link.) It works whenever an open full text exists (arXiv HTML version, Europe PMC open
 access, publisher open copy); paywalled papers fall back to the abstract with all
 links (plus an open-access PDF link when known). One honest limit: converting a
 whole paper is the most CPU-heavy thing Paperboy does, and the Workers free plan

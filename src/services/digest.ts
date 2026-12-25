@@ -6,7 +6,7 @@
 // the caller falls back to the classic formatted message.
 
 import { venueLabel } from "./stats";
-import { cleanInvisibleChars } from "../utils/helpers";
+import { cleanInvisibleChars, escapeHtml } from "../utils/helpers";
 
 /**
  * Stay safely under Telegram's 32,768 rich-message limit. Counted in UTF-8
@@ -109,23 +109,42 @@ function titleOf(paper: RichPaper): string {
   return paper.title.replace(/\s+/g, " ").trim() || "Untitled paper";
 }
 
+/** Telegram also caps a rich message at 500 blocks (list items and table
+ *  rows count). Stay well under: a references chapter alone can hold
+ *  hundreds of one-line blocks while being nowhere near the byte limit. */
+export const RICH_BLOCK_LIMIT = 400;
+
+function blockWeight(block: string): number {
+  let weight = 1;
+  for (const line of block.split("\n")) {
+    if (/^\s*(?:[-*+]|\d+[.)])\s/.test(line) || line.startsWith("|")) weight++;
+  }
+  return weight;
+}
+
 /** Pack markdown blocks into rich messages under the limit, splitting an
  *  oversized block at line/word boundaries. Continued parts get a heading. */
 export function chunkRichBlocks(blocks: string[], title: string): string[] {
   const continued = `## 📰 ${escapeMarkdown(title)} (continued)`;
   const parts: string[] = [];
   let current = "";
-  const flush = () => { if (current) { parts.push(current); current = ""; } };
+  let currentWeight = 0;
+  const flush = () => { if (current) { parts.push(current); current = ""; currentWeight = 0; } };
   for (const block of blocks) {
     if (!block.trim()) continue;
     const candidate = current ? current + "\n\n" + block : block;
-    if (utf8Bytes(candidate) <= RICH_MESSAGE_LIMIT) { current = candidate; continue; }
+    if (utf8Bytes(candidate) <= RICH_MESSAGE_LIMIT
+      && currentWeight + blockWeight(block) <= RICH_BLOCK_LIMIT) {
+      current = candidate;
+      currentWeight += blockWeight(block);
+      continue;
+    }
     flush();
     let rest = block;
     while (rest.length > 0) {
       const prefix = parts.length ? continued + "\n\n" : "";
       const room = RICH_MESSAGE_LIMIT - utf8Bytes(prefix);
-      if (utf8Bytes(rest) <= room) { current = prefix + rest; rest = ""; break; }
+      if (utf8Bytes(rest) <= room) { current = prefix + rest; currentWeight = blockWeight(current); rest = ""; break; }
       // Largest character cut whose UTF-8 size fits the room.
       let lo = 0, hi = rest.length;
       while (lo < hi) {
@@ -141,4 +160,159 @@ export function chunkRichBlocks(blocks: string[], title: string): string[] {
   }
   flush();
   return parts.length ? parts : [continued];
+}
+
+// ---------------------------------------------------------------------------
+// Rich-send robustness (v1.6.8): one construct Telegram dislikes must not
+// collapse the whole paper to a classic abstract post. Every part is
+// validated before sending, retried simplified on rejection, and only then
+// sent as classic text chunks — per part, never whole-paper.
+// ---------------------------------------------------------------------------
+
+const IMAGE_RE = /!\[([^\]]*)\]\(([^)\s]+)\)/g;
+
+function isSvgUrl(url: string): boolean {
+  return /\.svg(\?|#|$)/i.test(url);
+}
+
+/** Split a pipe-table row into cells, respecting \| escapes. */
+function tableCells(line: string): string[] {
+  const cells: string[] = [];
+  let cur = "";
+  const body = line.trim().replace(/^\|/, "").replace(/(?<!\\)\|$/, "");
+  for (let i = 0; i < body.length; i++) {
+    if (body[i] === "\\" && body[i + 1] === "|") { cur += "\\|"; i++; continue; }
+    if (body[i] === "|") { cells.push(cur.trim()); cur = ""; continue; }
+    cur += body[i];
+  }
+  cells.push(cur.trim());
+  return cells;
+}
+
+const isTableRow = (line: string) => /^\s*\|.*\|\s*$/.test(line);
+const isTableSeparator = (line: string) => /^\s*\|[\s:|-]+\|\s*$/.test(line) && line.includes("-");
+
+/**
+ * Make a rich-Markdown part safe to send:
+ * - SVG figures become tappable links, not embedded media. Telegram fetches
+ *   embedded images server-side and an SVG it cannot rasterise can reject
+ *   the WHOLE message (prime suspect for the 1.6.3+ read-now regression:
+ *   Fig. 1 of GeoCLNO is an SVG, and the first part died with it).
+ * - Non-http(s) image URLs become links/text, never media.
+ * - Pipe tables get consistent column counts (rows padded/truncated to the
+ *   header width, separator normalised).
+ * - <details> tags are balanced.
+ */
+export function validateRichMarkdown(md: string): string {
+  let out = md.replace(IMAGE_RE, (whole, alt: string, url: string) => {
+    if (/^https?:\/\//i.test(url) && !isSvgUrl(url)) return whole;
+    const label = alt.trim() || "Figure";
+    return /^https?:\/\//i.test(url) ? `[🖼 ${label}](${url})` : `🖼 ${label}`;
+  });
+
+  const lines = out.split("\n");
+  const fixed: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (isTableRow(lines[i]) && i + 1 < lines.length && isTableSeparator(lines[i + 1])) {
+      const width = Math.max(1, tableCells(lines[i]).length);
+      const render = (cells: string[]) =>
+        `| ${[...cells, ...Array(width).fill(" ")].slice(0, width).map(c => c || " ").join(" | ")} |`;
+      fixed.push(render(tableCells(lines[i])));
+      fixed.push(`| ${Array(width).fill("---").join(" | ")} |`);
+      i += 2;
+      while (i < lines.length && isTableRow(lines[i])) {
+        fixed.push(render(tableCells(lines[i])));
+        i++;
+      }
+      i--; // outer loop re-increments
+      continue;
+    }
+    fixed.push(lines[i]);
+  }
+  out = fixed.join("\n");
+
+  const opens = (out.match(/<details\b[^>]*>/gi) || []).length;
+  const closes = (out.match(/<\/details>/gi) || []).length;
+  if (opens > closes) out += "\n" + "</details>".repeat(opens - closes);
+  else if (closes > opens) {
+    let excess = closes - opens;
+    out = out.replace(/<\/details>/gi, m => (excess-- > 0 ? "" : m));
+  }
+  return out;
+}
+
+/**
+ * Second attempt after Telegram rejects a part: same content, plainer
+ * constructs — pipe tables become "cell · cell" lines, every image becomes
+ * a link, display math becomes inline math, <details> wrappers drop.
+ */
+export function simplifyRichMarkdown(md: string): string {
+  let out = md.replace(IMAGE_RE, (_w, alt: string, url: string) =>
+    /^https?:\/\//i.test(url) ? `[🖼 ${alt.trim() || "Figure"}](${url})` : `🖼 ${alt.trim() || "Figure"}`);
+  out = out.replace(/\$\$([\s\S]*?)\$\$/g, (_w, tex: string) => `$${tex.replace(/\s+/g, " ").trim()}$`);
+  out = out.replace(/<\/?details\b[^>]*>|<\/?summary\b[^>]*>/gi, "");
+  const lines: string[] = [];
+  for (const line of out.split("\n")) {
+    if (isTableSeparator(line)) continue;
+    if (isTableRow(line)) {
+      const cells = tableCells(line).map(c => c.replace(/\\\|/g, "|")).filter(Boolean);
+      if (cells.length) lines.push(cells.join(" · "));
+      continue;
+    }
+    lines.push(line);
+  }
+  return lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+/**
+ * Last resort for one part: classic Telegram HTML text chunks (≤3500 chars
+ * each). Markdown structure becomes bold headings and real links; the text
+ * itself survives even when rich rendering refuses it twice.
+ */
+export function richToClassicChunks(md: string, limit = 3500): string[] {
+  const plain = simplifyRichMarkdown(md);
+  const htmlLines: string[] = [];
+  for (const rawLine of plain.split("\n")) {
+    let line = rawLine;
+    const heading = line.match(/^#{1,6}\s+(.*)$/);
+    if (heading) line = heading[1];
+    // Links/images first (placeholders), then escape, then restore.
+    const links: string[] = [];
+    line = line.replace(/\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)/g, (_w, text: string, url: string) => {
+      links.push(`<a href="${escapeHtml(url)}">${escapeHtml(text.replace(/\\(.)/g, "$1"))}</a>`);
+      return `\u0001${links.length - 1}\u0002`;
+    });
+    line = escapeHtml(line)
+      .replace(/\\([`*_[\]~|<>#])/g, "$1")
+      .replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>")
+      .replace(/\*([^*\n]+)\*/g, "<i>$1</i>")
+      .replace(/`([^`]+)`/g, "<code>$1</code>");
+    line = line.replace(/\u0001(\d+)\u0002/g, (_w, n: string) => links[Number(n)] || "");
+    htmlLines.push(heading && line.trim() ? `<b>${line.trim()}</b>` : line);
+  }
+  const chunks: string[] = [];
+  let current = "";
+  const pushLine = (line: string) => {
+    if (line.length > limit) {
+      if (current) { chunks.push(current); current = ""; }
+      // Hard-split a pathological line; placeholders are already restored,
+      // and a split inside a tag is avoided by cutting at spaces.
+      let rest = line;
+      while (rest.length > limit) {
+        let cut = rest.lastIndexOf(" ", limit);
+        if (cut < limit / 2) cut = limit;
+        chunks.push(rest.slice(0, cut).trimEnd());
+        rest = rest.slice(cut).trimStart();
+      }
+      if (rest) pushLine(rest);
+      return;
+    }
+    const candidate = current ? current + "\n" + line : line;
+    if (candidate.length <= limit) { current = candidate; return; }
+    if (current) chunks.push(current);
+    current = line;
+  };
+  for (const line of htmlLines) pushLine(line);
+  if (current.trim()) chunks.push(current);
+  return chunks.length ? chunks : ["(empty)"];
 }
