@@ -370,6 +370,7 @@ var RETRY_BASE_DELAY_MS = 1e3;
 
 // src/utils/helpers.ts
 function decodeHtmlEntities(str) {
+  if (!str.includes("&")) return str;
   return str.replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(parseInt(dec, 10))).replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCodePoint(parseInt(hex, 16))).replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&nbsp;/g, " ").replace(/&rsquo;/g, "'").replace(/&lsquo;/g, "'").replace(/&rdquo;/g, '"').replace(/&ldquo;/g, '"').replace(/&ndash;/g, "\u2013").replace(/&mdash;/g, "\u2014").replace(/&bull;/g, "\u2022").replace(/&hellip;/g, "\u2026").replace(/&copy;/g, "\xA9").replace(/&reg;/g, "\xAE").replace(/&trade;/g, "\u2122").replace(/&amp;/g, "&");
 }
 __name(decodeHtmlEntities, "decodeHtmlEntities");
@@ -888,7 +889,7 @@ var BOT_NAME = "Paperboy";
 // package.json
 var package_default = {
   name: "paperboy",
-  version: "1.6.5",
+  version: "1.6.6",
   description: "Self-hosted Telegram paper digest: fetches new papers, filters them with an editable relevance taxonomy, sends the relevant ones to your chat or channel. Runs on Cloudflare Workers (free plan).",
   main: "src/index.ts",
   scripts: {
@@ -2626,7 +2627,9 @@ function utf8Bytes(text) {
   return encoder.encode(text).length;
 }
 __name(utf8Bytes, "utf8Bytes");
+var NEEDS_ESCAPE = /[\\`*_[\]~|<>]|^\s*[#>\-+]|^\s*\d+\./m;
 function escapeMarkdown(text) {
+  if (!NEEDS_ESCAPE.test(text)) return text;
   return text.replace(/\\/g, "\\\\").replace(/([`*_[\]~|<>])/g, "\\$1").replace(/^(\s*)([#>\-+])/gm, "$1\\$2").replace(/^(\s*)(\d+)\./gm, "$1$2\\.");
 }
 __name(escapeMarkdown, "escapeMarkdown");
@@ -2723,7 +2726,8 @@ __name(chunkRichBlocks, "chunkRichBlocks");
 // src/services/fulltext.ts
 var UA = "paperboy/1.6 (+https://github.com/mmd-kad/PaperBoy)";
 var FETCH_TIMEOUT_MS = 8e3;
-var MAX_INPUT_CHARS = 3e6;
+var MAX_FULLTEXT_BYTES = 12e5;
+var MAX_EQUATIONS = 1200;
 var MAX_FIGURES = 30;
 var MAX_BODY_CHARS = 24e4;
 var CACHE_PREFIX = "fulltext:";
@@ -2735,10 +2739,15 @@ function toRichParts(parts) {
 }
 __name(toRichParts, "toRichParts");
 var VOID_TAGS = /* @__PURE__ */ new Set(["img", "br", "hr", "meta", "link", "input", "graphic", "inline-graphic", "col", "embed"]);
+var TOKEN_RE = /<!--[\s\S]*?-->|<!\[CDATA\[([\s\S]*?)\]\]>|<!DOCTYPE[^>]*>|<\?[\s\S]*?\?>|<(\/?)([a-zA-Z][\w:.-]*)((?:\s+[\w:.-]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?)*)\s*(\/?)>|([^<]+)|</g;
+var ATTR_RE = /([\w:.-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
+var CLOSE_SCRIPT_RE = /<\/script/gi;
+var CLOSE_STYLE_RE = /<\/style/gi;
 function parseMarkup(markup) {
   const root = { tag: "#root", attrs: {}, children: [] };
   const stack = [root];
-  const token = /<!--[\s\S]*?-->|<!\[CDATA\[([\s\S]*?)\]\]>|<!DOCTYPE[^>]*>|<\?[\s\S]*?\?>|<(\/?)([a-zA-Z][\w:.-]*)((?:\s+[\w:.-]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?)*)\s*(\/?)>|([^<]+)|</g;
+  const token = TOKEN_RE;
+  token.lastIndex = 0;
   let m;
   while ((m = token.exec(markup)) !== null) {
     const top = stack[stack.length - 1];
@@ -2766,17 +2775,22 @@ function parseMarkup(markup) {
       continue;
     }
     const attrs = {};
-    const attrRe = /([\w:.-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
-    let a;
-    while ((a = attrRe.exec(m[4] || "")) !== null) {
-      attrs[a[1].toLowerCase()] = decodeHtmlEntities(a[2] ?? a[3] ?? a[4] ?? "");
+    if (m[4]) {
+      const attrRe = ATTR_RE;
+      attrRe.lastIndex = 0;
+      let a;
+      while ((a = attrRe.exec(m[4])) !== null) {
+        attrs[a[1].toLowerCase()] = decodeHtmlEntities(a[2] ?? a[3] ?? a[4] ?? "");
+      }
     }
     const node = { tag, attrs, children: [] };
     top.children.push(node);
     if (m[5] === "/" || VOID_TAGS.has(tag)) continue;
     if (tag === "script" || tag === "style") {
-      const close = markup.toLowerCase().indexOf(`</${tag}`, token.lastIndex);
-      token.lastIndex = close === -1 ? markup.length : close;
+      const closeRe = tag === "script" ? CLOSE_SCRIPT_RE : CLOSE_STYLE_RE;
+      closeRe.lastIndex = token.lastIndex;
+      const close = closeRe.exec(markup);
+      token.lastIndex = close ? close.index : markup.length;
       continue;
     }
     stack.push(node);
@@ -2784,12 +2798,14 @@ function parseMarkup(markup) {
   return root;
 }
 __name(parseMarkup, "parseMarkup");
-function classes(node) {
-  return node.attrs.class || "";
-}
-__name(classes, "classes");
+var classSets = /* @__PURE__ */ new WeakMap();
 function hasClass(node, name) {
-  return classes(node).split(/\s+/).includes(name);
+  let set = classSets.get(node);
+  if (!set) {
+    set = new Set((node.attrs.class || "").split(/\s+/).filter(Boolean));
+    classSets.set(node, set);
+  }
+  return set.has(name);
 }
 __name(hasClass, "hasClass");
 function findFirst(node, pred) {
@@ -2804,9 +2820,15 @@ function findFirst(node, pred) {
 }
 __name(findFirst, "findFirst");
 function plainText(node) {
-  let out = "";
-  for (const c of node.children) out += typeof c === "string" ? c : plainText(c);
-  return out.replace(/\s+/g, " ").trim();
+  const parts = [];
+  const collect = /* @__PURE__ */ __name((n) => {
+    for (const c of n.children) {
+      if (typeof c === "string") parts.push(c);
+      else collect(c);
+    }
+  }, "collect");
+  collect(node);
+  return parts.join("").replace(/\s+/g, " ").trim();
 }
 __name(plainText, "plainText");
 var MAX_MATHML_TOTAL = 35e4;
@@ -2879,9 +2901,20 @@ function serializeMathMl(node, display) {
 }
 __name(serializeMathMl, "serializeMathMl");
 function mathMarkdown(node, ctx, display) {
-  const mathNode = node.tag === "math" || node.tag === "mml:math" ? node : findFirst(node, (n) => n.tag === "math" || n.tag === "mml:math");
-  const annotation = findFirst(node, (n) => n.tag === "annotation");
-  const texMath = findFirst(node, (n) => n.tag === "tex-math");
+  let mathNode = node.tag === "math" || node.tag === "mml:math" ? node : null;
+  let annotation = null;
+  let texMath = null;
+  const scan = /* @__PURE__ */ __name((n) => {
+    if (mathNode && annotation && texMath) return;
+    if (!mathNode && (n.tag === "math" || n.tag === "mml:math")) mathNode = n;
+    else if (!annotation && n.tag === "annotation") annotation = n;
+    else if (!texMath && n.tag === "tex-math") texMath = n;
+    for (const c of n.children) {
+      if (typeof c !== "string") scan(c);
+      if (mathNode && annotation && texMath) return;
+    }
+  }, "scan");
+  scan(node);
   const tex = (node.attrs.alttext || mathNode?.attrs.alttext || (annotation ? plainText(annotation) : "") || (texMath ? plainText(texMath) : "") || (mathNode ? plainText(mathNode) : "")).replace(/\s+/g, " ").trim().slice(0, 500);
   let mathml;
   if (mathNode && ctx.mathMlBytes < MAX_MATHML_TOTAL) {
@@ -3149,7 +3182,7 @@ function walk(node, ctx, blocks, secDepth) {
 }
 __name(walk, "walk");
 function convertFullText(markup, baseUrl) {
-  const root = parseMarkup(markup.slice(0, MAX_INPUT_CHARS));
+  const root = parseMarkup(markup.slice(0, MAX_FULLTEXT_BYTES));
   const article = findFirst(root, (n) => n.tag === "article" || n.tag === "body") || root;
   const ctx = { baseUrl, toc: [], figures: 0, inReferences: false, referenceChars: 0, math: [], mathMlBytes: 0 };
   const blocks = [];
@@ -3158,7 +3191,7 @@ function convertFullText(markup, baseUrl) {
   return { blocks: deduped, toc: ctx.toc, figures: ctx.figures, abstract: ctx.abstract, math: ctx.math };
 }
 __name(convertFullText, "convertFullText");
-async function fetchText(url, accept) {
+async function fetchMarkup(url, accept) {
   try {
     const res = await fetch(url, {
       headers: { "User-Agent": UA, Accept: accept },
@@ -3166,13 +3199,73 @@ async function fetchText(url, accept) {
       redirect: "follow"
     });
     if (!res.ok) return null;
-    const text = await res.text();
-    return text.length > 200 ? text.slice(0, MAX_INPUT_CHARS) : null;
+    const declared = Number(res.headers?.get?.("content-length") || 0);
+    if (declared > MAX_FULLTEXT_BYTES) {
+      try {
+        await res.body?.cancel();
+      } catch {
+      }
+      return { tooLarge: true };
+    }
+    const reader = res.body?.getReader?.();
+    if (!reader) {
+      const text2 = await res.text();
+      if (new TextEncoder().encode(text2).length > MAX_FULLTEXT_BYTES) return { tooLarge: true };
+      return text2.length > 200 ? { text: text2 } : null;
+    }
+    const chunks = [];
+    let total = 0;
+    for (; ; ) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.length;
+      if (total > MAX_FULLTEXT_BYTES) {
+        try {
+          await reader.cancel();
+        } catch {
+        }
+        return { tooLarge: true };
+      }
+      chunks.push(value);
+    }
+    const bytes = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk2 of chunks) {
+      bytes.set(chunk2, offset);
+      offset += chunk2.length;
+    }
+    const text = new TextDecoder().decode(bytes);
+    return text.length > 200 ? { text } : null;
   } catch {
     return null;
   }
 }
-__name(fetchText, "fetchText");
+__name(fetchMarkup, "fetchMarkup");
+function countOccurrences(haystack, needle) {
+  let count = 0;
+  let i = haystack.indexOf(needle);
+  while (i !== -1) {
+    count++;
+    if (count > MAX_EQUATIONS) return count;
+    i = haystack.indexOf(needle, i + needle.length);
+  }
+  return count;
+}
+__name(countOccurrences, "countOccurrences");
+function tryConvert(markup, baseUrl, logger) {
+  if (countOccurrences(markup, "<math") + countOccurrences(markup, "<mml:math") > MAX_EQUATIONS) {
+    return "too-large";
+  }
+  try {
+    const converted = convertFullText(markup, baseUrl);
+    return converted.blocks.length >= 3 ? converted : null;
+  } catch (e) {
+    logger.warn(`read-now conversion failed, trying next source: ${e}`);
+    return null;
+  }
+}
+__name(tryConvert, "tryConvert");
 async function fetchJson(url) {
   try {
     const res = await fetch(url, {
@@ -3220,11 +3313,12 @@ async function europePmcFullText(doi) {
   const hit = search?.resultList?.result?.[0];
   const pmcid = hit?.pmcid || hit?.fullTextIdList?.fullTextId?.[0];
   if (!pmcid) return null;
-  const xml = await fetchText(
+  const fetched = await fetchMarkup(
     `https://www.ebi.ac.uk/europepmc/webservices/rest/${encodeURIComponent(pmcid)}/fullTextXML`,
     "application/xml"
   );
-  return xml ? { xml, pmcid } : null;
+  if (!fetched) return null;
+  return "tooLarge" in fetched ? { tooLarge: true, pmcid } : { xml: fetched.text, pmcid };
 }
 __name(europePmcFullText, "europePmcFullText");
 function assemble(paper, converted, sourceNote) {
@@ -3285,6 +3379,7 @@ async function buildReadNow(env, paper, logger) {
     return result;
   }, "finish");
   let enrichment = {};
+  let tooLargeUrl;
   try {
     let arxivId = paper.arxivId?.replace(/v\d+$/, "");
     if (!arxivId && paper.doi) {
@@ -3296,10 +3391,14 @@ async function buildReadNow(env, paper, logger) {
       arxivId = s2.arxivId?.replace(/v\d+$/, "");
     }
     if (arxivId) {
-      const html = await fetchText(`https://arxiv.org/html/${arxivId}`, "text/html");
-      if (html && /ltx_|<article|<section/i.test(html)) {
-        const converted = convertFullText(html, "https://arxiv.org/html/");
-        if (converted.blocks.length >= 3) {
+      const fetched = await fetchMarkup(`https://arxiv.org/html/${arxivId}`, "text/html");
+      if (fetched && "tooLarge" in fetched) {
+        tooLargeUrl = `https://arxiv.org/html/${arxivId}`;
+      } else if (fetched && /ltx_|<article|<section/i.test(fetched.text)) {
+        const converted = tryConvert(fetched.text, "https://arxiv.org/html/", logger);
+        if (converted === "too-large") {
+          tooLargeUrl = `https://arxiv.org/html/${arxivId}`;
+        } else if (converted) {
           return finish({
             ...assemble(
               { ...paper, arxivId, ...pickMeta(enrichment) },
@@ -3317,9 +3416,13 @@ async function buildReadNow(env, paper, logger) {
         enrichment.tdmUrl || enrichment.license ? Promise.resolve(enrichment) : crossrefEnrichment(paper.doi)
       ]);
       enrichment = { ...crossref, ...enrichment };
-      if (epmc) {
-        const converted = convertFullText(epmc.xml, `https://europepmc.org/articles/${epmc.pmcid}/bin/`);
-        if (converted.blocks.length >= 3) {
+      if (epmc && "tooLarge" in epmc) {
+        tooLargeUrl = tooLargeUrl || `https://europepmc.org/article/MED/${epmc.pmcid}`;
+      } else if (epmc) {
+        const converted = tryConvert(epmc.xml, `https://europepmc.org/articles/${epmc.pmcid}/bin/`, logger);
+        if (converted === "too-large") {
+          tooLargeUrl = tooLargeUrl || `https://europepmc.org/article/MED/${epmc.pmcid}`;
+        } else if (converted) {
           return finish({
             ...assemble(
               { ...paper, ...pickMeta(enrichment) },
@@ -3331,10 +3434,14 @@ async function buildReadNow(env, paper, logger) {
         }
       }
       if (enrichment.tdmUrl) {
-        const markup = await fetchText(enrichment.tdmUrl, "text/html,application/xml");
-        if (markup) {
-          const converted = convertFullText(markup, enrichment.tdmUrl);
-          if (converted.blocks.length >= 3) {
+        const fetched = await fetchMarkup(enrichment.tdmUrl, "text/html,application/xml");
+        if (fetched && "tooLarge" in fetched) {
+          tooLargeUrl = tooLargeUrl || enrichment.tdmUrl;
+        } else if (fetched) {
+          const converted = tryConvert(fetched.text, enrichment.tdmUrl, logger);
+          if (converted === "too-large") {
+            tooLargeUrl = tooLargeUrl || enrichment.tdmUrl;
+          } else if (converted) {
             return finish({
               ...assemble(
                 { ...paper, ...pickMeta(enrichment) },
@@ -3353,6 +3460,13 @@ async function buildReadNow(env, paper, logger) {
     }
   } catch (e) {
     logger.warn(`read-now full text failed, abstract fallback: ${e}`);
+  }
+  if (tooLargeUrl) {
+    const note2 = `\u{1F4DA} *This paper is very large \u2014 converting it here could exceed the Worker's CPU limit, so here's the abstract. [Read the full text](${markdownUrl(tooLargeUrl)}).*`;
+    return finish({
+      parts: buildRichPaper({ ...paper, ...pickMeta(enrichment), abstract: paper.abstract || enrichment.abstract }, note2),
+      source: "too-large"
+    });
   }
   const pdf = enrichment.openAccessPdf;
   const note = pdf ? `\u{1F4C4} *No open HTML full text found \u2014 [open-access PDF](${markdownUrl(pdf)}) is available; abstract below.*` : "\u{1F4C4} *No open full text found (publisher copy may be paywalled) \u2014 abstract and links below.*";
@@ -6276,7 +6390,7 @@ async function sendReadHtml(env, query, record, logger) {
     targetChatId,
     htmlFilename(record),
     html,
-    `\u{1F310} <b>${escapeHtml(record.title)}</b>${source === "abstract" ? "\n<i>No open full text found \u2014 abstract and links inside.</i>" : ""}`,
+    `\u{1F310} <b>${escapeHtml(record.title)}</b>${source === "abstract" ? "\n<i>No open full text found \u2014 abstract and links inside.</i>" : source === "too-large" ? "\n<i>Very large paper \u2014 abstract and full-text link inside (Worker CPU limit).</i>" : ""}`,
     "text/html"
   );
   if (!sent.ok) {

@@ -12,14 +12,25 @@ import { buildRichHeader, buildRichPaper, chunkRichBlocks, escapeMarkdown, markd
 
 const UA = "paperboy/1.6 (+https://github.com/mmd-kad/PaperBoy)";
 const FETCH_TIMEOUT_MS = 8000;
-const MAX_INPUT_CHARS = 3_000_000;
+/**
+ * CPU guard (v1.6.6): Workers Free allows ~10 ms CPU per request, and
+ * converting a whole paper is the most CPU-heavy thing Paperboy does.
+ * Measured locally after optimization: 485 KB / 269 equations ≈ 27 ms,
+ * 1.07 MB ≈ 53 ms, 1.22 MB ≈ 53 ms (the 485 KB paper converted fine live
+ * on a free Worker even before optimization, at ≈93 ms local). So papers
+ * up to 1.2 MB convert — roughly half the proven-live cost — and anything
+ * larger, or with an extreme equation count, degrades to abstract + link
+ * instead of risking error 1102 (Exceeded CPU Time Limits).
+ */
+export const MAX_FULLTEXT_BYTES = 1_200_000;
+export const MAX_EQUATIONS = 1200;
 const MAX_FIGURES = 30;
 const MAX_BODY_CHARS = 240_000; // ~8 rich messages; beyond that, link out
 const CACHE_PREFIX = "fulltext:";
 const CACHE_TTL_SECONDS = 30 * 86400;
 const CACHE_MAX_BYTES = 500_000;
 
-export type FullTextSource = "arxiv-html" | "europepmc" | "crossref-tdm" | "abstract";
+export type FullTextSource = "arxiv-html" | "europepmc" | "crossref-tdm" | "abstract" | "too-large";
 
 /** One equation: TeX for Telegram rich Markdown, original MathML for the
  *  HTML file (browsers render MathML natively — real equations, not TeX
@@ -59,10 +70,19 @@ interface Node {
 
 const VOID_TAGS = new Set(["img", "br", "hr", "meta", "link", "input", "graphic", "inline-graphic", "col", "embed"]);
 
+// Hoisted: compiling these per tag / per document was measurable CPU on
+// megabyte papers. parseMarkup is synchronous and never re-entrant, so
+// shared regexes with reset lastIndex are safe.
+const TOKEN_RE = /<!--[\s\S]*?-->|<!\[CDATA\[([\s\S]*?)\]\]>|<!DOCTYPE[^>]*>|<\?[\s\S]*?\?>|<(\/?)([a-zA-Z][\w:.-]*)((?:\s+[\w:.-]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?)*)\s*(\/?)>|([^<]+)|</g;
+const ATTR_RE = /([\w:.-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
+const CLOSE_SCRIPT_RE = /<\/script/gi;
+const CLOSE_STYLE_RE = /<\/style/gi;
+
 export function parseMarkup(markup: string): Node {
   const root: Node = { tag: "#root", attrs: {}, children: [] };
   const stack: Node[] = [root];
-  const token = /<!--[\s\S]*?-->|<!\[CDATA\[([\s\S]*?)\]\]>|<!DOCTYPE[^>]*>|<\?[\s\S]*?\?>|<(\/?)([a-zA-Z][\w:.-]*)((?:\s+[\w:.-]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?)*)\s*(\/?)>|([^<]+)|</g;
+  const token = TOKEN_RE;
+  token.lastIndex = 0;
   let m: RegExpExecArray | null;
   while ((m = token.exec(markup)) !== null) {
     const top = stack[stack.length - 1];
@@ -78,18 +98,24 @@ export function parseMarkup(markup: string): Node {
       continue;
     }
     const attrs: Record<string, string> = {};
-    const attrRe = /([\w:.-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
-    let a: RegExpExecArray | null;
-    while ((a = attrRe.exec(m[4] || "")) !== null) {
-      attrs[a[1].toLowerCase()] = decodeHtmlEntities(a[2] ?? a[3] ?? a[4] ?? "");
+    if (m[4]) {
+      const attrRe = ATTR_RE;
+      attrRe.lastIndex = 0;
+      let a: RegExpExecArray | null;
+      while ((a = attrRe.exec(m[4])) !== null) {
+        attrs[a[1].toLowerCase()] = decodeHtmlEntities(a[2] ?? a[3] ?? a[4] ?? "");
+      }
     }
     const node: Node = { tag, attrs, children: [] };
     top.children.push(node);
     if (m[5] === "/" || VOID_TAGS.has(tag)) continue;
     if (tag === "script" || tag === "style") {
-      // Skip raw content up to the closing tag.
-      const close = markup.toLowerCase().indexOf(`</${tag}`, token.lastIndex);
-      token.lastIndex = close === -1 ? markup.length : close;
+      // Skip raw content up to the closing tag. (Previously this lowercased
+      // the whole document per script/style tag — O(n) copy each time.)
+      const closeRe = tag === "script" ? CLOSE_SCRIPT_RE : CLOSE_STYLE_RE;
+      closeRe.lastIndex = token.lastIndex;
+      const close = closeRe.exec(markup);
+      token.lastIndex = close ? close.index : markup.length;
       continue;
     }
     stack.push(node);
@@ -97,11 +123,16 @@ export function parseMarkup(markup: string): Node {
   return root;
 }
 
-function classes(node: Node): string {
-  return node.attrs.class || "";
-}
+const classSets = new WeakMap<Node, Set<string>>();
 function hasClass(node: Node, name: string): boolean {
-  return classes(node).split(/\s+/).includes(name);
+  // walk() checks up to 9 skip-classes per node; splitting the class string
+  // on every check was pure waste. Cache the set per node.
+  let set = classSets.get(node);
+  if (!set) {
+    set = new Set((node.attrs.class || "").split(/\s+/).filter(Boolean));
+    classSets.set(node, set);
+  }
+  return set.has(name);
 }
 function findFirst(node: Node, pred: (n: Node) => boolean): Node | null {
   if (pred(node)) return node;
@@ -114,9 +145,15 @@ function findFirst(node: Node, pred: (n: Node) => boolean): Node | null {
   return null;
 }
 function plainText(node: Node): string {
-  let out = "";
-  for (const c of node.children) out += typeof c === "string" ? c : plainText(c);
-  return out.replace(/\s+/g, " ").trim();
+  const parts: string[] = [];
+  const collect = (n: Node) => {
+    for (const c of n.children) {
+      if (typeof c === "string") parts.push(c);
+      else collect(c);
+    }
+  };
+  collect(node);
+  return parts.join("").replace(/\s+/g, " ").trim();
 }
 
 // ---------------------------------------------------------------------------
@@ -179,11 +216,22 @@ function serializeMathMl(node: Node, display: boolean): string {
 
 /** Register one equation and return its marked-up Markdown form. */
 function mathMarkdown(node: Node, ctx: Ctx, display: boolean): string {
-  const mathNode = node.tag === "math" || node.tag === "mml:math"
-    ? node
-    : findFirst(node, n => n.tag === "math" || n.tag === "mml:math");
-  const annotation = findFirst(node, n => n.tag === "annotation");
-  const texMath = findFirst(node, n => n.tag === "tex-math");
+  // One traversal for all three lookups (was three findFirst scans per
+  // equation — hundreds of equations per paper).
+  let mathNode: Node | null = node.tag === "math" || node.tag === "mml:math" ? node : null;
+  let annotation: Node | null = null;
+  let texMath: Node | null = null;
+  const scan = (n: Node) => {
+    if (mathNode && annotation && texMath) return;
+    if (!mathNode && (n.tag === "math" || n.tag === "mml:math")) mathNode = n;
+    else if (!annotation && n.tag === "annotation") annotation = n;
+    else if (!texMath && n.tag === "tex-math") texMath = n;
+    for (const c of n.children) {
+      if (typeof c !== "string") scan(c);
+      if (mathNode && annotation && texMath) return;
+    }
+  };
+  scan(node);
   const tex = (node.attrs.alttext || mathNode?.attrs.alttext
     || (annotation ? plainText(annotation) : "")
     || (texMath ? plainText(texMath) : "")
@@ -449,7 +497,7 @@ function walk(node: Node, ctx: Ctx, blocks: string[], secDepth: number): void {
 
 /** Convert arXiv HTML / publisher HTML / JATS XML to rich-Markdown blocks. */
 export function convertFullText(markup: string, baseUrl: string): ConvertedPaper {
-  const root = parseMarkup(markup.slice(0, MAX_INPUT_CHARS));
+  const root = parseMarkup(markup.slice(0, MAX_FULLTEXT_BYTES));
   const article = findFirst(root, n => n.tag === "article" || n.tag === "body") || root;
   const ctx: Ctx = { baseUrl, toc: [], figures: 0, inReferences: false, referenceChars: 0, math: [], mathMlBytes: 0 };
   const blocks: string[] = [];
@@ -463,7 +511,15 @@ export function convertFullText(markup: string, baseUrl: string): ConvertedPaper
 // Fetching sources
 // ---------------------------------------------------------------------------
 
-async function fetchText(url: string, accept: string): Promise<string | null> {
+type MarkupFetch = { text: string } | { tooLarge: true } | null;
+
+/**
+ * Fetch markup with a hard byte cap: a declared Content-Length over the cap
+ * is refused without downloading, and the body is streamed and aborted the
+ * moment it crosses the cap — a huge paper never lands in memory whole,
+ * let alone reaches the converter.
+ */
+async function fetchMarkup(url: string, accept: string): Promise<MarkupFetch> {
   try {
     const res = await fetch(url, {
       headers: { "User-Agent": UA, Accept: accept },
@@ -471,9 +527,65 @@ async function fetchText(url: string, accept: string): Promise<string | null> {
       redirect: "follow",
     });
     if (!res.ok) return null;
-    const text = await res.text();
-    return text.length > 200 ? text.slice(0, MAX_INPUT_CHARS) : null;
+    const declared = Number(res.headers?.get?.("content-length") || 0);
+    if (declared > MAX_FULLTEXT_BYTES) {
+      try { await res.body?.cancel(); } catch { /* already closed */ }
+      return { tooLarge: true };
+    }
+    const reader = res.body?.getReader?.();
+    if (!reader) {
+      const text = await res.text();
+      if (new TextEncoder().encode(text).length > MAX_FULLTEXT_BYTES) return { tooLarge: true };
+      return text.length > 200 ? { text } : null;
+    }
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.length;
+      if (total > MAX_FULLTEXT_BYTES) {
+        try { await reader.cancel(); } catch { /* already closed */ }
+        return { tooLarge: true };
+      }
+      chunks.push(value);
+    }
+    const bytes = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
+    const text = new TextDecoder().decode(bytes);
+    return text.length > 200 ? { text } : null;
   } catch {
+    return null;
+  }
+}
+
+function countOccurrences(haystack: string, needle: string): number {
+  let count = 0;
+  let i = haystack.indexOf(needle);
+  while (i !== -1) {
+    count++;
+    if (count > MAX_EQUATIONS) return count; // early exit: only the cap matters
+    i = haystack.indexOf(needle, i + needle.length);
+  }
+  return count;
+}
+
+/**
+ * Convert, or return null when the paper is too equation-dense to convert
+ * safely / the converter throws on pathological markup. Callers then try
+ * the next source and finally degrade to the abstract — never silence.
+ */
+function tryConvert(markup: string, baseUrl: string, logger: Logger): ConvertedPaper | "too-large" | null {
+  if (countOccurrences(markup, "<math") + countOccurrences(markup, "<mml:math") > MAX_EQUATIONS) {
+    return "too-large";
+  }
+  try {
+    const converted = convertFullText(markup, baseUrl);
+    return converted.blocks.length >= 3 ? converted : null;
+  } catch (e) {
+    logger.warn(`read-now conversion failed, trying next source: ${e}`);
     return null;
   }
 }
@@ -530,16 +642,17 @@ async function semanticScholarEnrichment(paper: RichPaper): Promise<Enrichment> 
   };
 }
 
-async function europePmcFullText(doi: string): Promise<{ xml: string; pmcid: string } | null> {
+async function europePmcFullText(doi: string): Promise<{ xml: string; pmcid: string } | { tooLarge: true; pmcid: string } | null> {
   const search = await fetchJson(
     `https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=${encodeURIComponent(`DOI:"${doi}"`)}&format=json&resultType=core&pageSize=1`);
   const hit = search?.resultList?.result?.[0];
   const pmcid = hit?.pmcid || hit?.fullTextIdList?.fullTextId?.[0];
   if (!pmcid) return null;
-  const xml = await fetchText(
+  const fetched = await fetchMarkup(
     `https://www.ebi.ac.uk/europepmc/webservices/rest/${encodeURIComponent(pmcid)}/fullTextXML`,
     "application/xml");
-  return xml ? { xml, pmcid } : null;
+  if (!fetched) return null;
+  return "tooLarge" in fetched ? { tooLarge: true, pmcid } : { xml: fetched.text, pmcid };
 }
 
 function assemble(paper: RichPaper, converted: ConvertedPaper, sourceNote: string): { parts: string[]; math: MathEntry[] } {
@@ -609,6 +722,7 @@ export async function buildReadNow(env: Env, paper: RichPaper & { id?: string },
   };
 
   let enrichment: Enrichment = {};
+  let tooLargeUrl: string | undefined;
   try {
     let arxivId = paper.arxivId?.replace(/v\d+$/, "");
 
@@ -623,10 +737,14 @@ export async function buildReadNow(env: Env, paper: RichPaper & { id?: string },
     }
 
     if (arxivId) {
-      const html = await fetchText(`https://arxiv.org/html/${arxivId}`, "text/html");
-      if (html && /ltx_|<article|<section/i.test(html)) {
-        const converted = convertFullText(html, "https://arxiv.org/html/");
-        if (converted.blocks.length >= 3) {
+      const fetched = await fetchMarkup(`https://arxiv.org/html/${arxivId}`, "text/html");
+      if (fetched && "tooLarge" in fetched) {
+        tooLargeUrl = `https://arxiv.org/html/${arxivId}`;
+      } else if (fetched && /ltx_|<article|<section/i.test(fetched.text)) {
+        const converted = tryConvert(fetched.text, "https://arxiv.org/html/", logger);
+        if (converted === "too-large") {
+          tooLargeUrl = `https://arxiv.org/html/${arxivId}`;
+        } else if (converted) {
           return finish({
             ...assemble({ ...paper, arxivId, ...pickMeta(enrichment) }, converted,
               `📖 *Full text from [arXiv HTML](https://arxiv.org/abs/${arxivId}) — figures, tables and references included.*`),
@@ -642,9 +760,13 @@ export async function buildReadNow(env: Env, paper: RichPaper & { id?: string },
         enrichment.tdmUrl || enrichment.license ? Promise.resolve(enrichment) : crossrefEnrichment(paper.doi),
       ]);
       enrichment = { ...crossref, ...enrichment };
-      if (epmc) {
-        const converted = convertFullText(epmc.xml, `https://europepmc.org/articles/${epmc.pmcid}/bin/`);
-        if (converted.blocks.length >= 3) {
+      if (epmc && "tooLarge" in epmc) {
+        tooLargeUrl = tooLargeUrl || `https://europepmc.org/article/MED/${epmc.pmcid}`;
+      } else if (epmc) {
+        const converted = tryConvert(epmc.xml, `https://europepmc.org/articles/${epmc.pmcid}/bin/`, logger);
+        if (converted === "too-large") {
+          tooLargeUrl = tooLargeUrl || `https://europepmc.org/article/MED/${epmc.pmcid}`;
+        } else if (converted) {
           return finish({
             ...assemble({ ...paper, ...pickMeta(enrichment) }, converted,
               `📖 *Open-access full text from [Europe PMC](https://europepmc.org/article/MED/${epmc.pmcid}) — figures, tables and references included.*`),
@@ -653,10 +775,14 @@ export async function buildReadNow(env: Env, paper: RichPaper & { id?: string },
         }
       }
       if (enrichment.tdmUrl) {
-        const markup = await fetchText(enrichment.tdmUrl, "text/html,application/xml");
-        if (markup) {
-          const converted = convertFullText(markup, enrichment.tdmUrl);
-          if (converted.blocks.length >= 3) {
+        const fetched = await fetchMarkup(enrichment.tdmUrl, "text/html,application/xml");
+        if (fetched && "tooLarge" in fetched) {
+          tooLargeUrl = tooLargeUrl || enrichment.tdmUrl;
+        } else if (fetched) {
+          const converted = tryConvert(fetched.text, enrichment.tdmUrl, logger);
+          if (converted === "too-large") {
+            tooLargeUrl = tooLargeUrl || enrichment.tdmUrl;
+          } else if (converted) {
             return finish({
               ...assemble({ ...paper, ...pickMeta(enrichment) }, converted,
                 "📖 *Publisher open full text — figures, tables and references included where provided.*"),
@@ -672,6 +798,17 @@ export async function buildReadNow(env: Env, paper: RichPaper & { id?: string },
     }
   } catch (e) {
     logger.warn(`read-now full text failed, abstract fallback: ${e}`);
+  }
+
+  if (tooLargeUrl) {
+    // Degrade, never die: abstract + links + a clear reason and the way to
+    // the full text. Cached (deterministic for this paper) so re-taps don't
+    // re-download a megabyte just to refuse it again.
+    const note = `📚 *This paper is very large — converting it here could exceed the Worker's CPU limit, so here's the abstract. [Read the full text](${markdownUrl(tooLargeUrl)}).*`;
+    return finish({
+      parts: buildRichPaper({ ...paper, ...pickMeta(enrichment), abstract: paper.abstract || enrichment.abstract }, note),
+      source: "too-large",
+    });
   }
 
   const pdf = enrichment.openAccessPdf;

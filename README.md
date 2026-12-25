@@ -405,7 +405,13 @@ across a few messages) or **🌐 HTML file** (the same whole paper as one standa
 MathML by the browser, to keep and open in a browser).
 Both work whenever an open full text exists (arXiv HTML version, Europe PMC open
 access, publisher open copy); paywalled papers fall back to the abstract with all
-links (plus an open-access PDF link when known). The choice message and the reading
+links (plus an open-access PDF link when known). One honest limit: converting a
+whole paper is the most CPU-heavy thing Paperboy does, and the Workers free plan
+caps CPU per request — so a very large paper (over about 1.2 MB of full text, or
+with an extreme equation count) is not converted; you get the abstract plus a
+clear note and the full-text link instead of a failed request. Long
+equation-heavy papers under that size still convert in full, and the result is
+cached. The choice message and the reading
 copy go to the tapper's private chat when tapped in a channel, so the channel stays
 clean, and the fetched paper is cached, so either choice is instant the second time.
 ➖ collapses the row again. **Buttons work for the owner and allowed users only**:

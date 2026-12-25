@@ -21,6 +21,10 @@ import {
  * "&amp;lt;" (a literal "&lt;" in the source) into "<".
  */
 export function decodeHtmlEntities(str: string): string {
+  // Fast path: most text nodes carry no entities. This runs per text node
+  // when converting a full paper, where 18 regex passes each was the single
+  // biggest CPU cost inside the Worker's per-request budget.
+  if (!str.includes("&")) return str;
   return str
     .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(parseInt(dec, 10)))
     .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))

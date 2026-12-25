@@ -5,6 +5,10 @@ the owner is told an update is available. Keep them short and in plain English.
 Bullets under a "### Manual wrangler steps" heading are shown as a manual step
 (an update never changes your wrangler.toml).
 
+## 1.6.6 — 2026-12-25
+
+- Hardened: 📰 Read now conversion is about 3× faster, and very large papers (over about 1.2 MB of full text, or with an extreme number of equations) now degrade gracefully to the abstract plus a full-text link, with a clear note — instead of risking the Cloudflare free plan's CPU limit and failing. Oversized downloads are refused before they are even read into memory. Normal papers, including long equation-heavy ones, still convert in full.
+
 ## 1.6.5 — 2026-12-25
 
 - New: 👥 Allowed users. In /settings you can add up to 10 people (by their numeric Telegram ID — @userinfobot tells them theirs) who may use the paper buttons — 👍 👎 ➕ ⭐ bookmark, 📰 read now, in your channel too — and /saved (their own list), /recent, /stats, /version and /help. They cannot change topics or settings, run scans, update, back up, or add people; that stays yours alone, and everyone else still gets no reply at all. Bookmarks are per person now (yours are kept exactly as they were), and 10 people plus you stays comfortably inside the Cloudflare free plan.

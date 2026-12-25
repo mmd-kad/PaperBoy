@@ -1292,7 +1292,7 @@ async function sendReadHtml(
   const html = renderPaperHtml(record, parts, math || []);
   const sent = await sendTelegramDocument(
     env.TELEGRAM_BOT_TOKEN, targetChatId, htmlFilename(record), html,
-    `🌐 <b>${escapeHtml(record.title)}</b>${source === "abstract" ? "\n<i>No open full text found — abstract and links inside.</i>" : ""}`,
+    `🌐 <b>${escapeHtml(record.title)}</b>${source === "abstract" ? "\n<i>No open full text found — abstract and links inside.</i>" : source === "too-large" ? "\n<i>Very large paper — abstract and full-text link inside (Worker CPU limit).</i>" : ""}`,
     "text/html");
   if (!sent.ok) {
     logger.warn(`read-now HTML document failed: ${sent.description}`);

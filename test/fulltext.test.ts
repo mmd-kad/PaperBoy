@@ -1,7 +1,7 @@
 // 📰 Read now full paper (v1.6.2): arXiv HTML / Europe PMC OA / Crossref TDM
 // conversion to rich Markdown, source fallback, KV cache. Synthetic fixtures.
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { convertFullText, buildReadNow, peekCachedReadNow, toRichParts } from "../src/services/fulltext";
+import { convertFullText, buildReadNow, peekCachedReadNow, toRichParts, MAX_FULLTEXT_BYTES, MAX_EQUATIONS } from "../src/services/fulltext";
 import { renderPaperHtml, htmlFilename, inlineHtml } from "../src/services/html_file";
 import { RICH_MESSAGE_LIMIT } from "../src/services/digest";
 import { createLogger } from "../src/utils/helpers";
@@ -105,13 +105,28 @@ describe("MathML retention (HTML equations)", () => {
 describe("buildReadNow source selection", () => {
   const realFetch = global.fetch;
   let calls: string[] = [];
-  function mockFetch(handler: (url: string) => { ok?: boolean; body?: string; json?: any } | null) {
+  function mockFetch(handler: (url: string) => { ok?: boolean; body?: string; json?: any; headers?: Record<string, string>; stream?: Uint8Array[] } | null) {
     global.fetch = vi.fn(async (url: any) => {
       calls.push(String(url));
       const r = handler(String(url));
       if (!r) return { ok: false, status: 404, text: async () => "", json: async () => ({}) } as any;
+      let cancelled = false;
       return {
         ok: r.ok !== false, status: r.ok === false ? 404 : 200,
+        headers: { get: (name: string) => r.headers?.[name.toLowerCase()] ?? null },
+        body: r.stream ? {
+          cancel: async () => { cancelled = true; },
+          getReader: () => {
+            let i = 0;
+            return {
+              read: async () => i < r.stream!.length
+                ? { done: false, value: r.stream![i++] }
+                : { done: true, value: undefined },
+              cancel: async () => { cancelled = true; },
+              get cancelled() { return cancelled; },
+            };
+          },
+        } : undefined,
         text: async () => r.body || "",
         json: async () => r.json ?? {},
       } as any;
@@ -189,6 +204,58 @@ describe("buildReadNow source selection", () => {
     expect(r.parts.length).toBeGreaterThan(1);
     for (const p of r.parts) expect(p.length).toBeLessThanOrEqual(RICH_MESSAGE_LIMIT);
     expect(r.parts[1]).toContain("(continued)");
+  });
+
+  it("CPU guard: declared Content-Length over cap degrades without downloading", async () => {
+    mockFetch(url => url.includes("arxiv.org/html/")
+      ? { body: ARXIV_HTML, headers: { "content-length": String(MAX_FULLTEXT_BYTES + 1) } }
+      : null);
+    const r = await buildReadNow(fakeEnv(), paper, logger);
+    expect(r.source).toBe("too-large");
+    const md = r.parts.join("\n");
+    expect(md).toContain("very large");
+    expect(md).toContain("CPU limit");
+    expect(md).toContain("[Read the full text](https://arxiv.org/html/2401.00001)");
+    expect(md).toContain("Short abstract.");
+  });
+
+  it("CPU guard: streamed body crossing the byte cap aborts and degrades", async () => {
+    const chunk = new TextEncoder().encode("x".repeat(400_000));
+    mockFetch(url => url.includes("arxiv.org/html/")
+      ? { stream: [chunk, chunk, chunk, chunk] } // 1.6 MB total, no content-length
+      : null);
+    const r = await buildReadNow(fakeEnv(), paper, logger);
+    expect(r.source).toBe("too-large");
+    expect(r.parts.join("\n")).toContain("Short abstract.");
+  });
+
+  it("CPU guard: extreme equation count degrades even when bytes are small", async () => {
+    const eqs = `<article><section><h2>S</h2><p>${"<math><mi>x</mi></math>".repeat(MAX_EQUATIONS + 1)}</p><p>a</p><p>b</p></section></article>`;
+    mockFetch(url => url.includes("arxiv.org/html/") ? { body: eqs } : null);
+    const r = await buildReadNow(fakeEnv(), paper, logger);
+    expect(r.source).toBe("too-large");
+    expect(r.parts.join("\n")).toContain("very large");
+  });
+
+  it("converter throw on pathological markup falls back to abstract, never silence", async () => {
+    // &#999999999; makes String.fromCodePoint throw inside entity decoding.
+    const evil = `<article><section><h2>S</h2><p>bad &#999999999; entity</p><p>a</p><p>b</p></section></article>`;
+    mockFetch(url => url.includes("arxiv.org/html/") ? { body: evil } : null);
+    const r = await buildReadNow(fakeEnv(), paper, logger);
+    expect(r.source).toBe("abstract");
+    expect(r.parts.join("\n")).toContain("Short abstract.");
+  });
+
+  it("too-large result is cached so re-taps do not re-download", async () => {
+    mockFetch(url => url.includes("arxiv.org/html/")
+      ? { body: ARXIV_HTML, headers: { "content-length": String(MAX_FULLTEXT_BYTES + 1) } }
+      : null);
+    const env = fakeEnv();
+    await buildReadNow(env, paper, logger);
+    const before = calls.length;
+    const r2 = await buildReadNow(env, paper, logger);
+    expect(r2.source).toBe("too-large");
+    expect(calls.length).toBe(before);
   });
 });
 

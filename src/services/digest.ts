@@ -37,7 +37,11 @@ export interface RichPaper {
 }
 
 /** Escape text for rich Markdown. Paper titles/abstracts are untrusted markup. */
+const NEEDS_ESCAPE = /[\\`*_[\]~|<>]|^\s*[#>\-+]|^\s*\d+\./m;
 export function escapeMarkdown(text: string): string {
+  // Fast path: plain prose (the bulk of a full paper) needs no escaping and
+  // skipping four regex passes per text node saves real Worker CPU.
+  if (!NEEDS_ESCAPE.test(text)) return text;
   return text
     .replace(/\\/g, "\\\\")
     .replace(/([`*_[\]~|<>])/g, "\\$1")

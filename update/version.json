@@ -1,13 +1,13 @@
 {
-  "version": "1.6.5",
+  "version": "1.6.6",
   "released": "2026-12-25",
   "notes": [
-    "New: 👥 Allowed users. In /settings you can add up to 10 people (by their numeric Telegram ID — @userinfobot tells them theirs) who may use the paper buttons — 👍 👎 ➕ ⭐ bookmark, 📰 read now, in your channel too — and /saved (their own list), /recent, /stats, /version and /help. They cannot change topics or settings, run scans, update, back up, or add people; that stays yours alone, and everyone else still gets no reply at all. Bookmarks are per person now (yours are kept exactly as they were), and 10 people plus you stays comfortably inside the Cloudflare free plan."
+    "Hardened: 📰 Read now conversion is about 3× faster, and very large papers (over about 1.2 MB of full text, or with an extreme number of equations) now degrade gracefully to the abstract plus a full-text link, with a clear note — instead of risking the Cloudflare free plan's CPU limit and failing. Oversized downloads are refused before they are even read into memory. Normal papers, including long equation-heavy ones, still convert in full."
   ],
   "bundle": "update/bundle.json",
-  "sha256": "9e447f3b52462399efef2d21e4c8eaffcf96452c5d57423750c1bcd5600d13ef",
+  "sha256": "d2c44b9180becaf047e2dc276bfab85987a9d25d2b40d1f4988d3f7b76ef91cc",
   "worker": "update/worker.js",
-  "worker_sha256": "93fc90ded86fa7740cfae31df0dd923b6f0880a9d827e87b3bafa31ef88aeb3c",
+  "worker_sha256": "50f2189e6ebe9fc9dbea89ed12fa7abd29fd81319fd94c874b8792167be26aa3",
   "main_module": "worker.js",
   "compatibility_date": "2024-11-01",
   "compatibility_flags": []
