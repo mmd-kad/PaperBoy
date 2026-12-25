@@ -27,6 +27,7 @@
   "src/services/cf_update.ts",
   "src/services/chart_font.ts",
   "src/services/crossref.ts",
+  "src/services/digest.ts",
   "src/services/history.ts",
   "src/services/ieee.ts",
   "src/services/openalex.ts",

@@ -1,14 +1,16 @@
 {
-  "version": "1.5.1",
+  "version": "1.6.0",
   "released": "2026-12-25",
   "notes": [
-    "Fixed: the same arXiv paper could be sent twice when a new version (v2) appeared, or when it also turned up via Semantic Scholar. Papers are now recognised by their arXiv ID without the version number, and papers sent before this update are still recognised.",
-    "Fixed: Crossref papers could be missed when the publisher only gave a month and year, or deposited the record late. Newness is now judged by when Crossref first received the paper, not its publication date (the date shown on the paper is unchanged)."
+    "New: every delivery now ends with a readable digest inside Telegram — all the run's papers on one page, grouped by journal/conference, with each abstract behind a tap-to-open section. The venue histogram picture still comes, silently, just before it; the digest is the one message that makes a sound. If Telegram rejects the new format, the plain report is sent instead.",
+    "Fixed: some Crossref titles and journal names arrived with raw markup in them (like &amp; or <i>). They are cleaned before scoring and sending now, and arXiv titles/abstracts with \"&\" no longer show as \"&amp;\".",
+    "Fixed: tapping 👍/👎 during a long delivery could be ignored because the button map was only saved at the end of the run. It is saved after each batch now, and a run crossing midnight UTC keeps its buttons working.",
+    "Fixed: author names could come out as \"undefined Lee\" when a publisher record was missing a first name."
   ],
   "bundle": "update/bundle.json",
-  "sha256": "d2a3010f53c1629ce7d74fca9a1b17b3239e6f8ad46fcab0ef8b52d0eb47682d",
+  "sha256": "1b442d30d64aac7a99bcd959af725af8941dcfdef3a9c2e679d3b2a555778746",
   "worker": "update/worker.js",
-  "worker_sha256": "b0aecf7001d8a3d254cb3c2ed5a06ceb5a1cf3198f3f9a3f35da28db4aaf6974",
+  "worker_sha256": "d7cb4ecc4469bb04cd40dda6e2bae5036489de59a82ada2b6a161cf360126c16",
   "main_module": "worker.js",
   "compatibility_date": "2024-11-01",
   "compatibility_flags": []

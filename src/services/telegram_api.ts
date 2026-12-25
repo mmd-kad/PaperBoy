@@ -152,11 +152,13 @@ export async function sendTelegramPhoto(
   token: string,
   chatId: string | number,
   png: Uint8Array,
-  caption: string
+  caption: string,
+  opts: { silent?: boolean } = {}
 ): Promise<{ ok: boolean; description?: string }> {
   try {
     const form = new FormData();
     form.append("chat_id", String(chatId));
+    if (opts.silent) form.append("disable_notification", "true");
     form.append("caption", caption.slice(0, 1024));
     form.append("parse_mode", "HTML");
     form.append("photo", new Blob([png as any], { type: "image/png" }) as any, "paperboy-stats.png");
@@ -165,6 +167,48 @@ export async function sendTelegramPhoto(
     if (result?.ok) return { ok: true };
     return { ok: false, description: String(result?.description || `HTTP ${response.status}`).slice(0, 200) };
   } catch {
+    return { ok: false, description: "network error" };
+  }
+}
+
+/**
+ * Send a rich message (Bot API 10.1+ sendRichMessage): GitHub-flavored
+ * Markdown with headings, tables and collapsible <details>, up to 32,768
+ * characters. Never throws; ok=false means the caller should fall back to a
+ * plain message (older clients / a format Telegram rejects).
+ */
+export async function sendTelegramRichMessage(
+  token: string,
+  chatId: string | number,
+  markdown: string,
+  logger: Logger,
+  opts: { silent?: boolean } = {}
+): Promise<{ ok: boolean; description?: string }> {
+  const body: any = { chat_id: chatId, rich_message: { markdown } };
+  if (opts.silent) body.disable_notification = true;
+  try {
+    const response = await fetch(`${TELEGRAM_API_BASE}${token}/sendRichMessage`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const result: any = await response.json().catch(() => null);
+    if (result?.ok) return { ok: true };
+    if (result?.parameters?.retry_after) {
+      logger.warn(`Rate limited, waiting ${result.parameters.retry_after}s`);
+      await sleep(result.parameters.retry_after * 1000);
+      const retry = await fetch(`${TELEGRAM_API_BASE}${token}/sendRichMessage`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const retryResult: any = await retry.json().catch(() => null);
+      if (retryResult?.ok) return { ok: true };
+      return { ok: false, description: String(retryResult?.description || `HTTP ${retry.status}`).slice(0, 200) };
+    }
+    return { ok: false, description: String(result?.description || `HTTP ${response.status}`).slice(0, 200) };
+  } catch (e) {
+    logger.error(`sendRichMessage error: ${e}`);
     return { ok: false, description: "network error" };
   }
 }

@@ -164,7 +164,10 @@ none of it misses papers. This project separates the two jobs:
   (half-hour offsets such as +3:30 and +5:30 included), with at most 10, 20 or all papers
   per delivery.
 - Formatted Telegram messages: title link, one metadata line, a collapsible abstract, and
-  a compact score line.
+  a compact score line. Papers arrive silently; each delivery ends with a silent venue
+  histogram picture and one sounding **rich digest** — every paper of the run on a single
+  readable page inside Telegram, grouped by venue, abstracts tap-to-open (with a plain
+  text report as fallback if Telegram rejects the rich format).
 - **Cross-source deduplication** by DOI → arXiv ID → normalised title, held in KV for 30
   days, so a paper that appears in two sources is sent once and never re-sent.
 - **Per-run caps** and a **time budget** so a manual run cannot be killed mid-flight and
@@ -479,6 +482,7 @@ src/
     cf_install.ts          Install into the owner's account through the Cloudflare API
     query.ts               Search chunks + rotation + arXiv categories from the active taxonomy
     update.ts              Version check, bundle verification, update plan, GitHub commits
+    digest.ts              End-of-run rich-message digest (Markdown build + chunking)
     telegram_api.ts        Low-level Telegram Bot API calls
   version.ts               The running version (from package.json)
   brand.ts                 Product name + installer address

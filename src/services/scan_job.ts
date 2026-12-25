@@ -31,7 +31,8 @@ import { categoryPolicyFor, FieldId } from "../../config/presets";
 import { compileTaxonomy, scorePaper, isSendable, ScoredPaper } from "./relevance";
 import { saveReviewList, saveRunLog, saveFeedbackMap, shortCode, dayTag, ReviewEntry } from "./history";
 import { batchIsPaperSent, markPaperSent, normalizeArxivId, saveLastRun, saveLastRunStatus, sleep, escapeHtml, Logger } from "../utils/helpers";
-import { sendTelegramMessage, sendTelegramPhoto } from "./telegram_api";
+import { sendTelegramMessage, sendTelegramPhoto, sendTelegramRichMessage } from "./telegram_api";
+import { buildRichDigest } from "./digest";
 import { recordRunStat, renderHistogramPng, venueLabel, countBy, STATS_KEEP_RUNS } from "./stats";
 import { sendPaperToChats } from "../handlers/telegram";
 import {
@@ -97,6 +98,10 @@ export interface ScanJob {
   maxPapers: number;
   createdAt: number;
   updatedAt: number;
+  /** Day tag on this job's 👍/👎 buttons, fixed at creation: a run crossing
+   * midnight UTC must save its button map under the tag the buttons carry.
+   * Absent on jobs queued before v1.6.0 (fall back to today's tag). */
+  feedbackTag?: string;
   phase: "fetch" | "send" | "done";
   steps: FetchStep[];
   next: number;
@@ -166,6 +171,23 @@ async function saveJob(
 /** A job that is still working (not finished and not abandoned long ago). */
 export function isActive(job: ScanJob | null, now: number = Date.now()): job is ScanJob {
   return !!job && job.phase !== "done" && now - job.createdAt < 6 * 3600 * 1000;
+}
+
+/** The day tag this job's buttons carry (fixed at creation; see ScanJob). */
+export function jobFeedbackTag(job: ScanJob): string {
+  return job.feedbackTag || dayTag();
+}
+
+function feedbackRecords(papers: CompactPaper[]) {
+  return papers.map(p => ({
+    code: shortCode(p.id),
+    id: p.id,
+    title: p.title,
+    score: p.score ?? 0,
+    decision: p.decision ?? "unknown",
+    matchedGroups: p.matchedGroups || [],
+    url: p.url,
+  }));
 }
 
 // ── Planning ────────────────────────────────────────────────────────────────
@@ -245,6 +267,7 @@ export async function startScanJob(
     maxPapers: Math.max(1, Math.min(opts.maxPapers ?? SCHEDULED_MAX_PAPERS, MAX_PAPERS_PER_RUN)),
     createdAt: now,
     updatedAt: now,
+    feedbackTag: dayTag(new Date(now)),
     phase: "fetch",
     steps,
     next: 0,
@@ -450,6 +473,7 @@ export async function runScanSteps(
         // Last-moment ledger check: never send a paper twice, even if a step repeats.
         // Papers (not bare ids) so legacy versioned arXiv keys are checked too.
         const batch = remaining.slice(0, room);
+        const batchDelivered: CompactPaper[] = [];
         const already = await batchIsPaperSent(env, batch.map(id => job.accepted.find(p => p.id === id) ?? id));
         for (const id of batch) {
           if (already.get(id)) {
@@ -464,8 +488,11 @@ export async function runScanSteps(
           subrequests--;
           result.sends++;
           try {
-            const r = await sendPaperToChats(env, paper, logger, job.target);
-            if (r.sent > 0) await markPaperSent(env, paper);
+            const r = await sendPaperToChats(env, paper, logger, job.target, { feedbackTag: jobFeedbackTag(job) });
+            if (r.sent > 0) {
+              await markPaperSent(env, paper);
+              batchDelivered.push(paper);
+            }
             else job.failed++;
           } catch (e) {
             job.failed++;
@@ -473,6 +500,16 @@ export async function runScanSteps(
           }
           job.sent.push(id);
           await nap(SEND_GAP_MS);
+        }
+        // Save this batch's 👍/👎 button map now, not only at finalize: a tap
+        // during a long delivery must resolve. saveFeedbackMap merges, so
+        // earlier same-day runs keep their buttons.
+        if (batchDelivered.length) {
+          try {
+            await saveFeedbackMap(env, jobFeedbackTag(job), feedbackRecords(batchDelivered));
+          } catch (e) {
+            logger.warn(`scan job: could not save feedback map for batch: ${e}`);
+          }
         }
         job.tries = 0;
         await save();
@@ -615,19 +652,9 @@ async function finalize(
   const delivered = job.accepted.filter(p => job.sent.includes(p.id));
   const deliveredCount = delivered.length;
   if (delivered.length) {
-    await saveFeedbackMap(
-      env,
-      dayTag(),
-      delivered.map(p => ({
-        code: shortCode(p.id),
-        id: p.id,
-        title: p.title,
-        score: p.score ?? 0,
-        decision: p.decision ?? "unknown",
-        matchedGroups: p.matchedGroups || [],
-        url: p.url,
-      }))
-    );
+    // Final merge under the job's fixed tag (batches already saved theirs;
+    // this also covers papers delivered before v1.6.0's incremental save).
+    await saveFeedbackMap(env, jobFeedbackTag(job), feedbackRecords(delivered));
   }
   const statuses: SourceRunStatus[] = Object.entries(job.perSource).map(([source, s]) => ({
     source,
@@ -669,8 +696,8 @@ async function finalize(
   await save();
 
   // Remember this run for /stats (last 30 runs), then report. With papers
-  // delivered, the report is the venue histogram picture with the funnel as
-  // its caption; if the picture fails for any reason, the plain text goes.
+  // delivered: silent histogram picture, then the rich digest as the sounding
+  // report; any failure falls back to the plain text report.
   const venues = countBy(delivered, venueLabel);
   let runsKept = 0;
   try {
@@ -689,15 +716,53 @@ async function finalize(
     const text = formatReport(job, deliveredCount, !!opts.stoppedEarly, runsKept);
     let sent = false;
     if (deliveredCount > 0) {
+      // The histogram picture goes silently; the rich digest below is the one
+      // sounding message of the delivery. Its caption stays short — the
+      // funnel and the papers themselves are in the digest.
       try {
         const png = await renderHistogramPng({
           title: "Where this run's papers came from",
           subtitle: `${deliveredCount} paper${deliveredCount === 1 ? "" : "s"} delivered - checked ${job.found}, matched ${job.accepted.length}`,
           venues: Object.entries(venues).sort((a, b) => b[1] - a[1]),
         });
-        sent = (await sendTelegramPhoto(env.TELEGRAM_BOT_TOKEN, job.reportChatId, png, text)).ok;
+        const caption = `\u{1F4CA} Where this run's papers came from — checked ${job.found} \u2192 matched ${job.accepted.length} \u2192 <b>${deliveredCount} delivered</b>.` +
+          (runsKept > 0 ? ` <i>Run ${runsKept} of the last ${STATS_KEEP_RUNS} kept \u2014 /stats shows all of them.</i>` : "");
+        await sendTelegramPhoto(env.TELEGRAM_BOT_TOKEN, job.reportChatId, png, caption, { silent: true });
       } catch (e) {
-        logger.warn(`scan job: histogram failed, sending text report: ${e}`);
+        logger.warn(`scan job: histogram failed (digest still goes): ${e}`);
+      }
+      // Rich digest: every delivered paper on one readable page in the chat,
+      // abstracts collapsible. Only the last part makes a sound. If Telegram
+      // rejects the rich format, fall back to the plain text report below.
+      const notes: string[] = [];
+      if (opts.stoppedEarly) notes.push("⚠️ The scan stopped early; these papers were delivered before it stopped.");
+      if (job.newCount > job.queue.length) notes.push(`${job.newCount - job.queue.length} more will come with the next delivery (papers per delivery: ${job.maxPapers}).`);
+      if (job.errors.length) notes.push(`Problems: ${job.errors.slice(0, 3).join("; ")}${job.errors.length > 3 ? `; …and ${job.errors.length - 3} more` : ""}`);
+      const parts = buildRichDigest({
+        date: new Date(job.createdAt).toISOString().slice(0, 10),
+        checked: job.found,
+        matched: job.accepted.length,
+        notSentBefore: job.newCount,
+        papers: delivered,
+        notes,
+      });
+      let partsSent = 0;
+      for (let i = 0; i < parts.length; i++) {
+        const r = await sendTelegramRichMessage(env.TELEGRAM_BOT_TOKEN, job.reportChatId, parts[i], logger, {
+          silent: i < parts.length - 1,
+        });
+        if (!r.ok) {
+          logger.warn(`scan job: rich digest part ${i + 1}/${parts.length} failed: ${r.description}`);
+          break;
+        }
+        partsSent++;
+      }
+      sent = partsSent === parts.length;
+      if (!sent && partsSent > 0) {
+        // Part of the digest arrived; say so plainly instead of repeating it.
+        const r = await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, job.reportChatId,
+          `⚠️ The digest above is incomplete (${partsSent} of ${parts.length} parts). All ${deliveredCount} papers were still delivered as individual posts.`, logger);
+        sent = !!r?.ok;
       }
     }
     if (!sent) {

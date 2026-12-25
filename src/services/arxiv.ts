@@ -2,7 +2,7 @@
 
 import { Paper, FetchOptions, SourceResult } from "../types";
 import { ARXIV_CATEGORIES, ALL_KEYWORDS } from "../../config/keywords";
-import { generatePaperId } from "../utils/helpers";
+import { generatePaperId, decodeHtmlEntities } from "../utils/helpers";
 import { ARXIV_PAGE_SIZE, ARXIV_MAX_PAGES, ARXIV_POLITE_DELAY_MS } from "../../config/keywords";
 import { fetchWithRetry, sleep } from "../utils/helpers";
 
@@ -33,7 +33,11 @@ export function buildArxivQuery(keywords: string[], categories: string[], fromDa
 function extractXmlContent(xml: string, tag: string): string | null {
   const regex = new RegExp("<" + tag + "[^>]*>(.*?)</" + tag + ">", "is");
   const match = xml.match(regex);
-  return match ? match[1].trim() : null;
+  if (!match) return null;
+  // arXiv XML-escapes text (&amp; for &, &lt; for <): without decoding, a
+  // title with "&" reached readers as "&amp;". CDATA sections are literal.
+  const cdata = match[1].match(/^\s*<!\[CDATA\[([\s\S]*?)\]\]>\s*$/);
+  return (cdata ? cdata[1] : decodeHtmlEntities(match[1])).trim();
 }
 
 /** Venue named in an arXiv comment, e.g. "Accepted to ICASSP 2026" -> "ICASSP 2026". */
@@ -45,7 +49,7 @@ export function venueFromComment(comment: string | null): string | undefined {
   return venue.length >= 3 ? venue : undefined;
 }
 
-function parseArxivEntry(entryXml: string): Paper | null {
+export function parseArxivEntry(entryXml: string): Paper | null {
   const title = extractXmlContent(entryXml, "title");
   const summary = extractXmlContent(entryXml, "summary");
   const published = extractXmlContent(entryXml, "published");
@@ -55,7 +59,7 @@ function parseArxivEntry(entryXml: string): Paper | null {
   const primaryCategory = extractXmlContent(entryXml, "arxiv:primary_category");
   // <arxiv:primary_category> is self-closing, so the value lives in the term attribute.
   const categoryMatch = entryXml.match(/<arxiv:primary_category[^>]*term=["']([^"']+)["']/i);
-  const category = categoryMatch ? categoryMatch[1] : undefined;
+  const category = categoryMatch ? decodeHtmlEntities(categoryMatch[1]) : undefined;
 
   if (!title || !summary || !published || !id) {
       return null;
@@ -90,14 +94,15 @@ function parseArxivEntry(entryXml: string): Paper | null {
     }
   }
 
-  const url = pdfUrl || alternateUrl || id;
+  const url = decodeHtmlEntities(pdfUrl || alternateUrl || id);
 
   // Extract authors (inside author tags)
   const authors: string[] = [];
   const authorRegex = /<author[^>]*>[\s\S]*?<name[^>]*>([^<]*)<\/name>/gi;
   let authorMatch;
   while ((authorMatch = authorRegex.exec(entryXml)) !== null) {
-    authors.push(authorMatch[1].trim());
+    const name = decodeHtmlEntities(authorMatch[1]).replace(/\s+/g, " ").trim();
+    if (name) authors.push(name);
   }
 
   // Determine journal/conference info. Before formal publication the venue often

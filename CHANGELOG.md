@@ -5,6 +5,13 @@ the owner is told an update is available. Keep them short and in plain English.
 Bullets under a "### Manual wrangler steps" heading are shown as a manual step
 (an update never changes your wrangler.toml).
 
+## 1.6.0 — 2026-12-25
+
+- New: every delivery now ends with a readable digest inside Telegram — all the run's papers on one page, grouped by journal/conference, with each abstract behind a tap-to-open section. The venue histogram picture still comes, silently, just before it; the digest is the one message that makes a sound. If Telegram rejects the new format, the plain report is sent instead.
+- Fixed: some Crossref titles and journal names arrived with raw markup in them (like &amp; or <i>). They are cleaned before scoring and sending now, and arXiv titles/abstracts with "&" no longer show as "&amp;".
+- Fixed: tapping 👍/👎 during a long delivery could be ignored because the button map was only saved at the end of the run. It is saved after each batch now, and a run crossing midnight UTC keeps its buttons working.
+- Fixed: author names could come out as "undefined Lee" when a publisher record was missing a first name.
+
 ## 1.5.1 — 2026-12-25
 
 - Fixed: the same arXiv paper could be sent twice when a new version (v2) appeared, or when it also turned up via Semantic Scholar. Papers are now recognised by their arXiv ID without the version number, and papers sent before this update are still recognised.

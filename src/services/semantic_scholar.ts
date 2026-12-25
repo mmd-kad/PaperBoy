@@ -13,7 +13,7 @@ interface SemanticScholarPaper {
   abstract: string | null;
   year: number | null;
   publicationDate: string | null;
-  authors: Array<{ name: string }>;
+  authors: Array<{ name?: string }>;
   url: string;
   venue: string | null;
   externalIds: { DOI?: string; ArXiv?: string } | null;
@@ -61,7 +61,7 @@ function parseSemanticScholarPaper(paper: SemanticScholarPaper): Paper | null {
     url,
     abstract: paper.abstract,
     publishedAt,
-    authors: paper.authors.map(a => a.name),
+    authors: (paper.authors || []).map(a => (a?.name || "").trim()).filter(Boolean),
     doi: paper.externalIds?.DOI,
     arxivId: paper.externalIds?.ArXiv,
     journal: journalName,

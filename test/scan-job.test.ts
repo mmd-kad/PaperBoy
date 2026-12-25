@@ -32,7 +32,7 @@ beforeEach(() => {
     const u = String(url);
     if (!u.includes("api.telegram.org")) throw new Error(`unexpected network call: ${u}`);
     const body = init?.body instanceof FormData
-      ? { caption: String(init.body.get("caption") || ""), photo: init.body.get("photo") }
+      ? { caption: String(init.body.get("caption") || ""), photo: init.body.get("photo"), disable_notification: init.body.get("disable_notification") }
       : init?.body ? JSON.parse(init.body) : {};
     tg.push({ method: u.split("/").pop()!, body });
     return new Response(JSON.stringify({ ok: true, result: { message_id: tg.length } }), { headers: { "Content-Type": "application/json" } });
@@ -100,8 +100,8 @@ async function drain(env: any, fetchers: FetcherMap, max = 40) {
   throw new Error("job did not finish");
 }
 
-const texts = () => tg.map(c => String(c.body.text ?? c.body.caption ?? ""));
-const report = () => texts().find(t => /Scan finished|No new papers|couldn't finish|stopped early|That's all/.test(t));
+const texts = () => tg.map(c => String(c.body.text ?? c.body.caption ?? c.body.rich_message?.markdown ?? ""));
+const report = () => texts().find(t => /Scan finished|No new papers|couldn't finish|stopped early|That's all|Paperboy digest/.test(t));
 
 describe("planning", () => {
   it("one source request per step; arXiv pages are separate steps", () => {
@@ -136,8 +136,8 @@ describe("a scan job", () => {
     expect(maxSub).toBeGreaterThan(0);
     const papers = tg.filter(c => c.method === "sendMessage" && String(c.body.text).includes("Wideband"));
     expect(papers.length).toBeGreaterThan(0);
-    expect(report()).toContain("Scan finished");
-    expect(report()).toContain(`found <b>${papers.length}</b> new paper`);
+    expect(report()).toContain("Paperboy digest");
+    expect(report()).toContain(`**${papers.length} new paper`);
     expect((await loadJob(env))!.phase).toBe("done");
   });
 
@@ -149,14 +149,17 @@ describe("a scan job", () => {
     const papers = sends.filter(c => String(c.body.text).includes("Wideband"));
     expect(papers.length).toBeGreaterThan(0);
     expect(papers.every(c => c.body.disable_notification === true)).toBe(true);
-    // The report is the histogram photo; its caption carries the funnel, with sound.
-    const rep = tg.find(c => c.method === "sendPhoto")!;
-    expect(rep).toBeDefined();
-    expect(String(rep.body.caption)).toMatch(/Scan finished/);
-    expect(String(rep.body.caption)).toMatch(/Checked \d+ papers .* matched your topics .* delivered/);
-    expect(rep.body.disable_notification).toBeFalsy();
-    expect(rep).toBeDefined();
-    expect(rep.body.disable_notification).toBeFalsy();
+    // The histogram photo is silent; the rich digest is the sounding report.
+    const photo = tg.find(c => c.method === "sendPhoto")!;
+    expect(photo).toBeDefined();
+    expect(String(photo.body.caption)).toMatch(/checked \d+ .* matched \d+ .* delivered/);
+    // FormData carries the flag as the string "true".
+    expect(String(photo.body.disable_notification)).toBe("true");
+    const digest = tg.filter(c => c.method === "sendRichMessage");
+    expect(digest.length).toBeGreaterThan(0);
+    expect(digest.at(-1)!.body.disable_notification).toBeFalsy();
+    expect(String(digest[0].body.rich_message.markdown)).toContain("Paperboy digest");
+    expect(String(digest[0].body.rich_message.markdown)).toContain("<details>");
   });
 
   it("always reports, also when nothing matches", async () => {
@@ -191,7 +194,7 @@ describe("a scan job", () => {
       "Semantic Scholar": async () => ({ source: "Semantic Scholar", papers: [], errors: [] }),
     } as any;
     await drain(env, fetchers);
-    const delivered = texts().filter(t => t.includes("Wideband"));
+    const delivered = tg.filter(c => c.method === "sendMessage" && String(c.body.text).includes("Wideband")).map(c => String(c.body.text));
     expect(delivered).toHaveLength(1);
     expect(delivered[0]).toContain(recent(24 * 40).substring(0, 10)); // displayed date unchanged
   });
@@ -364,7 +367,7 @@ describe("scheduled(): every-minute ticks drive the job", () => {
         const u = String(url);
         if (!u.includes("api.telegram.org")) return new Response("unavailable", { status: 503 });
         const body = init?.body instanceof FormData
-      ? { caption: String(init.body.get("caption") || ""), photo: init.body.get("photo") }
+      ? { caption: String(init.body.get("caption") || ""), photo: init.body.get("photo"), disable_notification: init.body.get("disable_notification") }
       : init?.body ? JSON.parse(init.body) : {};
     tg.push({ method: u.split("/").pop()!, body });
         return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }), { headers: { "Content-Type": "application/json" } });
@@ -397,7 +400,7 @@ describe("update notice without /update", () => {
       }
       if (!u.includes("api.telegram.org")) return new Response("unavailable", { status: 503 });
       const body = init?.body instanceof FormData
-      ? { caption: String(init.body.get("caption") || ""), photo: init.body.get("photo") }
+      ? { caption: String(init.body.get("caption") || ""), photo: init.body.get("photo"), disable_notification: init.body.get("disable_notification") }
       : init?.body ? JSON.parse(init.body) : {};
     tg.push({ method: u.split("/").pop()!, body });
       return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }), { headers: { "Content-Type": "application/json" } });

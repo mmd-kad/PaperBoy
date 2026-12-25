@@ -173,7 +173,8 @@ export async function sendPaperToChats(
   env: Env,
   paper: any,
   logger: Logger,
-  target?: DeliveryTarget | null
+  target?: DeliveryTarget | null,
+  opts: { feedbackTag?: string } = {}
 ): Promise<{ sent: number; failed: number }> {
   const destination = target === undefined ? await getDeliveryTarget(env) : target;
   if (!destination) {
@@ -187,8 +188,9 @@ export async function sendPaperToChats(
   let failed = 0;
 
   // 👍/👎 under each paper. callback_data carries the day tag so old buttons still
-  // resolve after later runs (see saveFeedbackMap in index.ts).
-  const tag = dayTag();
+  // resolve after later runs. A scan job passes its own fixed tag, so a run that
+  // crosses midnight UTC still saves its button map under the tag on the buttons.
+  const tag = opts.feedbackTag || dayTag();
   const code = shortCode(paper.id);
   const keyboard = {
     inline_keyboard: [[

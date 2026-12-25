@@ -2,7 +2,7 @@
 
 import { Paper, FetchOptions, SourceResult } from "../types";
 import { ALL_KEYWORDS } from "../../config/keywords";
-import { generatePaperId } from "../utils/helpers";
+import { generatePaperId, cleanMarkupText, decodeHtmlEntities } from "../utils/helpers";
 import { fetchWithRetry } from "../utils/helpers";
 
 const CROSSREF_API_BASE = "https://api.crossref.org/works";
@@ -14,7 +14,7 @@ interface CrossrefWork {
   published: { "date-parts": number[][] } | null;
   "published-print": { "date-parts": number[][] } | null;
   "published-online": { "date-parts": number[][] } | null;
-  author: Array<{ given: string; family: string }>;
+  author: Array<{ given?: string; family?: string; name?: string }>;
   // When Crossref first received the record ("created") and when it was last
   // (re)deposited. Recency is judged on these, not the publication date.
   created?: { "date-time": string; timestamp?: number } | null;
@@ -48,31 +48,6 @@ function buildCrossrefQuery(keywords: string[], fromDate: string, toDate: string
   return query;
 }
 
-function decodeHtmlEntities(str: string): string {
-  return str
-    // Numeric entities first: &#123; or &#x1F;
-    .replace(/&#(\d+);/g, (_, dec) => String.fromCharCode(parseInt(dec, 10)))
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
-    // Named entities - amp MUST come first to not break lt/gt
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/"/g, '"')
-    .replace(/&apos;/g, "'")
-    .replace(/&nbsp;/g, " ")
-    .replace(/&rsquo;/g, "'")
-    .replace(/&lsquo;/g, "'")
-    .replace(/&rdquo;/g, '"')
-    .replace(/&ldquo;/g, '"')
-    .replace(/&ndash;/g, "–")
-    .replace(/&mdash;/g, "—")
-    .replace(/&bull;/g, "•")
-    .replace(/&hellip;/g, "…")
-    .replace(/&copy;/g, "©")
-    .replace(/&reg;/g, "®")
-    .replace(/&trade;/g, "™");
-}
-
 export function parseCrossrefWork(work: CrossrefWork): Paper | null {
   // No abstract is not a reason to drop the paper: IEEE and Springer Nature do
   // not deposit abstracts for much of their catalogue, so requiring one silently
@@ -87,7 +62,10 @@ export function parseCrossrefWork(work: CrossrefWork): Paper | null {
   abstract = abstract.replace(/\s+/g, " ").trim();
 
 
-  if (!work.title || work.title.length === 0) {
+  // Titles and venue names carry the same markup abstracts do (<i>, <mml:math>,
+  // &amp;): clean them before scoring and sending, or readers see the raw tags.
+  const title = cleanMarkupText(work.title?.[0]);
+  if (!title) {
     return null;
   }
 
@@ -98,11 +76,11 @@ export function parseCrossrefWork(work: CrossrefWork): Paper | null {
   // record had only just been deposited.
   const indexedAt = work.created?.["date-time"] || work.deposited?.["date-time"] || undefined;
   const url = work.URL || `https://doi.org/${work.DOI}`;
-  const journalName = work.event?.name || work["container-title"]?.[0] || work["short-container-title"]?.[0] || "Crossref";
+  const journalName = cleanMarkupText(work.event?.name) || cleanMarkupText(work["container-title"]?.[0]) || cleanMarkupText(work["short-container-title"]?.[0]) || "Crossref";
   const journalUrl = work.publisher ? `https://www.${work.publisher.toLowerCase().replace(/\s+/g, "").replace(/[^a-z0-9]/g, "")}.com` : undefined;
 
   const paperData = {
-    title: work.title[0] || "",
+    title,
     source: journalName,
     url,
     abstract,
@@ -112,13 +90,17 @@ export function parseCrossrefWork(work: CrossrefWork): Paper | null {
 
   return {
     id: generatePaperId(paperData),
-    title: work.title[0] || "",
+    title,
     source: journalName,
     url,
     abstract,
     publishedAt,
     indexedAt,
-    authors: work.author?.map(a => `${a.given} ${a.family}`.trim()) || [],
+    // Consortium authors have only "name"; some records lack "given".
+    // Joining blindly produced "undefined Lee".
+    authors: (work.author || [])
+      .map(a => cleanMarkupText(a.name) || [cleanMarkupText(a.given), cleanMarkupText(a.family)].filter(Boolean).join(" "))
+      .filter(Boolean),
     doi: work.DOI,
     journal: journalName,
     journalUrl,

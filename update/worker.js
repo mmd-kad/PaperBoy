@@ -324,6 +324,18 @@ var MAX_RETRIES = 2;
 var RETRY_BASE_DELAY_MS = 1e3;
 
 // src/utils/helpers.ts
+function decodeHtmlEntities(str) {
+  return str.replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(parseInt(dec, 10))).replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCodePoint(parseInt(hex, 16))).replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&nbsp;/g, " ").replace(/&rsquo;/g, "'").replace(/&lsquo;/g, "'").replace(/&rdquo;/g, '"').replace(/&ldquo;/g, '"').replace(/&ndash;/g, "\u2013").replace(/&mdash;/g, "\u2014").replace(/&bull;/g, "\u2022").replace(/&hellip;/g, "\u2026").replace(/&copy;/g, "\xA9").replace(/&reg;/g, "\xAE").replace(/&trade;/g, "\u2122").replace(/&amp;/g, "&");
+}
+__name(decodeHtmlEntities, "decodeHtmlEntities");
+function cleanMarkupText(text) {
+  if (!text) return "";
+  let out = decodeHtmlEntities(decodeHtmlEntities(text));
+  out = out.replace(/<\/?[a-zA-Z][^>]*>/g, " ");
+  out = decodeHtmlEntities(out);
+  return out.replace(/\s+/g, " ").trim();
+}
+__name(cleanMarkupText, "cleanMarkupText");
 function normalizeTitle(title) {
   return title.toLowerCase().replace(/[^\w\s]/g, " ").replace(/\s+/g, " ").trim();
 }
@@ -754,10 +766,11 @@ async function sendTelegramDocument(token, chatId, filename, content, caption, m
   }
 }
 __name(sendTelegramDocument, "sendTelegramDocument");
-async function sendTelegramPhoto(token, chatId, png, caption) {
+async function sendTelegramPhoto(token, chatId, png, caption, opts = {}) {
   try {
     const form = new FormData();
     form.append("chat_id", String(chatId));
+    if (opts.silent) form.append("disable_notification", "true");
     form.append("caption", caption.slice(0, 1024));
     form.append("parse_mode", "HTML");
     form.append("photo", new Blob([png], { type: "image/png" }), "paperboy-stats.png");
@@ -770,6 +783,36 @@ async function sendTelegramPhoto(token, chatId, png, caption) {
   }
 }
 __name(sendTelegramPhoto, "sendTelegramPhoto");
+async function sendTelegramRichMessage(token, chatId, markdown, logger, opts = {}) {
+  const body = { chat_id: chatId, rich_message: { markdown } };
+  if (opts.silent) body.disable_notification = true;
+  try {
+    const response = await fetch(`${TELEGRAM_API_BASE}${token}/sendRichMessage`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body)
+    });
+    const result = await response.json().catch(() => null);
+    if (result?.ok) return { ok: true };
+    if (result?.parameters?.retry_after) {
+      logger.warn(`Rate limited, waiting ${result.parameters.retry_after}s`);
+      await sleep(result.parameters.retry_after * 1e3);
+      const retry = await fetch(`${TELEGRAM_API_BASE}${token}/sendRichMessage`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body)
+      });
+      const retryResult = await retry.json().catch(() => null);
+      if (retryResult?.ok) return { ok: true };
+      return { ok: false, description: String(retryResult?.description || `HTTP ${retry.status}`).slice(0, 200) };
+    }
+    return { ok: false, description: String(result?.description || `HTTP ${response.status}`).slice(0, 200) };
+  } catch (e) {
+    logger.error(`sendRichMessage error: ${e}`);
+    return { ok: false, description: "network error" };
+  }
+}
+__name(sendTelegramRichMessage, "sendTelegramRichMessage");
 async function downloadTelegramFileText(token, fileId) {
   try {
     const info = await callTelegram(token, "getFile", { file_id: fileId });
@@ -789,7 +832,7 @@ var BOT_NAME = "Paperboy";
 // package.json
 var package_default = {
   name: "paperboy",
-  version: "1.5.1",
+  version: "1.6.0",
   description: "Self-hosted Telegram paper digest: fetches new papers, filters them with an editable relevance taxonomy, sends the relevant ones to your chat or channel. Runs on Cloudflare Workers (free plan).",
   main: "src/index.ts",
   scripts: {
@@ -4158,7 +4201,7 @@ async function getDeliveryTarget(env) {
   return resolveDeliveryTarget(await loadSettings(env), env);
 }
 __name(getDeliveryTarget, "getDeliveryTarget");
-async function sendPaperToChats(env, paper, logger, target) {
+async function sendPaperToChats(env, paper, logger, target, opts = {}) {
   const destination = target === void 0 ? await getDeliveryTarget(env) : target;
   if (!destination) {
     logger.warn("No delivery target: the bot has no owner yet (open /setup) and no channel is configured");
@@ -4168,7 +4211,7 @@ async function sendPaperToChats(env, paper, logger, target) {
   const message = formatPaperMessage(paper);
   let sent = 0;
   let failed = 0;
-  const tag = dayTag();
+  const tag = opts.feedbackTag || dayTag();
   const code = shortCode(paper.id);
   const keyboard = {
     inline_keyboard: [[
@@ -5854,7 +5897,9 @@ __name(buildArxivQuery, "buildArxivQuery");
 function extractXmlContent(xml, tag) {
   const regex = new RegExp("<" + tag + "[^>]*>(.*?)</" + tag + ">", "is");
   const match = xml.match(regex);
-  return match ? match[1].trim() : null;
+  if (!match) return null;
+  const cdata = match[1].match(/^\s*<!\[CDATA\[([\s\S]*?)\]\]>\s*$/);
+  return (cdata ? cdata[1] : decodeHtmlEntities(match[1])).trim();
 }
 __name(extractXmlContent, "extractXmlContent");
 function venueFromComment(comment) {
@@ -5874,7 +5919,7 @@ function parseArxivEntry(entryXml) {
   const comment = extractXmlContent(entryXml, "arxiv:comment") || extractXmlContent(entryXml, "comment");
   const primaryCategory = extractXmlContent(entryXml, "arxiv:primary_category");
   const categoryMatch = entryXml.match(/<arxiv:primary_category[^>]*term=["']([^"']+)["']/i);
-  const category = categoryMatch ? categoryMatch[1] : void 0;
+  const category = categoryMatch ? decodeHtmlEntities(categoryMatch[1]) : void 0;
   if (!title || !summary || !published || !id) {
     return null;
   }
@@ -5900,12 +5945,13 @@ function parseArxivEntry(entryXml) {
       }
     }
   }
-  const url = pdfUrl || alternateUrl || id;
+  const url = decodeHtmlEntities(pdfUrl || alternateUrl || id);
   const authors = [];
   const authorRegex = /<author[^>]*>[\s\S]*?<name[^>]*>([^<]*)<\/name>/gi;
   let authorMatch;
   while ((authorMatch = authorRegex.exec(entryXml)) !== null) {
-    authors.push(authorMatch[1].trim());
+    const name = decodeHtmlEntities(authorMatch[1]).replace(/\s+/g, " ").trim();
+    if (name) authors.push(name);
   }
   const journalName = journalRef || venueFromComment(comment) || (category ? `arXiv: ${category}` : "arXiv");
   const journalUrl = journalRef ? void 0 : `https://arxiv.org/abs/${arxivId}`;
@@ -6021,25 +6067,22 @@ function buildCrossrefQuery(keywords, fromDate, toDate) {
   return query;
 }
 __name(buildCrossrefQuery, "buildCrossrefQuery");
-function decodeHtmlEntities(str) {
-  return str.replace(/&#(\d+);/g, (_, dec) => String.fromCharCode(parseInt(dec, 10))).replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCharCode(parseInt(hex, 16))).replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/"/g, '"').replace(/&apos;/g, "'").replace(/&nbsp;/g, " ").replace(/&rsquo;/g, "'").replace(/&lsquo;/g, "'").replace(/&rdquo;/g, '"').replace(/&ldquo;/g, '"').replace(/&ndash;/g, "\u2013").replace(/&mdash;/g, "\u2014").replace(/&bull;/g, "\u2022").replace(/&hellip;/g, "\u2026").replace(/&copy;/g, "\xA9").replace(/&reg;/g, "\xAE").replace(/&trade;/g, "\u2122");
-}
-__name(decodeHtmlEntities, "decodeHtmlEntities");
 function parseCrossrefWork(work) {
   let abstract = decodeHtmlEntities(work.abstract || "");
   abstract = decodeHtmlEntities(abstract);
   abstract = abstract.replace(/<[^>]*>/g, " ");
   abstract = abstract.replace(/\s+/g, " ").trim();
-  if (!work.title || work.title.length === 0) {
+  const title = cleanMarkupText(work.title?.[0]);
+  if (!title) {
     return null;
   }
   const publishedAt = parseDate(work.published || work["published-online"] || work["published-print"]);
   const indexedAt = work.created?.["date-time"] || work.deposited?.["date-time"] || void 0;
   const url = work.URL || `https://doi.org/${work.DOI}`;
-  const journalName = work.event?.name || work["container-title"]?.[0] || work["short-container-title"]?.[0] || "Crossref";
+  const journalName = cleanMarkupText(work.event?.name) || cleanMarkupText(work["container-title"]?.[0]) || cleanMarkupText(work["short-container-title"]?.[0]) || "Crossref";
   const journalUrl = work.publisher ? `https://www.${work.publisher.toLowerCase().replace(/\s+/g, "").replace(/[^a-z0-9]/g, "")}.com` : void 0;
   const paperData = {
-    title: work.title[0] || "",
+    title,
     source: journalName,
     url,
     abstract,
@@ -6048,13 +6091,15 @@ function parseCrossrefWork(work) {
   };
   return {
     id: generatePaperId(paperData),
-    title: work.title[0] || "",
+    title,
     source: journalName,
     url,
     abstract,
     publishedAt,
     indexedAt,
-    authors: work.author?.map((a) => `${a.given} ${a.family}`.trim()) || [],
+    // Consortium authors have only "name"; some records lack "given".
+    // Joining blindly produced "undefined Lee".
+    authors: (work.author || []).map((a) => cleanMarkupText(a.name) || [cleanMarkupText(a.given), cleanMarkupText(a.family)].filter(Boolean).join(" ")).filter(Boolean),
     doi: work.DOI,
     journal: journalName,
     journalUrl
@@ -6137,7 +6182,7 @@ function parseSemanticScholarPaper(paper) {
     url,
     abstract: paper.abstract,
     publishedAt,
-    authors: paper.authors.map((a) => a.name),
+    authors: (paper.authors || []).map((a) => (a?.name || "").trim()).filter(Boolean),
     doi: paper.externalIds?.DOI,
     arxivId: paper.externalIds?.ArXiv,
     journal: journalName,
@@ -6195,6 +6240,84 @@ async function fetchFromSemanticScholar(options, logger, apiKey) {
 }
 __name(fetchFromSemanticScholar, "fetchFromSemanticScholar");
 
+// src/services/digest.ts
+var RICH_DIGEST_LIMIT = 3e4;
+var DIGEST_ABSTRACT_CHARS = 1200;
+var DIGEST_TITLE_CHARS = 500;
+function escapeMarkdown(text) {
+  return text.replace(/\\/g, "\\\\").replace(/([`*_[\]~|<>])/g, "\\$1").replace(/^(\s*)([#>\-+])/gm, "$1\\$2").replace(/^(\s*)(\d+)\./gm, "$1$2\\.");
+}
+__name(escapeMarkdown, "escapeMarkdown");
+function markdownUrl(url) {
+  return url.replace(/\s/g, "%20").replace(/\(/g, "%28").replace(/\)/g, "%29").replace(/</g, "%3C").replace(/>/g, "%3E");
+}
+__name(markdownUrl, "markdownUrl");
+function paperBlock(paper) {
+  const title = paper.title.replace(/\s+/g, " ").trim().slice(0, DIGEST_TITLE_CHARS) || "Untitled paper";
+  const lines = [`### [${escapeMarkdown(title)}](${markdownUrl(paper.url)})`];
+  const meta = [];
+  const authors = (paper.authors || []).filter(Boolean);
+  if (authors.length) {
+    meta.push(authors.length <= 3 ? authors.join(", ") : `${authors[0]} et al.`);
+  }
+  const venue = venueLabel(paper);
+  if (venue && venue !== "Other / no venue") meta.push(venue);
+  const date = (paper.publishedAt || "").slice(0, 10);
+  if (date) meta.push(date);
+  if (meta.length) lines.push(`*${escapeMarkdown(meta.join(" \xB7 "))}*`);
+  const abstract = (paper.abstract || "").replace(/\s+/g, " ").trim();
+  if (abstract) {
+    const shown = abstract.length > DIGEST_ABSTRACT_CHARS ? abstract.slice(0, DIGEST_ABSTRACT_CHARS).trimEnd() + "\u2026" : abstract;
+    lines.push(`<details><summary>Abstract</summary>
+
+${escapeMarkdown(shown)}
+
+</details>`);
+  } else {
+    lines.push("*No abstract available from the publisher \u2014 open the title link.*");
+  }
+  return lines.join("\n\n");
+}
+__name(paperBlock, "paperBlock");
+function buildRichDigest(input) {
+  const delivered = input.papers.length;
+  const header = [
+    `# \u{1F4EC} Paperboy digest \u2014 ${input.date}`,
+    `**${delivered} new paper${delivered === 1 ? "" : "s"}** \xB7 checked ${input.checked} \u2192 matched ${input.matched} \u2192 not sent before ${input.notSentBefore} \u2192 delivered ${delivered}`,
+    ...(input.notes || []).map((n) => escapeMarkdown(n))
+  ].join("\n\n");
+  const groups = /* @__PURE__ */ new Map();
+  for (const paper of input.papers) {
+    const venue = venueLabel(paper);
+    if (!groups.has(venue)) groups.set(venue, []);
+    groups.get(venue).push(paper);
+  }
+  const ordered = [...groups.entries()].sort((a, b) => b[1].length - a[1].length);
+  const table = ordered.length > 1 ? ["| Venue | Papers |", "|---|---:|", ...ordered.map(([v, ps]) => `| ${escapeMarkdown(v)} | ${ps.length} |`)].join("\n") : "";
+  const blocks = [header];
+  if (table) blocks.push(table);
+  for (const [venue, papers] of ordered) {
+    if (ordered.length > 1) blocks.push(`## ${escapeMarkdown(venue)} (${papers.length})`);
+    for (const paper of papers) blocks.push(paperBlock(paper));
+  }
+  const continued = `## \u{1F4EC} Paperboy digest \u2014 ${input.date} (continued)`;
+  const parts = [];
+  let current = "";
+  for (const block of blocks) {
+    const candidate = current ? current + "\n\n" + block : block;
+    if (candidate.length <= RICH_DIGEST_LIMIT) {
+      current = candidate;
+      continue;
+    }
+    if (current) parts.push(current);
+    current = (parts.length ? continued + "\n\n" : "") + block;
+    if (current.length > RICH_DIGEST_LIMIT) current = current.slice(0, RICH_DIGEST_LIMIT);
+  }
+  if (current) parts.push(current);
+  return parts;
+}
+__name(buildRichDigest, "buildRichDigest");
+
 // src/services/scan_job.ts
 var SCAN_JOB_KEY = "scan:job";
 var JOB_TTL_SECONDS = 2 * 86400;
@@ -6235,6 +6358,22 @@ function isActive(job, now = Date.now()) {
   return !!job && job.phase !== "done" && now - job.createdAt < 6 * 3600 * 1e3;
 }
 __name(isActive, "isActive");
+function jobFeedbackTag(job) {
+  return job.feedbackTag || dayTag();
+}
+__name(jobFeedbackTag, "jobFeedbackTag");
+function feedbackRecords(papers) {
+  return papers.map((p) => ({
+    code: shortCode(p.id),
+    id: p.id,
+    title: p.title,
+    score: p.score ?? 0,
+    decision: p.decision ?? "unknown",
+    matchedGroups: p.matchedGroups || [],
+    url: p.url
+  }));
+}
+__name(feedbackRecords, "feedbackRecords");
 function planSteps(chunks, categories, fromDate, toDate, opts) {
   const steps = [];
   const n = chunks.length;
@@ -6289,6 +6428,7 @@ async function startScanJob(env, kind, opts = {}) {
     maxPapers: Math.max(1, Math.min(opts.maxPapers ?? SCHEDULED_MAX_PAPERS, MAX_PAPERS_PER_RUN)),
     createdAt: now,
     updatedAt: now,
+    feedbackTag: dayTag(new Date(now)),
     phase: "fetch",
     steps,
     next: 0,
@@ -6432,6 +6572,7 @@ async function runScanSteps(env, logger, budget, deps = {}) {
         lock(12e4);
         await save();
         const batch = remaining.slice(0, room);
+        const batchDelivered = [];
         const already = await batchIsPaperSent(env, batch.map((id) => job.accepted.find((p) => p.id === id) ?? id));
         for (const id of batch) {
           if (already.get(id)) {
@@ -6446,15 +6587,24 @@ async function runScanSteps(env, logger, budget, deps = {}) {
           subrequests--;
           result.sends++;
           try {
-            const r = await sendPaperToChats(env, paper, logger, job.target);
-            if (r.sent > 0) await markPaperSent(env, paper);
-            else job.failed++;
+            const r = await sendPaperToChats(env, paper, logger, job.target, { feedbackTag: jobFeedbackTag(job) });
+            if (r.sent > 0) {
+              await markPaperSent(env, paper);
+              batchDelivered.push(paper);
+            } else job.failed++;
           } catch (e) {
             job.failed++;
             job.errors.push(`Failed to send "${paper.title.slice(0, 60)}": ${e}`);
           }
           job.sent.push(id);
           await nap(SEND_GAP_MS);
+        }
+        if (batchDelivered.length) {
+          try {
+            await saveFeedbackMap(env, jobFeedbackTag(job), feedbackRecords(batchDelivered));
+          } catch (e) {
+            logger.warn(`scan job: could not save feedback map for batch: ${e}`);
+          }
         }
         job.tries = 0;
         await save();
@@ -6579,19 +6729,7 @@ async function finalize(env, job, logger, opts, save) {
   const delivered = job.accepted.filter((p) => job.sent.includes(p.id));
   const deliveredCount = delivered.length;
   if (delivered.length) {
-    await saveFeedbackMap(
-      env,
-      dayTag(),
-      delivered.map((p) => ({
-        code: shortCode(p.id),
-        id: p.id,
-        title: p.title,
-        score: p.score ?? 0,
-        decision: p.decision ?? "unknown",
-        matchedGroups: p.matchedGroups || [],
-        url: p.url
-      }))
-    );
+    await saveFeedbackMap(env, jobFeedbackTag(job), feedbackRecords(delivered));
   }
   const statuses = Object.entries(job.perSource).map(([source, s]) => ({
     source,
@@ -6654,9 +6792,43 @@ async function finalize(env, job, logger, opts, save) {
           subtitle: `${deliveredCount} paper${deliveredCount === 1 ? "" : "s"} delivered - checked ${job.found}, matched ${job.accepted.length}`,
           venues: Object.entries(venues).sort((a, b) => b[1] - a[1])
         });
-        sent = (await sendTelegramPhoto(env.TELEGRAM_BOT_TOKEN, job.reportChatId, png, text)).ok;
+        const caption = `\u{1F4CA} Where this run's papers came from \u2014 checked ${job.found} \u2192 matched ${job.accepted.length} \u2192 <b>${deliveredCount} delivered</b>.` + (runsKept > 0 ? ` <i>Run ${runsKept} of the last ${STATS_KEEP_RUNS} kept \u2014 /stats shows all of them.</i>` : "");
+        await sendTelegramPhoto(env.TELEGRAM_BOT_TOKEN, job.reportChatId, png, caption, { silent: true });
       } catch (e) {
-        logger.warn(`scan job: histogram failed, sending text report: ${e}`);
+        logger.warn(`scan job: histogram failed (digest still goes): ${e}`);
+      }
+      const notes = [];
+      if (opts.stoppedEarly) notes.push("\u26A0\uFE0F The scan stopped early; these papers were delivered before it stopped.");
+      if (job.newCount > job.queue.length) notes.push(`${job.newCount - job.queue.length} more will come with the next delivery (papers per delivery: ${job.maxPapers}).`);
+      if (job.errors.length) notes.push(`Problems: ${job.errors.slice(0, 3).join("; ")}${job.errors.length > 3 ? `; \u2026and ${job.errors.length - 3} more` : ""}`);
+      const parts = buildRichDigest({
+        date: new Date(job.createdAt).toISOString().slice(0, 10),
+        checked: job.found,
+        matched: job.accepted.length,
+        notSentBefore: job.newCount,
+        papers: delivered,
+        notes
+      });
+      let partsSent = 0;
+      for (let i = 0; i < parts.length; i++) {
+        const r = await sendTelegramRichMessage(env.TELEGRAM_BOT_TOKEN, job.reportChatId, parts[i], logger, {
+          silent: i < parts.length - 1
+        });
+        if (!r.ok) {
+          logger.warn(`scan job: rich digest part ${i + 1}/${parts.length} failed: ${r.description}`);
+          break;
+        }
+        partsSent++;
+      }
+      sent = partsSent === parts.length;
+      if (!sent && partsSent > 0) {
+        const r = await sendTelegramMessage(
+          env.TELEGRAM_BOT_TOKEN,
+          job.reportChatId,
+          `\u26A0\uFE0F The digest above is incomplete (${partsSent} of ${parts.length} parts). All ${deliveredCount} papers were still delivered as individual posts.`,
+          logger
+        );
+        sent = !!r?.ok;
       }
     }
     if (!sent) {

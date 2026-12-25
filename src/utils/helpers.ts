@@ -16,6 +16,49 @@ import {
   } from "../../config/keywords";
 
 /**
+ * Decode HTML/XML entities (&amp; &lt; &quot; &#39; &#x27; &nbsp; …).
+ * &amp; is decoded LAST among the named ones: decoding it first would turn
+ * "&amp;lt;" (a literal "&lt;" in the source) into "<".
+ */
+export function decodeHtmlEntities(str: string): string {
+  return str
+    .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(parseInt(dec, 10)))
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&rsquo;/g, "'")
+    .replace(/&lsquo;/g, "'")
+    .replace(/&rdquo;/g, '"')
+    .replace(/&ldquo;/g, '"')
+    .replace(/&ndash;/g, "\u2013")
+    .replace(/&mdash;/g, "\u2014")
+    .replace(/&bull;/g, "\u2022")
+    .replace(/&hellip;/g, "\u2026")
+    .replace(/&copy;/g, "\u00a9")
+    .replace(/&reg;/g, "\u00ae")
+    .replace(/&trade;/g, "\u2122")
+    .replace(/&amp;/g, "&");
+}
+
+/**
+ * Plain text from a source field that may carry markup: Crossref titles and
+ * venue names arrive with <i>, <mml:math>, &amp; and friends still in them.
+ * Decode (twice, for double-encoded records), strip tag-like markup, decode
+ * once more for entities the tags were hiding, collapse whitespace.
+ * Only tag-shaped "<...>" is stripped, so a real "a < b" survives.
+ */
+export function cleanMarkupText(text: string | undefined | null): string {
+  if (!text) return "";
+  let out = decodeHtmlEntities(decodeHtmlEntities(text));
+  out = out.replace(/<\/?[a-zA-Z][^>]*>/g, " ");
+  out = decodeHtmlEntities(out);
+  return out.replace(/\s+/g, " ").trim();
+}
+
+/**
  * Generate a normalized title for deduplication
  * Lowercase, remove punctuation, extra spaces
  */

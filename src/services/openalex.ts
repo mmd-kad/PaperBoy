@@ -84,7 +84,7 @@ function parseOpenAlexWork(work: OpenAlexWork): Paper | null {
     url,
     abstract,
     publishedAt: work.publication_date,
-    authors: work.authorships.map(a => a.author.display_name),
+    authors: (work.authorships || []).map(a => (a?.author?.display_name || "").trim()).filter(Boolean),
     doi: work.doi || undefined,
     journal: journalName,
     journalUrl,
