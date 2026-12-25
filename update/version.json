@@ -1,15 +1,14 @@
 {
-  "version": "1.7.0",
+  "version": "1.7.1",
   "released": "2026-12-25",
   "notes": [
-    "📰 Read now is now ONE message with page buttons instead of a message per chapter: it opens on the title, abstract and contents, and **◀ Prev / Next ▶** plus **📑 Contents** (tap a chapter to jump to it) swap the same message's contents. No more flooding the chat with eight messages, and no index message — its jump links could never work in a private chat anyway (\"Bot application not found\": Telegram only allows message links in channels and groups).",
-    "Removed the extra \"📖 Show more\" layer on chapters: Telegram collapses long rich messages itself, and the two layers together made some chapters collapse and others not. Chapters now display evenly.",
-    "One honest limit of paging: you read one chapter at a time, so you cannot scroll or search the whole paper at once. The arXiv/Crossref link on the first page is still there for that."
+    "📰 Read now changed again, by request: the one-message pager is gone. The whole paper now arrives packed into as **few long rich messages** as possible (a typical paper is about three), each long enough to collapse behind Telegram's own **\"Show more\"** — the reading mode that works best, especially on desktop. Chapters, figures, tables and references flow in order; the first message sounds, the rest arrive silently. No page buttons to press, and nothing to conflict over when several people read the same paper: everyone who taps 📰 (you or an allowed user) gets their own copy in their own chat.",
+    "Buttons on a reading copy from the previous version now just say to tap 📰 on the paper again."
   ],
   "bundle": "update/bundle.json",
-  "sha256": "4e80aeb6cec074951873c071488ba64ed3392e31a2541fa6aa41a0699c48b0b3",
+  "sha256": "80c791e819bfe2181a25d582d15f2a59650302ead6e892b7dcb621f71f1efa6c",
   "worker": "update/worker.js",
-  "worker_sha256": "9f37af92da05c85abbb47d5d2c1b456598f8ce56aa41da6836743b299df0a660",
+  "worker_sha256": "f496771eac6963233835d189b2576be64d4cefd9b17abcb728826adcfa4326db",
   "main_module": "worker.js",
   "compatibility_date": "2024-11-01",
   "compatibility_flags": []

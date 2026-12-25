@@ -182,17 +182,21 @@ describe("buildReadNow source selection", () => {
     expect(r.parts.map(p => p.markdown).join("\n")).toContain("[open-access PDF](https://example.org/oa.pdf)");
   });
 
-  it("long paper chunks under the rich limit", async () => {
+  it("long paper packs into few long parts under the rich limit", async () => {
     const big = `<article>${Array.from({ length: 40 }, (_, i) =>
       `<section><h2>Section ${i}</h2><p>${"word ".repeat(400)}</p></section>`).join("")}</article>`;
     mockFetch(url => url.includes("arxiv.org/html/") ? { body: big } : null);
     const r = await buildReadNow(fakeEnv(), paper, logger);
-    // Chapter-by-chapter: front matter + one part per section.
-    expect(r.parts.length).toBeGreaterThan(10);
+    // Continuous packing (v1.7.1): as FEW long parts as the limit allows,
+    // not one per section — long parts collapse behind "Show more".
+    expect(r.parts.length).toBeGreaterThanOrEqual(2);
+    expect(r.parts.length).toBeLessThan(10);
     for (const p of r.parts) expect(p.markdown.length).toBeLessThanOrEqual(RICH_MESSAGE_LIMIT);
+    for (const p of r.parts.slice(0, -1)) expect(p.markdown.length).toBeGreaterThan(15000);
     expect(r.parts[0].markdown).toContain("## Contents");
-    expect(r.parts[1].markdown).toContain("## Section 0");
-    expect(r.parts[2].markdown).toContain("## Section 1");
+    const all = r.parts.map(p => p.markdown).join("\n");
+    expect(all).toContain("## Section 0");
+    expect(all).toContain("## Section 39");
   });
 
   it("CPU guard: declared Content-Length over cap degrades without downloading", async () => {
@@ -292,6 +296,10 @@ describe("object/embed figures (arXiv SVG)", () => {
     await env.PAPER_KV.put("fulltext:arxiv:1", JSON.stringify({
       parts: [{ title: "Front matter", markdown: "a" }, { title: "1 Intro", markdown: "b" }],
       source: "arxiv-html", v: 7 }));
+    expect(await peekCachedReadNow(env, "arxiv:1")).toBeNull(); // v7 pager pages regenerate
+    await env.PAPER_KV.put("fulltext:arxiv:1", JSON.stringify({
+      parts: [{ title: "Front matter", markdown: "a" }, { title: "T (continued)", markdown: "b" }],
+      source: "arxiv-html", v: 8 }));
     expect((await peekCachedReadNow(env, "arxiv:1"))?.parts).toHaveLength(2);
   });
 });
@@ -339,8 +347,8 @@ describe("tables in rich reading", () => {
   });
 });
 
-describe("chapter-by-chapter parts (v1.6.8)", () => {
-  it("front matter, then one part per chapter, references last", async () => {
+describe("continuous long parts (v1.7.1)", () => {
+  it("front matter and chapters flow into few long parts, references included", async () => {
     const html = `<article>
     <div class="ltx_abstract"><h6>Abstract</h6><p>We study things here.</p></div>
     <section><h2>1 Intro</h2><p>Intro body.</p><h3>1.1 Background</h3><p>Sub body.</p></section>
@@ -348,28 +356,27 @@ describe("chapter-by-chapter parts (v1.6.8)", () => {
     <section><h2>Appendix A</h2><p>Appendix body.</p></section>
     <section class="ltx_bibliography"><h2>References</h2><ul><li class="ltx_bibitem">[1] Someone, 2020.</li></ul></section>
     </article>`;
-    const { buildChapterParts } = await import("../src/services/fulltext");
-    const parts = buildChapterParts(
+    const { buildReadParts } = await import("../src/services/fulltext");
+    const parts = buildReadParts(
       { title: "T", url: "https://arxiv.org/abs/1", authors: ["Jane Lee"], arxivId: "1" },
       convertFullText(html, "https://arxiv.org/html/"),
       "note");
-    expect(parts).toHaveLength(5);
-    expect(parts[0].markdown).toContain("# 📰 [T]");
-    expect(parts[0].markdown).toContain("## Abstract");
-    expect(parts[0].markdown).toContain("We study things here.");
-    expect(parts[0].markdown).toContain("## Contents");
-    expect(parts[0].markdown).not.toContain("Intro body.");
-    expect(parts[1].markdown).toContain("## 1 Intro");
-    expect(parts[1].markdown).toContain("### 1\\.1 Background"); // subsections stay in their chapter
-    expect(parts[2].markdown).toContain("## 2 Methods");
-    expect(parts[3].markdown).toContain("## Appendix A");
-    expect(parts[4].markdown).toContain("## References");
-    expect(parts[4].markdown).toContain("Someone, 2020.");
-    // Titles for the pager contents; no <details> show-more wrapper (v1.7.0:
-    // Telegram collapses long rich messages itself, unevenly with ours).
-    expect(parts.map(p => p.title)).toEqual(
-      ["Front matter", "1 Intro", "2 Methods", "Appendix A", "References"]);
-    for (const part of parts) expect(part.markdown).not.toContain("<details>");
+    // A short paper is ONE long-flow message, not a message per chapter.
+    expect(parts).toHaveLength(1);
+    const md = parts[0].markdown;
+    expect(md).toContain("# 📰 [T]");
+    expect(md).toContain("## Abstract");
+    expect(md).toContain("We study things here.");
+    expect(md).toContain("## Contents");
+    expect(md).toContain("## 1 Intro");
+    expect(md).toContain("Intro body.");
+    expect(md).toContain("### 1\\.1 Background");
+    expect(md).toContain("## 2 Methods");
+    expect(md).toContain("## Appendix A");
+    expect(md).toContain("## References");
+    expect(md).toContain("Someone, 2020.");
+    expect(parts[0].title).toBe("Front matter");
+    expect(md).not.toContain("<details>"); // no show-more layer of our own
   });
 
   it("Table IV shape: 9 columns, two-row header merges, real pipe table", () => {
@@ -390,27 +397,31 @@ describe("chapter-by-chapter parts (v1.6.8)", () => {
     expect(md).not.toContain("**Training samples:**");
   });
 
-  it("a long chapter sub-splits with (continued), never over the limit", async () => {
+  it("a long paper packs near the limit, continued parts headed, never over", async () => {
     const para = "word ".repeat(300);
     const html = `<article><section><h2>1 Big Chapter</h2>${
       Array.from({ length: 60 }, (_, i) => `<p>Para${i} ${para}</p>`).join("")
     }</section><section><h2>2 Small</h2><p>tiny</p></section></article>`;
-    const { buildChapterParts } = await import("../src/services/fulltext");
+    const { buildReadParts } = await import("../src/services/fulltext");
     const { utf8Bytes } = await import("../src/services/digest");
-    const parts = buildChapterParts(
+    const parts = buildReadParts(
       { title: "T", abstract: "Abs." },
       convertFullText(html, "https://arxiv.org/html/"), "note");
-    expect(parts.length).toBeGreaterThan(3);
+    expect(parts.length).toBeGreaterThanOrEqual(3);
+    expect(parts.length).toBeLessThan(6); // packed, not per-chapter
     for (const p of parts) expect(utf8Bytes(p.markdown)).toBeLessThanOrEqual(RICH_MESSAGE_LIMIT);
-    expect(parts[1].markdown).toContain("## 1 Big Chapter");
-    expect(parts[2].markdown).toContain("1 Big Chapter (continued)");
+    for (const p of parts.slice(0, -1)) expect(utf8Bytes(p.markdown)).toBeGreaterThan(20000);
+    expect(parts[0].markdown).toContain("## 1 Big Chapter");
+    expect(parts[1].markdown).toContain("T (continued)");
     expect(parts[parts.length - 1].markdown).toContain("## 2 Small");
+    expect(parts.map(p => p.title)).toEqual(
+      parts.map((_, i) => i === 0 ? "Front matter" : "T (continued)"));
   });
 
   it("no top-level sections: single chunked flow, nothing lost", async () => {
     const html = `<article><p>Only paragraphs.</p><p>More text.</p><p>Even more.</p></article>`;
-    const { buildChapterParts } = await import("../src/services/fulltext");
-    const parts = buildChapterParts(
+    const { buildReadParts } = await import("../src/services/fulltext");
+    const parts = buildReadParts(
       { title: "T", abstract: "Abs." },
       convertFullText(html, "https://arxiv.org/html/"), "note");
     expect(parts).toHaveLength(1);

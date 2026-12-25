@@ -4,7 +4,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { buildRichPaper, escapeMarkdown, markdownUrl, RICH_MESSAGE_LIMIT, RichPaper, utf8Bytes, validateRichMarkdown, simplifyRichMarkdown, richToClassicChunks } from "../src/services/digest";
 import { startScanJob, runScanSteps, loadJob, CRON_BUDGET, jobFeedbackTag } from "../src/services/scan_job";
-import { paperKeyboard, formatSavedList, handleTelegramUpdate, telegramMessageLink } from "../src/handlers/telegram";
+import { paperKeyboard, formatSavedList, handleTelegramUpdate } from "../src/handlers/telegram";
 import {
   saveFeedbackMap, getFeedbackRecord, feedbackRecordForPaper,
   getBookmarks, toggleBookmark, clearBookmarks, dayTag, shortCode,
@@ -222,12 +222,10 @@ describe("bookmarks storage", () => {
 let tg: { method: string; body: any }[];
 let richOk = true;
 let richFailures = 0; // reject this many sendRichMessage calls, then accept
-let richEditFailures = 0; // reject this many rich editMessageText calls
 beforeEach(() => {
   tg = [];
   richOk = true;
   richFailures = 0;
-  richEditFailures = 0;
   vi.stubGlobal("fetch", async (url: string, init?: any) => {
     const u = String(url);
     if (!u.includes("api.telegram.org")) throw new Error(`unexpected network call: ${u}`);
@@ -240,7 +238,6 @@ beforeEach(() => {
     tg.push({ method, body });
     let ok = method !== "sendRichMessage" || richOk;
     if (method === "sendRichMessage" && richFailures > 0) { richFailures--; ok = false; }
-    if (method === "editMessageText" && body.rich_message && richEditFailures > 0) { richEditFailures--; ok = false; }
     return new Response(JSON.stringify(ok
       ? { ok: true, result: method === "getMe"
           ? { id: 1, username: "paperboy_bot" }
@@ -277,16 +274,6 @@ async function seedRecord(env: any, overrides: any = {}) {
   await saveFeedbackMap(env, tag, [feedbackRecordForPaper(paper)]);
   return { tag, code: shortCode(paper.id), paper };
 }
-
-describe("telegramMessageLink", () => {
-  it("channel/supergroup links only; private chats have no message links", () => {
-    expect(telegramMessageLink(-1001234567, 89)).toBe("https://t.me/c/1234567/89");
-    // t.me/<bot>/<id> reads as a mini-app link ("Bot application not found").
-    expect(telegramMessageLink(42, 89)).toBeUndefined();
-    expect(telegramMessageLink(-1001234567, undefined)).toBeUndefined();
-    expect(telegramMessageLink(undefined, 89)).toBeUndefined();
-  });
-});
 
 describe("➕ menu callbacks", () => {
   it("➕ expands, ☆ saves, ⭐ unsaves, ➖ collapses", async () => {
@@ -353,7 +340,7 @@ describe("➕ menu callbacks", () => {
 
   async function seedCachedParts(env: any) {
     await env.PAPER_KV.put("fulltext:doi:10.1/x", JSON.stringify({
-      v: 7, source: "arxiv-html",
+      v: 8, source: "arxiv-html",
       parts: [
         { title: "Front matter", markdown: "# 📰 [Wideband Metasurface Antenna](https://example.org/x)\n\n## Abstract\n\nThe full abstract text." },
         { title: "1 Intro", markdown: "## 1 Intro\n\n![Fig 1](https://arxiv.org/html/x/fig1.svg)\n\n| A | B |\n|---|---|\n| 1 | 2 |" },
@@ -362,112 +349,67 @@ describe("➕ menu callbacks", () => {
     }));
   }
 
-  it("📰 pager: one message, page buttons, next/contents/chapter/back edit it", async () => {
+  it("📰 sends every part in order, first sounds, rest silent, no buttons/index", async () => {
     const env = await owner();
     const { tag, code } = await seedRecord(env);
     await seedCachedParts(env);
     await handleTelegramUpdate(env, cb(`f|r|${tag}|${code}`), logger, noScan);
     const rich = tg.filter(c => c.method === "sendRichMessage");
-    expect(rich).toHaveLength(1); // ONE message, not one per chapter
+    expect(rich).toHaveLength(3); // all parts, sequentially
     expect(rich[0].body.rich_message.markdown).toContain("The full abstract text.");
-    expect(rich[0].body.rich_message.markdown).toContain("Part 1 of 3 — Front matter");
-    expect(rich[0].body.rich_message.markdown).not.toContain("<details>");
-    const kb = rich[0].body.reply_markup.inline_keyboard;
-    expect(kb[0].map((b: any) => b.text)).toEqual(["1/3", "Next ▶"]); // no Prev on first page
-    expect(kb[0][1].callback_data).toBe(`pg|${tag}|${code}|1`);
-    expect(kb[1][0].text).toBe("📑 Contents");
-    expect(tg.some(c => String(c.body.text || "").includes("split into"))).toBe(false); // no index message
-
-    // Next -> page 2 edited into the SAME message; SVG demoted, table kept.
-    tg = [];
-    await handleTelegramUpdate(env, cb(`pg|${tag}|${code}|1`), logger, noScan);
-    let edit = tg.find(c => c.method === "editMessageText")!;
-    expect(edit.body.message_id).toBe(9);
-    expect(edit.body.rich_message.markdown).toContain("## 1 Intro");
-    expect(edit.body.rich_message.markdown).toContain("[🖼 Fig 1](https://arxiv.org/html/x/fig1.svg)");
-    expect(edit.body.rich_message.markdown).toContain("| A | B |");
-    expect(edit.body.rich_message.markdown).toContain("Part 2 of 3 — 1 Intro");
-    expect(edit.body.reply_markup.inline_keyboard[0].map((b: any) => b.text))
-      .toEqual(["◀ Prev", "2/3", "Next ▶"]);
-
-    // Contents -> chapter list with one button per part + back.
-    tg = [];
-    await handleTelegramUpdate(env, cb(`pgc|${tag}|${code}|1`), logger, noScan);
-    edit = tg.find(c => c.method === "editMessageText")!;
-    expect(edit.body.rich_message.markdown).toContain("3 parts");
-    expect(edit.body.rich_message.markdown).toContain("2. 1 Intro");
-    const rows = edit.body.reply_markup.inline_keyboard;
-    expect(rows).toHaveLength(4);
-    expect(rows[2][0].callback_data).toBe(`pg|${tag}|${code}|2`);
-    expect(rows[3][0].text).toBe("⬅ Back to reading");
-    expect(rows[3][0].callback_data).toBe(`pgb|${tag}|${code}|1`);
-
-    // Chapter button -> References; no Next on last page. Back -> page 2.
-    tg = [];
-    await handleTelegramUpdate(env, cb(`pg|${tag}|${code}|2`), logger, noScan);
-    edit = tg.find(c => c.method === "editMessageText")!;
-    expect(edit.body.rich_message.markdown).toContain("## References");
-    expect(edit.body.reply_markup.inline_keyboard[0].map((b: any) => b.text)).toEqual(["◀ Prev", "3/3"]);
-    tg = [];
-    await handleTelegramUpdate(env, cb(`pgb|${tag}|${code}|1`), logger, noScan);
-    expect(tg.find(c => c.method === "editMessageText")!.body.rich_message.markdown).toContain("## 1 Intro");
-
-    // Out-of-range pages clamp.
-    tg = [];
-    await handleTelegramUpdate(env, cb(`pg|${tag}|${code}|99`), logger, noScan);
-    expect(tg.find(c => c.method === "editMessageText")!.body.rich_message.markdown).toContain("Part 3 of 3");
-    tg = [];
-    await handleTelegramUpdate(env, cb(`pg|${tag}|${code}|-5`), logger, noScan);
-    expect(tg.find(c => c.method === "editMessageText")!.body.rich_message.markdown).toContain("Part 1 of 3");
+    expect(rich[0].body.disable_notification).toBeUndefined(); // first sounds
+    expect(rich[1].body.disable_notification).toBe(true); // rest silent
+    expect(rich[2].body.disable_notification).toBe(true);
+    // SVG demoted to a link, table kept, references last.
+    expect(rich[1].body.rich_message.markdown).toContain("[🖼 Fig 1](https://arxiv.org/html/x/fig1.svg)");
+    expect(rich[1].body.rich_message.markdown).toContain("| A | B |");
+    expect(rich[2].body.rich_message.markdown).toContain("## References");
+    for (const c of rich) {
+      expect(c.body.reply_markup).toBeUndefined(); // no pager buttons
+      expect(c.body.rich_message.markdown).not.toContain("<details>");
+      expect(c.body.rich_message.markdown).not.toContain("Part 1 of");
+    }
+    expect(tg.some(c => c.method === "editMessageText")).toBe(false);
+    expect(tg.some(c => String(c.body.text || "").includes("split into"))).toBe(false); // no index
   });
 
-  it("📰 pager ladder: rejected rich page retries simplified, then classic edit", async () => {
+  it("📰 ladder per part: rejected rich retries simplified, then classic chunks", async () => {
     const env = await owner();
     const { tag, code } = await seedRecord(env);
     await seedCachedParts(env);
-    richFailures = 1; // first sendRichMessage rejected
+    richFailures = 1; // first part rejected once -> simplified retry succeeds
     await handleTelegramUpdate(env, cb(`f|r|${tag}|${code}`), logger, noScan);
-    const rich = tg.filter(c => c.method === "sendRichMessage");
-    expect(rich).toHaveLength(2);
+    let rich = tg.filter(c => c.method === "sendRichMessage");
+    expect(rich).toHaveLength(4); // 3 parts + 1 retry
     expect(rich[1].body.rich_message.markdown).toContain("The full abstract text.");
-    expect(rich[1].body.reply_markup).toBeDefined(); // buttons kept
+    expect(rich[3].body.rich_message.markdown).toContain("## References"); // later parts unaffected
 
-    // Edit ladder: rich edit rejected once -> simplified rich edit succeeds.
+    // Rich rejected for a part twice -> that part as classic chunks, others rich.
     tg = [];
-    richEditFailures = 1;
-    await handleTelegramUpdate(env, cb(`pg|${tag}|${code}|1`), logger, noScan);
-    let edits = tg.filter(c => c.method === "editMessageText");
-    expect(edits).toHaveLength(2);
-    expect(edits[1].body.rich_message.markdown).toContain("## 1 Intro");
-    expect(edits[1].body.rich_message.markdown).not.toContain("| A |"); // simplified: table flattened
-
-    // Rich edit rejected twice -> classic HTML edit, buttons kept.
-    tg = [];
-    richEditFailures = 2;
-    await handleTelegramUpdate(env, cb(`pg|${tag}|${code}|2`), logger, noScan);
-    edits = tg.filter(c => c.method === "editMessageText");
-    expect(edits).toHaveLength(3);
-    expect(edits[2].body.rich_message).toBeUndefined();
-    expect(String(edits[2].body.text)).toContain("References");
-    expect(edits[2].body.reply_markup.inline_keyboard[0].map((b: any) => b.text))
-      .toEqual(["◀ Prev", "3/3"]);
+    richFailures = 2;
+    await handleTelegramUpdate(env, cb(`f|r|${tag}|${code}`), logger, noScan);
+    rich = tg.filter(c => c.method === "sendRichMessage");
+    expect(rich).toHaveLength(4); // part 1 x2 rejected, parts 2-3 rich
+    const classic = tg.filter(c => c.method === "sendMessage");
+    expect(classic.length).toBeGreaterThanOrEqual(1);
+    expect(String(classic[0].body.text)).toContain("Wideband Metasurface Antenna");
+    expect(rich[3].body.rich_message.markdown).toContain("## References");
   });
 
-  it("📰 pager: cache miss refetches; stranger pager taps get silence", async () => {
+  it("old pager buttons toast the older-version note; strangers get silence", async () => {
     const env = await owner();
     const { tag, code } = await seedRecord(env);
+    for (const data of [`pg|${tag}|${code}|1`, `pgc|${tag}|${code}|0`, `pgb|${tag}|${code}|0`]) {
+      tg = [];
+      await handleTelegramUpdate(env, cb(data), logger, noScan);
+      expect(tg).toHaveLength(1);
+      expect(tg[0].method).toBe("answerCallbackQuery");
+      expect(tg[0].body.text).toContain("older version");
+      expect(tg[0].body.text).toContain("📰");
+    }
+    tg = [];
     await handleTelegramUpdate(env, cb(`pg|${tag}|${code}|0`, { from: 999, chatId: 999 }), logger, noScan);
     expect(tg).toHaveLength(0);
-    // No cached parts: owner pager tap rebuilds. Strip DOI/arXiv so the
-    // rebuild is the abstract path with no external network in the mock.
-    const tag2 = dayTag();
-    const bare = { code: shortCode("bare-1"), id: "bare-1", title: "Bare Paper", score: 5,
-      decision: "accept", matchedGroups: [], url: "https://example.org/bare",
-      abstract: "Bare abstract." };
-    await saveFeedbackMap(env, tag2, [bare as any]);
-    await handleTelegramUpdate(env, cb(`pg|${tag2}|${bare.code}|0`), logger, noScan);
-    const edit = tg.find(c => c.method === "editMessageText")!;
-    expect(edit.body.rich_message.markdown).toContain("Bare abstract.");
   });
 
   it("old records without abstract still read-now and bookmark gracefully", async () => {

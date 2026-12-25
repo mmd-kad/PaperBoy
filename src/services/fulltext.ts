@@ -668,21 +668,17 @@ async function europePmcFullText(doi: string): Promise<{ xml: string; pmcid: str
   return "tooLarge" in fetched ? { tooLarge: true, pmcid } : { xml: fetched.text, pmcid };
 }
 
-function plainHeading(block: string): string {
-  return block.replace(/^#{1,6}\s+/, "").replace(/\\(.)/g, "$1").replace(/[*`]/g, "").trim();
-}
-
 /**
- * Chapter-by-chapter assembly (v1.6.8, user design): part 1 is the front
- * matter — title/authors/venue/links, abstract, table of contents — then
- * each top-level section (chapter, with its subsections, figures and
- * tables) is its own rich message, references/appendices last as their own
- * parts. A chapter over the size limit sub-splits at block boundaries with
- * a "(continued)" heading. Small chapters stay separate (that is the
- * point); only unheaded material before the first section joins part 1.
- * A paper with no top-level sections falls back to one chunked flow.
+ * Continuous assembly (v1.7.1, user design): front matter (title/authors/
+ * venue/links, abstract, table of contents) and the whole body — chapters,
+ * figures, tables, references — flow together and are packed into as FEW
+ * long rich messages as the size limit allows (~31k bytes each). Long
+ * messages collapse behind Telegram's native "Show more", which is the
+ * reading mode the user wants; the v1.7.0 one-message pager made pages too
+ * short to collapse, and per-chapter messages (v1.6.8) flooded the chat.
+ * Chapter headings stay in the flow, so the paper reads top to bottom.
  */
-export function buildChapterParts(
+export function buildReadParts(
   paper: RichPaper, converted: ConvertedPaper, sourceNote: string
 ): ReadPart[] {
   const enriched: RichPaper = {
@@ -727,40 +723,15 @@ export function buildChapterParts(
     front.push("## Contents", toc);
   }
 
-  // Split body at top-level (##) headings.
-  const chapters: Array<{ title: string; blocks: string[] }> = [];
-  const preface: string[] = [];
-  for (const block of body) {
-    if (/^##\s+/.test(block)) {
-      chapters.push({ title: plainHeading(block), blocks: [block] });
-    } else if (chapters.length) {
-      chapters[chapters.length - 1].blocks.push(block);
-    } else {
-      preface.push(block);
-    }
-  }
-  if (!chapters.length) {
-    return chunkRichBlocks([...front, ...body], enriched.title)
-      .map((markdown, i) => ({ title: i === 0 ? "Front matter" : `${enriched.title} (continued)`, markdown }));
-  }
-  // Pager pages (v1.7.0): one part per chapter, shown one at a time in a
-  // single message. No <details> wrapper — Telegram collapses long rich
-  // messages itself, and our extra layer made "Show more" uneven.
-  const parts: ReadPart[] = chunkRichBlocks([...front, ...preface], enriched.title)
-    .map((markdown, i) => ({ title: i === 0 ? "Front matter" : "Front matter (continued)", markdown }));
-  for (const chapter of chapters) {
-    const title = chapter.title || enriched.title;
-    const chunks = chunkRichBlocks(chapter.blocks, title);
-    chunks.forEach((chunk, i) => {
-      const label = i === 0 ? title : `${title} (continued)`;
-      parts.push({ title: label, markdown: chunk });
-    });
-  }
-  return parts;
+  return chunkRichBlocks([...front, ...body], enriched.title)
+    .map((markdown, i) => ({
+      title: i === 0 ? "Front matter" : `${enriched.title} (continued)`,
+      markdown,
+    }));
 }
 
 function assemble(paper: RichPaper, converted: ConvertedPaper, sourceNote: string): { parts: ReadPart[] } {
-  return { parts: buildChapterParts(paper, converted, sourceNote) };
+  return { parts: buildReadParts(paper, converted, sourceNote) };
 }
 
 /** Cached read-now result for a paper, if a previous tap already fetched it. */
@@ -770,9 +741,9 @@ export async function peekCachedReadNow(env: Env, paperId?: string): Promise<Rea
     const cached = await env.PAPER_KV.get(CACHE_PREFIX + paperId);
     if (!cached) return null;
     const parsed = JSON.parse(cached);
-    // Older entries carry the <details> show-more wrapper (and older still
-    // are untitled byte-packed parts / math markers) — regenerate.
-    if (parsed.v !== 7) return null;
+    // Older entries are pager pages / chapter parts / show-more wrappers —
+    // regenerate as continuous long parts (v1.7.1).
+    if (parsed.v !== 8) return null;
     return Array.isArray(parsed.parts) && parsed.parts.length ? parsed as ReadNowResult : null;
   } catch {
     return null;
@@ -789,7 +760,7 @@ export async function buildReadNow(env: Env, paper: RichPaper & { id?: string },
   if (cached) return cached;
 
   const finish = async (result: ReadNowResult): Promise<ReadNowResult> => {
-    result = { ...result, v: 7 };
+    result = { ...result, v: 8 };
     if (cacheKey && result.source !== "abstract") {
       try {
         const value = JSON.stringify(result);

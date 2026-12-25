@@ -5,6 +5,11 @@ the owner is told an update is available. Keep them short and in plain English.
 Bullets under a "### Manual wrangler steps" heading are shown as a manual step
 (an update never changes your wrangler.toml).
 
+## 1.7.1 — 2026-12-25
+
+- 📰 Read now changed again, by request: the one-message pager is gone. The whole paper now arrives packed into as **few long rich messages** as possible (a typical paper is about three), each long enough to collapse behind Telegram's own **"Show more"** — the reading mode that works best, especially on desktop. Chapters, figures, tables and references flow in order; the first message sounds, the rest arrive silently. No page buttons to press, and nothing to conflict over when several people read the same paper: everyone who taps 📰 (you or an allowed user) gets their own copy in their own chat.
+- Buttons on a reading copy from the previous version now just say to tap 📰 on the paper again.
+
 ## 1.7.0 — 2026-12-25
 
 - 📰 Read now is now ONE message with page buttons instead of a message per chapter: it opens on the title, abstract and contents, and **◀ Prev / Next ▶** plus **📑 Contents** (tap a chapter to jump to it) swap the same message's contents. No more flooding the chat with eight messages, and no index message — its jump links could never work in a private chat anyway ("Bot application not found": Telegram only allows message links in channels and groups).

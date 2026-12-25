@@ -917,53 +917,6 @@ async function downloadTelegramFileText(token, fileId) {
   }
 }
 __name(downloadTelegramFileText, "downloadTelegramFileText");
-async function editTelegramRichMessage(token, chatId, messageId, markdown, logger, replyMarkup) {
-  const body = { chat_id: chatId, message_id: messageId, rich_message: { markdown } };
-  if (replyMarkup) body.reply_markup = replyMarkup;
-  try {
-    const response = await fetch(`${TELEGRAM_API_BASE}${token}/editMessageText`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body)
-    });
-    const result = await response.json().catch(() => null);
-    if (result?.ok || String(result?.description || "").includes("not modified")) return { ok: true };
-    if (result?.parameters?.retry_after) {
-      logger.warn(`Rate limited, waiting ${result.parameters.retry_after}s`);
-      await sleep(result.parameters.retry_after * 1e3);
-      return editTelegramRichMessage(token, chatId, messageId, markdown, logger, replyMarkup);
-    }
-    return { ok: false, description: String(result?.description || `HTTP ${response.status}`).slice(0, 200) };
-  } catch (e) {
-    logger.error(`editMessageText (rich) error: ${e}`);
-    return { ok: false, description: "network error" };
-  }
-}
-__name(editTelegramRichMessage, "editTelegramRichMessage");
-async function editTelegramMessage(token, chatId, messageId, html, logger, replyMarkup) {
-  const body = {
-    chat_id: chatId,
-    message_id: messageId,
-    text: html,
-    parse_mode: "HTML",
-    link_preview_options: { is_disabled: true }
-  };
-  if (replyMarkup) body.reply_markup = replyMarkup;
-  try {
-    const response = await fetch(`${TELEGRAM_API_BASE}${token}/editMessageText`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body)
-    });
-    const result = await response.json().catch(() => null);
-    if (result?.ok || String(result?.description || "").includes("not modified")) return { ok: true };
-    return { ok: false, description: String(result?.description || `HTTP ${response.status}`).slice(0, 200) };
-  } catch (e) {
-    logger.error(`editMessageText error: ${e}`);
-    return { ok: false, description: "network error" };
-  }
-}
-__name(editTelegramMessage, "editTelegramMessage");
 
 // src/brand.ts
 var BOT_NAME = "Paperboy";
@@ -971,7 +924,7 @@ var BOT_NAME = "Paperboy";
 // package.json
 var package_default = {
   name: "paperboy",
-  version: "1.7.0",
+  version: "1.7.1",
   description: "Self-hosted Telegram paper digest: fetches new papers, filters them with an editable relevance taxonomy, sends the relevant ones to your chat or channel. Runs on Cloudflare Workers (free plan).",
   main: "src/index.ts",
   scripts: {
@@ -3520,11 +3473,7 @@ async function europePmcFullText(doi) {
   return "tooLarge" in fetched ? { tooLarge: true, pmcid } : { xml: fetched.text, pmcid };
 }
 __name(europePmcFullText, "europePmcFullText");
-function plainHeading(block) {
-  return block.replace(/^#{1,6}\s+/, "").replace(/\\(.)/g, "$1").replace(/[*`]/g, "").trim();
-}
-__name(plainHeading, "plainHeading");
-function buildChapterParts(paper, converted, sourceNote) {
+function buildReadParts(paper, converted, sourceNote) {
   const enriched = {
     ...paper,
     abstract: paper.abstract || converted.abstract
@@ -3563,34 +3512,14 @@ function buildChapterParts(paper, converted, sourceNote) {
     const toc = converted.toc.slice(0, 60).map((t) => `${"  ".repeat(Math.max(0, t.level - 2))}- ${escapeMarkdown(t.text)}`).join("\n");
     front.push("## Contents", toc);
   }
-  const chapters = [];
-  const preface = [];
-  for (const block of body) {
-    if (/^##\s+/.test(block)) {
-      chapters.push({ title: plainHeading(block), blocks: [block] });
-    } else if (chapters.length) {
-      chapters[chapters.length - 1].blocks.push(block);
-    } else {
-      preface.push(block);
-    }
-  }
-  if (!chapters.length) {
-    return chunkRichBlocks([...front, ...body], enriched.title).map((markdown, i) => ({ title: i === 0 ? "Front matter" : `${enriched.title} (continued)`, markdown }));
-  }
-  const parts = chunkRichBlocks([...front, ...preface], enriched.title).map((markdown, i) => ({ title: i === 0 ? "Front matter" : "Front matter (continued)", markdown }));
-  for (const chapter of chapters) {
-    const title = chapter.title || enriched.title;
-    const chunks = chunkRichBlocks(chapter.blocks, title);
-    chunks.forEach((chunk2, i) => {
-      const label = i === 0 ? title : `${title} (continued)`;
-      parts.push({ title: label, markdown: chunk2 });
-    });
-  }
-  return parts;
+  return chunkRichBlocks([...front, ...body], enriched.title).map((markdown, i) => ({
+    title: i === 0 ? "Front matter" : `${enriched.title} (continued)`,
+    markdown
+  }));
 }
-__name(buildChapterParts, "buildChapterParts");
+__name(buildReadParts, "buildReadParts");
 function assemble(paper, converted, sourceNote) {
-  return { parts: buildChapterParts(paper, converted, sourceNote) };
+  return { parts: buildReadParts(paper, converted, sourceNote) };
 }
 __name(assemble, "assemble");
 async function peekCachedReadNow(env, paperId) {
@@ -3599,7 +3528,7 @@ async function peekCachedReadNow(env, paperId) {
     const cached = await env.PAPER_KV.get(CACHE_PREFIX + paperId);
     if (!cached) return null;
     const parsed = JSON.parse(cached);
-    if (parsed.v !== 7) return null;
+    if (parsed.v !== 8) return null;
     return Array.isArray(parsed.parts) && parsed.parts.length ? parsed : null;
   } catch {
     return null;
@@ -3611,7 +3540,7 @@ async function buildReadNow(env, paper, logger) {
   const cached = await peekCachedReadNow(env, paper.id);
   if (cached) return cached;
   const finish = /* @__PURE__ */ __name(async (result) => {
-    result = { ...result, v: 7 };
+    result = { ...result, v: 8 };
     if (cacheKey && result.source !== "abstract") {
       try {
         const value = JSON.stringify(result);
@@ -6370,124 +6299,58 @@ function readTarget(query) {
   return { chatId: fromChannel || !chat?.id ? query.from.id : chat.id, fromChannel };
 }
 __name(readTarget, "readTarget");
-function pagerKeyboard(tag, code, page2, total) {
-  const row = [];
-  if (page2 > 0) row.push({ text: "\u25C0 Prev", callback_data: `pg|${tag}|${code}|${page2 - 1}` });
-  row.push({ text: `${page2 + 1}/${total}`, callback_data: `pgc|${tag}|${code}|${page2}` });
-  if (page2 < total - 1) row.push({ text: "Next \u25B6", callback_data: `pg|${tag}|${code}|${page2 + 1}` });
-  return { inline_keyboard: [row, [{ text: "\u{1F4D1} Contents", callback_data: `pgc|${tag}|${code}|${page2}` }]] };
-}
-__name(pagerKeyboard, "pagerKeyboard");
-function contentsKeyboard(parts, tag, code, current) {
-  const rows = parts.map((part, i) => [{
-    text: `${i + 1}. ${part.title.replace(/\s+/g, " ").trim().slice(0, 42)}${i === current ? " \u2022" : ""}`,
-    callback_data: `pg|${tag}|${code}|${i}`
-  }]);
-  rows.push([{ text: "\u2B05 Back to reading", callback_data: `pgb|${tag}|${code}|${current}` }]);
-  return { inline_keyboard: rows };
-}
-__name(contentsKeyboard, "contentsKeyboard");
-function pagerPageMarkdown(parts, page2) {
-  const part = parts[page2];
-  const footer = `
-
----
-*Part ${page2 + 1} of ${parts.length} \u2014 ${escapeMarkdown(part.title)}*`;
-  return utf8Bytes(part.markdown) + utf8Bytes(footer) <= RICH_MESSAGE_LIMIT ? part.markdown + footer : part.markdown;
-}
-__name(pagerPageMarkdown, "pagerPageMarkdown");
-function pagerContentsMarkdown(record, parts) {
-  const lines = [
-    `# \u{1F4D1} ${escapeMarkdown(record.title.replace(/\s+/g, " ").trim() || "Contents")}`,
-    "",
-    `This paper has ${parts.length} part${parts.length === 1 ? "" : "s"} in one message \u2014 tap a chapter below to jump to it. The original paper post is above in this chat.`,
-    "",
-    ...parts.map((part, i) => `${i + 1}. ${escapeMarkdown(part.title)}`)
-  ];
-  return lines.join("\n");
-}
-__name(pagerContentsMarkdown, "pagerContentsMarkdown");
-function pagerClassicHtml(markdown) {
-  const chunks = richToClassicChunks(markdown);
-  return chunks.length > 1 ? chunks[0] + "\n\n<i>\u2026this page is truncated in plain mode \u2014 open the title link for the full text.</i>" : chunks[0];
-}
-__name(pagerClassicHtml, "pagerClassicHtml");
-async function sendPagerMessage(env, chatId, markdown, keyboard, logger) {
+async function sendRichPart(env, chatId, markdown, silent, logger, label) {
   const validated = validateRichMarkdown(markdown);
   let r = await sendTelegramRichMessage(
     env.TELEGRAM_BOT_TOKEN,
     chatId,
     validated,
     logger,
-    { replyMarkup: keyboard }
+    { silent }
   );
   if (!r.ok) {
-    logger.warn(`read-now pager rich rejected: ${r.description} \u2014 retrying simplified`);
+    logger.warn(`read-now ${label} rich rejected: ${r.description} \u2014 retrying simplified`);
     r = await sendTelegramRichMessage(
       env.TELEGRAM_BOT_TOKEN,
       chatId,
       simplifyRichMarkdown(validated),
       logger,
-      { replyMarkup: keyboard }
+      { silent }
     );
   }
   if (r.ok) return true;
-  logger.warn(`read-now pager rich rejected again: ${r.description} \u2014 classic text`);
-  const classic = await sendTelegramMessage(
-    env.TELEGRAM_BOT_TOKEN,
-    chatId,
-    pagerClassicHtml(validated),
-    logger,
-    keyboard
-  );
-  return !!classic.ok;
-}
-__name(sendPagerMessage, "sendPagerMessage");
-async function editPagerMessage(env, chatId, messageId, markdown, keyboard, logger, label) {
-  const validated = validateRichMarkdown(markdown);
-  let r = await editTelegramRichMessage(
-    env.TELEGRAM_BOT_TOKEN,
-    chatId,
-    messageId,
-    validated,
-    logger,
-    keyboard
-  );
-  if (!r.ok) {
-    logger.warn(`read-now pager edit ${label} rejected: ${r.description} \u2014 retrying simplified`);
-    r = await editTelegramRichMessage(
+  logger.warn(`read-now ${label} rich rejected again: ${r.description} \u2014 classic text`);
+  let sent = false;
+  for (const chunk2 of richToClassicChunks(validated)) {
+    const classic = await sendTelegramMessage(
       env.TELEGRAM_BOT_TOKEN,
       chatId,
-      messageId,
-      simplifyRichMarkdown(validated),
+      chunk2,
       logger,
-      keyboard
+      void 0,
+      { silent }
     );
+    if (classic.ok) sent = true;
   }
-  if (r.ok) return true;
-  logger.warn(`read-now pager edit ${label} rejected again: ${r.description} \u2014 classic text`);
-  const classic = await editTelegramMessage(
-    env.TELEGRAM_BOT_TOKEN,
-    chatId,
-    messageId,
-    pagerClassicHtml(validated),
-    logger,
-    keyboard
-  );
-  return classic.ok;
+  return sent;
 }
-__name(editPagerMessage, "editPagerMessage");
-async function sendReadNow(env, query, record, logger, tag, code) {
+__name(sendRichPart, "sendRichPart");
+async function sendReadNow(env, query, record, logger) {
   const { chatId: targetChatId } = readTarget(query);
   const { parts } = await buildReadNow(env, record, logger);
-  const sent = await sendPagerMessage(
-    env,
-    targetChatId,
-    pagerPageMarkdown(parts, 0),
-    pagerKeyboard(tag, code, 0, parts.length),
-    logger
-  );
-  if (sent) return true;
+  let delivered = false;
+  for (let i = 0; i < parts.length; i++) {
+    const ok = await sendRichPart(
+      env,
+      targetChatId,
+      parts[i].markdown,
+      i > 0,
+      logger,
+      `part ${i + 1}/${parts.length}`
+    );
+    if (ok) delivered = true;
+  }
+  if (delivered) return true;
   const fallback = await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, targetChatId, formatPaperMessage({
     id: record.id,
     title: record.title,
@@ -6504,47 +6367,6 @@ async function sendReadNow(env, query, record, logger, tag, code) {
   return !!fallback.ok;
 }
 __name(sendReadNow, "sendReadNow");
-async function handlePagerCallback(env, query, parts, logger) {
-  const [, tag, code, pageRaw] = parts;
-  const chatId = query.message?.chat?.id;
-  const messageId = query.message?.message_id;
-  if (!chatId || !messageId || !tag || !code) {
-    await answerCallbackQuery(env, query.id, "", logger);
-    return new Response("OK");
-  }
-  const record = await getFeedbackRecord(env, tag, code);
-  if (!record) {
-    await answerCallbackQuery(env, query.id, "Too old \u2014 this paper is no longer stored.", logger);
-    return new Response("OK");
-  }
-  await answerCallbackQuery(env, query.id, "", logger);
-  const { parts: pages } = await buildReadNow(env, record, logger);
-  const requested = Number(pageRaw);
-  const page2 = Math.max(0, Math.min(Number.isFinite(requested) ? requested : 0, pages.length - 1));
-  if (parts[0] === "pgc") {
-    await editPagerMessage(
-      env,
-      chatId,
-      messageId,
-      pagerContentsMarkdown(record, pages),
-      contentsKeyboard(pages, tag, code, page2),
-      logger,
-      "contents"
-    );
-  } else {
-    await editPagerMessage(
-      env,
-      chatId,
-      messageId,
-      pagerPageMarkdown(pages, page2),
-      pagerKeyboard(tag, code, page2, pages.length),
-      logger,
-      `page ${page2 + 1}/${pages.length}`
-    );
-  }
-  return new Response("OK");
-}
-__name(handlePagerCallback, "handlePagerCallback");
 async function handleCallbackQuery(env, query, logger, startScan) {
   const userId = query.from?.id;
   const data = String(query.data || "");
@@ -6573,7 +6395,13 @@ async function handleCallbackQuery(env, query, logger, startScan) {
   if (parts[0] === "ru") return undoEdit(env, query, String(parts[1]), logger);
   if (parts[0] === "sv") return handleSavedCallback(env, query, parts, logger, migrateLegacy);
   if (parts[0] === "pg" || parts[0] === "pgc" || parts[0] === "pgb") {
-    return handlePagerCallback(env, query, parts, logger);
+    await answerCallbackQuery(
+      env,
+      query.id,
+      "This reading copy is from an older version \u2014 tap \u{1F4F0} on the paper again",
+      logger
+    );
+    return new Response("OK");
   }
   if (parts[0] !== "f" || parts.length < 4) {
     await answerCallbackQuery(env, query.id, "Unknown action.", logger);
@@ -6639,7 +6467,7 @@ async function handleCallbackQuery(env, query, logger, startScan) {
       fromChannel ? "\u{1F4F0} Fetching the full paper to your bot chat\u2026" : "\u{1F4F0} Fetching the full paper\u2026",
       logger
     );
-    await sendReadNow(env, query, record, logger, tag, code);
+    await sendReadNow(env, query, record, logger);
     return new Response("OK");
   }
   const vote = action === "1" ? "up" : "down";

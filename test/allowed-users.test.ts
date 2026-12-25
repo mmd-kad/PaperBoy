@@ -128,25 +128,32 @@ describe("allowed user: paper buttons", () => {
     expect(tg.find(c => c.method === "answerCallbackQuery")!.body.text).toContain("bot chat");
   });
 
-  it("pager buttons work for allowed users; strangers get silence", async () => {
-    const env = await makeEnv();
+  it("two allowed readers tap the same channel post: separate private copies", async () => {
+    const env = await makeEnv({ allowedUserIds: [ALLOWED, 888] });
     const { tag, code } = await seedRecord(env);
     await env.PAPER_KV.put("fulltext:doi:10.1/x", JSON.stringify({
-      v: 7, source: "arxiv-html",
+      v: 8, source: "arxiv-html",
       parts: [
         { title: "Front matter", markdown: "# T\n\nAbstract." },
-        { title: "1 Intro", markdown: "## 1 Intro\n\nBody." },
+        { title: "T (continued)", markdown: "## 1 Intro\n\nBody." },
       ],
     }));
+    await handleTelegramUpdate(env, channelCb(`f|r|${tag}|${code}`, ALLOWED), logger, noScan);
+    await handleTelegramUpdate(env, channelCb(`f|r|${tag}|${code}`, 888), logger, noScan);
+    const rich = tg.filter(c => c.method === "sendRichMessage");
+    // Each reader gets the full set in their OWN chat — no shared pager
+    // state to conflict over, nothing sent to the channel.
+    expect(rich.map(c => c.body.chat_id)).toEqual([ALLOWED, ALLOWED, 888, 888]);
+    expect(rich[0].body.disable_notification).toBeUndefined();
+    expect(rich[1].body.disable_notification).toBe(true);
+    expect(rich[2].body.disable_notification).toBeUndefined();
+    expect(rich.every(c => c.body.reply_markup === undefined)).toBe(true);
+    // Legacy pager button: allowed gets the older-version toast, stranger silence.
+    tg = [];
     await handleTelegramUpdate(env, cb(`pg|${tag}|${code}|1`, { from: ALLOWED, chatId: ALLOWED }), logger, noScan);
-    const edit = tg.find(c => c.method === "editMessageText")!;
-    expect(edit.body.chat_id).toBe(ALLOWED);
-    expect(edit.body.rich_message.markdown).toContain("## 1 Intro");
+    expect(tg).toHaveLength(1);
+    expect(tg[0].body.text).toContain("older version");
     tg = [];
-    await handleTelegramUpdate(env, cb(`pgc|${tag}|${code}|1`, { from: ALLOWED, chatId: ALLOWED }), logger, noScan);
-    expect(tg.find(c => c.method === "editMessageText")!.body.rich_message.markdown).toContain("2 parts");
-    tg = [];
-    await handleTelegramUpdate(env, cb(`pg|${tag}|${code}|0`, { from: STRANGER, chatId: STRANGER }), logger, noScan);
     await handleTelegramUpdate(env, cb(`pgc|${tag}|${code}|0`, { from: STRANGER, chatId: STRANGER }), logger, noScan);
     expect(tg).toHaveLength(0);
   });
