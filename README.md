@@ -399,9 +399,15 @@ stays). Votes are kept for two weeks and summarised by `/feedback`. **➕** expa
 row: **☆ Bookmark** saves the paper to `/saved` (tap again to remove; ⭐ shows it is saved)
 and **📰 Read now** sends that single paper straight away, **chapter by
 chapter** as readable rich messages: first the title, authors, abstract and
-table of contents, then each chapter as its own message with its figures
-(SVG vector figures as tappable links), tables and equations, references
-last; a very long chapter continues in a follow-up message. If Telegram
+table of contents, then each chapter as its own message — collapsed behind
+a **📖 Show more** tap, short chapters too — with its figures
+(SVG vector figures converted to PNG by the wsrv.nl image proxy, because
+Telegram fetches embedded pictures itself and cannot draw SVG — the proxy
+sees the public figure URL, and the original "open figure" link stays
+under each one), tables and equations, references
+last; a very long chapter continues in a follow-up message. A final index
+message lists the parts with a tappable link to each, plus **⬆️ Go to top**
+and **📌 Original post** jump links. If Telegram
 rejects one chapter's rich format, that chapter alone is retried plainer,
 then as plain text — never the whole paper collapsing to an abstract post.
 (Want HTML? Open the paper's arXiv/Crossref link.) It works whenever an open full text exists (arXiv HTML version, Europe PMC open

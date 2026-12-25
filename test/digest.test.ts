@@ -4,7 +4,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { buildRichPaper, escapeMarkdown, markdownUrl, RICH_MESSAGE_LIMIT, RichPaper, utf8Bytes, validateRichMarkdown, simplifyRichMarkdown, richToClassicChunks } from "../src/services/digest";
 import { startScanJob, runScanSteps, loadJob, CRON_BUDGET, jobFeedbackTag } from "../src/services/scan_job";
-import { paperKeyboard, formatSavedList, handleTelegramUpdate } from "../src/handlers/telegram";
+import { paperKeyboard, formatSavedList, handleTelegramUpdate, telegramMessageLink } from "../src/handlers/telegram";
 import {
   saveFeedbackMap, getFeedbackRecord, feedbackRecordForPaper,
   getBookmarks, toggleBookmark, clearBookmarks, dayTag, shortCode,
@@ -93,6 +93,10 @@ describe("rich-send robustness (v1.6.8)", () => {
     expect(md).not.toContain("![Fig 1]");
     expect(md).toContain("![Fig 2](https://arxiv.org/html/x/fig2.png)");
     expect(md).not.toContain("javascript:");
+    // wsrv.nl-converted SVG (PNG output) stays embedded, query string intact.
+    const wsrv = "https://wsrv.nl/?url=" +
+      encodeURIComponent("https://arxiv.org/html/x/fig1.svg") + "&output=png&w=1600&bg=white";
+    expect(validateRichMarkdown(`![Fig 1](${wsrv})`)).toBe(`![Fig 1](${wsrv})`);
   });
 
   it("validate: table rows padded/truncated to header width, details balanced", () => {
@@ -102,6 +106,16 @@ describe("rich-send robustness (v1.6.8)", () => {
     expect(md).toContain("| 1 | 2 |   |");
     expect(md).toContain("| 1 | 2 | 3 |");
     expect(md.trimEnd().endsWith("</details>")).toBe(true);
+  });
+
+  it("simplify: wsrv proxy image drops out, original open-figure link stays", () => {
+    const wsrv = "https://wsrv.nl/?url=" +
+      encodeURIComponent("https://arxiv.org/html/x/fig1.svg") + "&output=png&w=1600&bg=white";
+    const md = simplifyRichMarkdown(
+      `![Fig. 1](${wsrv})\n\n*Fig. 1: Methods — [open figure](https://arxiv.org/html/x/fig1.svg)*`);
+    expect(md).not.toContain("wsrv.nl");
+    expect(md).not.toContain("![");
+    expect(md).toContain("[open figure](https://arxiv.org/html/x/fig1.svg)");
   });
 
   it("simplify: tables to cell lines, images to links, display math inline", () => {
@@ -225,7 +239,9 @@ beforeEach(() => {
     let ok = method !== "sendRichMessage" || richOk;
     if (method === "sendRichMessage" && richFailures > 0) { richFailures--; ok = false; }
     return new Response(JSON.stringify(ok
-      ? { ok: true, result: { message_id: tg.length } }
+      ? { ok: true, result: method === "getMe"
+          ? { id: 1, username: "paperboy_bot" }
+          : { message_id: tg.length } }
       : { ok: false, description: "Bad Request: rich message not supported" }),
       { headers: { "Content-Type": "application/json" } });
   });
@@ -258,6 +274,15 @@ async function seedRecord(env: any, overrides: any = {}) {
   await saveFeedbackMap(env, tag, [feedbackRecordForPaper(paper)]);
   return { tag, code: shortCode(paper.id), paper };
 }
+
+describe("telegramMessageLink (index jump links)", () => {
+  it("channel/supergroup, private bot chat, and unconstructible cases", () => {
+    expect(telegramMessageLink(-1001234567, 89, "paperboy_bot")).toBe("https://t.me/c/1234567/89");
+    expect(telegramMessageLink(42, 89, "paperboy_bot")).toBe("https://t.me/paperboy_bot/89");
+    expect(telegramMessageLink(42, 89, undefined)).toBeUndefined();
+    expect(telegramMessageLink(42, undefined, "paperboy_bot")).toBeUndefined();
+  });
+});
 
 describe("➕ menu callbacks", () => {
   it("➕ expands, ☆ saves, ⭐ unsaves, ➖ collapses", async () => {
@@ -325,13 +350,13 @@ describe("➕ menu callbacks", () => {
   it("📰 ladder: a rejected chapter retries simplified, other chapters unaffected", async () => {
     const env = await owner();
     const { tag, code } = await seedRecord(env);
-    // Cached chapter parts (v4): front matter + a chapter with a table/SVG.
+    // Cached chapter parts (v6): front matter + a chapter with a table/SVG.
     await env.PAPER_KV.put("fulltext:doi:10.1/x", JSON.stringify({
-      v: 4, source: "arxiv-html",
+      v: 6, source: "arxiv-html",
       parts: [
-        "# 📰 [Wideband Metasurface Antenna](https://example.org/x)\n\n## Abstract\n\nThe full abstract text.",
-        "## 1 Intro\n\n![Fig 1](https://arxiv.org/html/x/fig1.svg)\n\n| A | B |\n|---|---|\n| 1 | 2 |",
-        "## References\n\n- Someone, 2020.",
+        { title: "Front matter", markdown: "# 📰 [Wideband Metasurface Antenna](https://example.org/x)\n\n## Abstract\n\nThe full abstract text." },
+        { title: "1 Intro", markdown: "## 1 Intro\n\n<details><summary>📖 Show more — 1 Intro</summary>\n\n![Fig 1](https://arxiv.org/html/x/fig1.svg)\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n</details>" },
+        { title: "References", markdown: "## References\n\n<details><summary>📖 Show more — References</summary>\n\n- Someone, 2020.\n\n</details>" },
       ],
     }));
     richFailures = 1; // Telegram rejects the first rich attempt only
@@ -344,24 +369,35 @@ describe("➕ menu callbacks", () => {
     expect(rich[2].body.rich_message.markdown).toContain("[🖼 Fig 1](https://arxiv.org/html/x/fig1.svg)");
     expect(rich[2].body.rich_message.markdown).toContain("| A | B |");
     expect(rich[3].body.rich_message.markdown).toContain("## References");
-    // Part 1 sounds, chapters silent; no classic collapse.
+    // Part 1 sounds, chapters silent; no classic collapse — the only
+    // classic message is the final index with jump links.
     expect(rich[0].body.disable_notification).toBeFalsy();
     expect(rich[2].body.disable_notification).toBe(true);
-    expect(tg.some(c => c.method === "sendMessage")).toBe(false);
+    const index = tg.filter(c => c.method === "sendMessage");
+    expect(index).toHaveLength(1);
+    expect(String(index[0].body.text)).toContain("split into 3 parts");
+    expect(String(index[0].body.text)).toContain("https://t.me/paperboy_bot/");
+    expect(String(index[0].body.text)).toContain("⬆️ Go to top");
+    expect(String(index[0].body.text)).toContain("📌 Original post");
+    expect(index[0].body.disable_notification).toBe(true);
   });
 
   it("📰 ladder: rich rejected twice for a part -> classic chunks for that part only", async () => {
     const env = await owner();
     const { tag, code } = await seedRecord(env);
     await env.PAPER_KV.put("fulltext:doi:10.1/x", JSON.stringify({
-      v: 4, source: "arxiv-html",
-      parts: ["## 1 Intro\n\nIntro body text.", "## References\n\n- Someone, 2020."],
+      v: 6, source: "arxiv-html",
+      parts: [
+        { title: "1 Intro", markdown: "## 1 Intro\n\nIntro body text." },
+        { title: "References", markdown: "## References\n\n- Someone, 2020." },
+      ],
     }));
     richFailures = 2; // both rich attempts for part 1 rejected
     await handleTelegramUpdate(env, cb(`f|r|${tag}|${code}`), logger, noScan);
     const classic = tg.filter(c => c.method === "sendMessage");
-    expect(classic).toHaveLength(1);
+    expect(classic).toHaveLength(2); // intro chunks + final index
     expect(String(classic[0].body.text)).toContain("Intro body text.");
+    expect(String(classic[1].body.text)).toContain("split into 2 parts");
     const rich = tg.filter(c => c.method === "sendRichMessage");
     expect(rich[rich.length - 1].body.rich_message.markdown).toContain("## References");
   });

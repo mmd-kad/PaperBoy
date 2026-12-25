@@ -873,7 +873,7 @@ async function sendTelegramRichMessage(token, chatId, markdown, logger, opts = {
       body: JSON.stringify(body)
     });
     const result = await response.json().catch(() => null);
-    if (result?.ok) return { ok: true };
+    if (result?.ok) return { ok: true, messageId: result.result?.message_id };
     if (result?.parameters?.retry_after) {
       logger.warn(`Rate limited, waiting ${result.parameters.retry_after}s`);
       await sleep(result.parameters.retry_after * 1e3);
@@ -883,7 +883,7 @@ async function sendTelegramRichMessage(token, chatId, markdown, logger, opts = {
         body: JSON.stringify(body)
       });
       const retryResult = await retry.json().catch(() => null);
-      if (retryResult?.ok) return { ok: true };
+      if (retryResult?.ok) return { ok: true, messageId: retryResult.result?.message_id };
       return { ok: false, description: String(retryResult?.description || `HTTP ${retry.status}`).slice(0, 200) };
     }
     return { ok: false, description: String(result?.description || `HTTP ${response.status}`).slice(0, 200) };
@@ -923,7 +923,7 @@ var BOT_NAME = "Paperboy";
 // package.json
 var package_default = {
   name: "paperboy",
-  version: "1.6.8",
+  version: "1.6.9",
   description: "Self-hosted Telegram paper digest: fetches new papers, filters them with an editable relevance taxonomy, sends the relevant ones to your chat or channel. Runs on Cloudflare Workers (free plan).",
   main: "src/index.ts",
   scripts: {
@@ -2722,7 +2722,7 @@ function blockWeight(block) {
   return weight;
 }
 __name(blockWeight, "blockWeight");
-function chunkRichBlocks(blocks, title) {
+function chunkRichBlocks(blocks, title, limit = RICH_MESSAGE_LIMIT) {
   const continued = `## \u{1F4F0} ${escapeMarkdown(title)} (continued)`;
   const parts = [];
   let current = "";
@@ -2737,7 +2737,7 @@ function chunkRichBlocks(blocks, title) {
   for (const block of blocks) {
     if (!block.trim()) continue;
     const candidate = current ? current + "\n\n" + block : block;
-    if (utf8Bytes(candidate) <= RICH_MESSAGE_LIMIT && currentWeight + blockWeight(block) <= RICH_BLOCK_LIMIT) {
+    if (utf8Bytes(candidate) <= limit && currentWeight + blockWeight(block) <= RICH_BLOCK_LIMIT) {
       current = candidate;
       currentWeight += blockWeight(block);
       continue;
@@ -2746,7 +2746,7 @@ function chunkRichBlocks(blocks, title) {
     let rest = block;
     while (rest.length > 0) {
       const prefix = parts.length ? continued + "\n\n" : "";
-      const room = RICH_MESSAGE_LIMIT - utf8Bytes(prefix);
+      const room = limit - utf8Bytes(prefix);
       if (utf8Bytes(rest) <= room) {
         current = prefix + rest;
         currentWeight = blockWeight(current);
@@ -2775,6 +2775,10 @@ function isSvgUrl(url) {
   return /\.svg(\?|#|$)/i.test(url);
 }
 __name(isSvgUrl, "isSvgUrl");
+function isWsrvPngUrl(url) {
+  return /^https:\/\/wsrv\.nl\/\?/i.test(url) && /[?&]output=png(&|$)/i.test(url);
+}
+__name(isWsrvPngUrl, "isWsrvPngUrl");
 function tableCells(line) {
   const cells = [];
   let cur = "";
@@ -2800,7 +2804,7 @@ var isTableRow = /* @__PURE__ */ __name((line) => /^\s*\|.*\|\s*$/.test(line), "
 var isTableSeparator = /* @__PURE__ */ __name((line) => /^\s*\|[\s:|-]+\|\s*$/.test(line) && line.includes("-"), "isTableSeparator");
 function validateRichMarkdown(md) {
   let out = md.replace(IMAGE_RE, (whole, alt, url) => {
-    if (/^https?:\/\//i.test(url) && !isSvgUrl(url)) return whole;
+    if (/^https?:\/\//i.test(url) && (isWsrvPngUrl(url) || !isSvgUrl(url))) return whole;
     const label = alt.trim() || "Figure";
     return /^https?:\/\//i.test(url) ? `[\u{1F5BC} ${label}](${url})` : `\u{1F5BC} ${label}`;
   });
@@ -2834,7 +2838,7 @@ function validateRichMarkdown(md) {
 }
 __name(validateRichMarkdown, "validateRichMarkdown");
 function simplifyRichMarkdown(md) {
-  let out = md.replace(IMAGE_RE, (_w, alt, url) => /^https?:\/\//i.test(url) ? `[\u{1F5BC} ${alt.trim() || "Figure"}](${url})` : `\u{1F5BC} ${alt.trim() || "Figure"}`);
+  let out = md.replace(IMAGE_RE, (_w, alt, url) => isWsrvPngUrl(url) ? "" : /^https?:\/\//i.test(url) ? `[\u{1F5BC} ${alt.trim() || "Figure"}](${url})` : `\u{1F5BC} ${alt.trim() || "Figure"}`);
   out = out.replace(/\$\$([\s\S]*?)\$\$/g, (_w, tex) => `$${tex.replace(/\s+/g, " ").trim()}$`);
   out = out.replace(/<\/?details\b[^>]*>|<\/?summary\b[^>]*>/gi, "");
   const lines = [];
@@ -3100,8 +3104,10 @@ function figureBlocks(node, ctx) {
     if (ctx.figures < MAX_FIGURES) {
       ctx.figures++;
       const alt = caption.replace(/\$/g, "").replace(/\\(.)/g, "$1").replace(/[\[\]]/g, "").slice(0, 200);
-      blocks.push(`![${alt || "Figure"}](${markdownUrl(url)})`);
-      if (/\.svg(\?|#|$)/i.test(url) || (img.attrs.type || "").includes("svg")) svgLinks.push(url);
+      const isSvg = /\.svg(\?|#|$)/i.test(url) || (img.attrs.type || "").includes("svg");
+      const shown = isSvg ? `https://wsrv.nl/?url=${encodeURIComponent(url)}&output=png&w=1600&bg=white` : url;
+      blocks.push(`![${alt || "Figure"}](${markdownUrl(shown)})`);
+      if (isSvg) svgLinks.push(url);
     }
   }
   if (caption || svgLinks.length) {
@@ -3114,6 +3120,7 @@ function figureBlocks(node, ctx) {
   return blocks;
 }
 __name(figureBlocks, "figureBlocks");
+var MAX_TABLE_COLS = 12;
 function tableBlock(node, ctx) {
   if (hasClass(node, "ltx_equation") || hasClass(node, "ltx_eqn_table")) {
     const maths = [];
@@ -3129,8 +3136,12 @@ function tableBlock(node, ctx) {
   }
   const rows = [];
   const carried = /* @__PURE__ */ new Map();
-  const collectRows = /* @__PURE__ */ __name((n) => {
+  const collectRows = /* @__PURE__ */ __name((n, inThead) => {
     if (n.tag === "tr") {
+      const cellNodes = n.children.filter(
+        (c) => typeof c !== "string" && (c.tag === "td" || c.tag === "th")
+      );
+      const header2 = inThead || cellNodes.length > 0 && cellNodes.every((c) => c.tag === "th");
       const cells = [];
       let col = 0;
       const fillCarried = /* @__PURE__ */ __name(() => {
@@ -3139,13 +3150,13 @@ function tableBlock(node, ctx) {
           col++;
         }
       }, "fillCarried");
-      for (const c of n.children) {
-        if (typeof c === "string" || c.tag !== "td" && c.tag !== "th") continue;
+      for (const c of cellNodes) {
         fillCarried();
-        const colspan = Math.min(Math.max(parseInt(c.attrs.colspan || "1", 10) || 1, 1), 12);
+        const colspan = Math.min(Math.max(parseInt(c.attrs.colspan || "1", 10) || 1, 1), 16);
         const rowspan = Math.min(Math.max(parseInt(c.attrs.rowspan || "1", 10) || 1, 1), 60);
-        cells[col] = inlineText(c, ctx).replace(/(?<!\\)\|/g, "\\|").replace(/\n/g, " ") || " ";
-        for (let k = 1; k < colspan; k++) cells[col + k] = " ";
+        const text = inlineText(c, ctx).replace(/(?<!\\)\|/g, "\\|").replace(/\n/g, " ") || " ";
+        cells[col] = text;
+        for (let k = 1; k < colspan; k++) cells[col + k] = header2 ? text : " ";
         if (rowspan > 1) {
           for (let k = 0; k < colspan; k++) carried.set(col + k, rowspan);
         }
@@ -3156,20 +3167,32 @@ function tableBlock(node, ctx) {
         if (left <= 1) carried.delete(c);
         else carried.set(c, left - 1);
       }
-      if (cells.length) rows.push(cells);
+      if (cells.length) rows.push({ cells, header: header2 });
       return;
     }
     if (n !== node && n.tag === "table") return;
-    for (const c of n.children) if (typeof c !== "string") collectRows(c);
+    for (const c of n.children) if (typeof c !== "string") collectRows(c, inThead || n.tag === "thead");
   }, "collectRows");
-  collectRows(node);
+  collectRows(node, false);
   if (!rows.length) return [];
-  const width = Math.max(...rows.map((r) => r.length));
-  const grid = rows.map((r) => [...r, ...Array(width).fill(" ")].slice(0, width));
-  const header = grid[0].map((h) => h.trim() || " ");
-  if (width > 8) {
+  const width = Math.max(...rows.map((r) => r.cells.length));
+  const grid = rows.map((r) => [...r.cells, ...Array(width).fill(" ")].slice(0, width));
+  let headerRows = 0;
+  while (headerRows < rows.length && rows[headerRows].header) headerRows++;
+  if (headerRows === rows.length) headerRows = Math.max(0, rows.length - 1);
+  const header = [];
+  for (let col = 0; col < width; col++) {
+    const pieces = [];
+    for (let r = 0; r < Math.max(headerRows, 1); r++) {
+      const piece = (grid[r][col] || "").trim();
+      if (piece && pieces[pieces.length - 1] !== piece) pieces.push(piece);
+    }
+    header.push(pieces.join(" / ") || " ");
+  }
+  const dataRows = grid.slice(Math.max(headerRows, 1));
+  if (width > MAX_TABLE_COLS) {
     const blocks = [];
-    for (const row of grid.slice(1, 61)) {
+    for (const row of dataRows.slice(0, 60)) {
       const lines2 = [];
       row.forEach((cell, i) => {
         const value = cell.trim();
@@ -3179,16 +3202,16 @@ function tableBlock(node, ctx) {
       });
       if (lines2.length) blocks.push(lines2.join("\n"));
     }
-    if (grid.length > 61) blocks.push("*Table trimmed \u2014 full table in the original paper.*");
+    if (dataRows.length > 60) blocks.push("*Table trimmed \u2014 full table in the original paper.*");
     return blocks.length ? blocks : [];
   }
-  const capped = grid.slice(0, 60);
+  const capped = dataRows.slice(0, 60);
   const lines = [
     `| ${header.join(" | ")} |`,
     `| ${Array(width).fill("---").join(" | ")} |`,
-    ...capped.slice(1).map((r) => `| ${r.join(" | ")} |`)
+    ...capped.map((r) => `| ${r.join(" | ")} |`)
   ];
-  if (rows.length > 60) {
+  if (dataRows.length > 60) {
     lines.push("", "*Table trimmed \u2014 full table in the original paper.*");
   }
   return [lines.join("\n")];
@@ -3453,6 +3476,23 @@ function plainHeading(block) {
   return block.replace(/^#{1,6}\s+/, "").replace(/\\(.)/g, "$1").replace(/[*`]/g, "").trim();
 }
 __name(plainHeading, "plainHeading");
+function wrapShowMore(markdown, title) {
+  const nl = markdown.indexOf("\n");
+  const firstLine = nl === -1 ? markdown : markdown.slice(0, nl);
+  const hasHeading = /^#{1,6}\s+/.test(firstLine);
+  const heading = hasHeading ? firstLine : `## ${escapeMarkdown(title)}`;
+  const body = (hasHeading ? markdown.slice(nl + 1) : markdown).trim();
+  if (!body) return markdown;
+  const summary = escapeHtml(title.replace(/\s+/g, " ").trim().slice(0, 120));
+  return `${heading}
+
+<details><summary>\u{1F4D6} Show more \u2014 ${summary}</summary>
+
+${body}
+
+</details>`;
+}
+__name(wrapShowMore, "wrapShowMore");
 function buildChapterParts(paper, converted, sourceNote) {
   const enriched = {
     ...paper,
@@ -3504,11 +3544,16 @@ function buildChapterParts(paper, converted, sourceNote) {
     }
   }
   if (!chapters.length) {
-    return chunkRichBlocks([...front, ...body], enriched.title);
+    return chunkRichBlocks([...front, ...body], enriched.title).map((markdown, i) => ({ title: i === 0 ? "Front matter" : `${enriched.title} (continued)`, markdown }));
   }
-  const parts = chunkRichBlocks([...front, ...preface], enriched.title);
+  const parts = chunkRichBlocks([...front, ...preface], enriched.title).map((markdown, i) => ({ title: i === 0 ? "Front matter" : "Front matter (continued)", markdown }));
   for (const chapter of chapters) {
-    parts.push(...chunkRichBlocks(chapter.blocks, chapter.title || enriched.title));
+    const title = chapter.title || enriched.title;
+    const chunks = chunkRichBlocks(chapter.blocks, title, 30400);
+    chunks.forEach((chunk2, i) => {
+      const label = i === 0 ? title : `${title} (continued)`;
+      parts.push({ title: label, markdown: wrapShowMore(chunk2, label) });
+    });
   }
   return parts;
 }
@@ -3523,7 +3568,7 @@ async function peekCachedReadNow(env, paperId) {
     const cached = await env.PAPER_KV.get(CACHE_PREFIX + paperId);
     if (!cached) return null;
     const parsed = JSON.parse(cached);
-    if (parsed.v !== 4) return null;
+    if (parsed.v !== 6) return null;
     return Array.isArray(parsed.parts) && parsed.parts.length ? parsed : null;
   } catch {
     return null;
@@ -3535,7 +3580,7 @@ async function buildReadNow(env, paper, logger) {
   const cached = await peekCachedReadNow(env, paper.id);
   if (cached) return cached;
   const finish = /* @__PURE__ */ __name(async (result) => {
-    result = { ...result, v: 4 };
+    result = { ...result, v: 6 };
     if (cacheKey && result.source !== "abstract") {
       try {
         const value = JSON.stringify(result);
@@ -3633,14 +3678,14 @@ async function buildReadNow(env, paper, logger) {
   if (tooLargeUrl) {
     const note2 = `\u{1F4DA} *This paper is very large \u2014 converting it here could exceed the Worker's CPU limit, so here's the abstract. [Read the full text](${markdownUrl(tooLargeUrl)}).*`;
     return finish({
-      parts: buildRichPaper({ ...paper, ...pickMeta(enrichment), abstract: paper.abstract || enrichment.abstract }, note2),
+      parts: buildRichPaper({ ...paper, ...pickMeta(enrichment), abstract: paper.abstract || enrichment.abstract }, note2).map((markdown) => ({ title: "Abstract", markdown })),
       source: "too-large"
     });
   }
   const pdf = enrichment.openAccessPdf;
   const note = pdf ? `\u{1F4C4} *No open HTML full text found \u2014 [open-access PDF](${markdownUrl(pdf)}) is available; abstract below.*` : "\u{1F4C4} *No open full text found (publisher copy may be paywalled) \u2014 abstract and links below.*";
   return {
-    parts: buildRichPaper({ ...paper, ...pickMeta(enrichment), abstract: paper.abstract || enrichment.abstract }, note),
+    parts: buildRichPaper({ ...paper, ...pickMeta(enrichment), abstract: paper.abstract || enrichment.abstract }, note).map((markdown) => ({ title: "Abstract", markdown })),
     source: "abstract"
   };
 }
@@ -5645,10 +5690,31 @@ Removed <b>${escapeHtml(record.term)}</b> from <b>${escapeHtml(record.section)}<
 }
 __name(undoEdit, "undoEdit");
 async function botUsername(env) {
+  try {
+    const cached = await env.PAPER_KV.get("bot:username");
+    if (cached) return cached;
+  } catch {
+  }
   const me = await callTelegram(env.TELEGRAM_BOT_TOKEN, "getMe");
-  return me?.ok ? me.result?.username : void 0;
+  const username = me?.ok ? me.result?.username : void 0;
+  if (username) {
+    try {
+      await env.PAPER_KV.put("bot:username", username);
+    } catch {
+    }
+  }
+  return username;
 }
 __name(botUsername, "botUsername");
+function telegramMessageLink(chatId, messageId, username) {
+  if (!chatId || !messageId) return void 0;
+  if (chatId < 0) {
+    const internal = String(chatId).replace(/^-100/, "").replace(/^-/, "");
+    return `https://t.me/c/${internal}/${messageId}`;
+  }
+  return username ? `https://t.me/${username}/${messageId}` : void 0;
+}
+__name(telegramMessageLink, "telegramMessageLink");
 async function setupUrl(env) {
   const origin = await env.PAPER_KV.get(ORIGIN_KEY);
   return origin ? `${origin}/setup` : "the /setup page of your Worker";
@@ -6285,11 +6351,12 @@ __name(readTarget, "readTarget");
 async function sendReadNow(env, query, record, logger) {
   const { chatId: targetChatId } = readTarget(query);
   const { parts } = await buildReadNow(env, record, logger);
+  const sentIds = [];
   let delivered = 0;
   for (let i = 0; i < parts.length; i++) {
     const silent = i > 0;
     const label = `part ${i + 1}/${parts.length}`;
-    const validated = validateRichMarkdown(parts[i]);
+    const validated = validateRichMarkdown(parts[i].markdown);
     let r = await sendTelegramRichMessage(
       env.TELEGRAM_BOT_TOKEN,
       targetChatId,
@@ -6309,10 +6376,12 @@ async function sendReadNow(env, query, record, logger) {
     }
     if (r.ok) {
       delivered++;
+      sentIds.push(r.messageId);
       continue;
     }
     logger.warn(`read-now rich ${label} rejected again: ${r.description} \u2014 classic text chunks`);
     let chunkSent = 0;
+    let firstChunkId;
     const chunks = richToClassicChunks(validated);
     for (let c = 0; c < chunks.length; c++) {
       const sentChunk = await sendTelegramMessage(
@@ -6323,10 +6392,13 @@ async function sendReadNow(env, query, record, logger) {
         void 0,
         { silent: silent || c > 0 }
       );
-      if (sentChunk.ok) chunkSent++;
-      else logger.warn(`read-now classic ${label} chunk ${c + 1}/${chunks.length} failed: ${sentChunk.description}`);
+      if (sentChunk.ok) {
+        chunkSent++;
+        firstChunkId ??= sentChunk.result?.message_id;
+      } else logger.warn(`read-now classic ${label} chunk ${c + 1}/${chunks.length} failed: ${sentChunk.description}`);
     }
     if (chunkSent > 0) delivered++;
+    sentIds.push(firstChunkId);
   }
   if (delivered === 0) {
     const fallback = await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, targetChatId, formatPaperMessage({
@@ -6349,6 +6421,35 @@ async function sendReadNow(env, query, record, logger) {
       env.TELEGRAM_BOT_TOKEN,
       targetChatId,
       "\u26A0\uFE0F Part of that paper could not be sent \u2014 open the title link for the full text.",
+      logger,
+      void 0,
+      { silent: true }
+    );
+  }
+  if (parts.length > 1) {
+    const username = await botUsername(env);
+    const linkFor = /* @__PURE__ */ __name((chatId, messageId, label) => {
+      const url = telegramMessageLink(chatId, messageId, username);
+      return url ? `<a href="${url}">${escapeHtml(label)}</a>` : escapeHtml(label);
+    }, "linkFor");
+    const lines = [
+      `\u{1F4DA} <b>This paper was split into ${parts.length} parts:</b>`,
+      ...parts.map((part, i) => `${i + 1}. ${linkFor(targetChatId, sentIds[i], part.title)}`)
+    ];
+    const jumps = [];
+    const top = telegramMessageLink(targetChatId, sentIds[0], username);
+    if (top) jumps.push(`<a href="${top}">\u2B06\uFE0F Go to top</a>`);
+    const original = telegramMessageLink(
+      query.message?.chat?.id,
+      query.message?.message_id,
+      username
+    );
+    if (original) jumps.push(`<a href="${original}">\u{1F4CC} Original post</a>`);
+    if (jumps.length) lines.push("", jumps.join(" \xB7 "));
+    await sendTelegramMessage(
+      env.TELEGRAM_BOT_TOKEN,
+      targetChatId,
+      lines.join("\n"),
       logger,
       void 0,
       { silent: true }

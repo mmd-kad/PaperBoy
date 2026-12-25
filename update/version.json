@@ -1,14 +1,16 @@
 {
-  "version": "1.6.8",
+  "version": "1.6.9",
   "released": "2026-12-25",
   "notes": [
-    "📰 Read now sends the paper chapter by chapter: first the title, authors, abstract and table of contents, then each chapter as its own rich message (figures and tables inside their chapter), references last. A very long chapter continues in a follow-up message. The first message sounds, the chapters arrive silently.",
-    "Fixed: read now could collapse to one ordinary abstract post when Telegram rejected a rich message (for example a part containing an SVG figure or a table). Now every chapter is checked before sending, retried in a plainer form if rejected, and only then sent as plain text — one bad part can no longer take the whole paper down with it. SVG figures are tappable links instead of embedded pictures."
+    "📰 Read now chapters now collapse behind a \"📖 Show more\" tap — every chapter and the references, short ones too, so a long paper is easy to scan (especially on desktop). The first message (title, abstract, contents) stays open.",
+    "After the chapters, a short index message lists how many parts the paper was split into, with a tappable link to each part, plus \"⬆️ Go to top\" and \"📌 Original post\" jump links.",
+    "Fixed: wide tables (like a 9-column results table) degraded into a confusing repeated-label list. Tables up to 12 columns now render as real tables, including two-row headers (\"Training samples / 120\"); only wider ones become key-value rows, correctly labelled.",
+    "SVG figures now embed in the paper like other pictures: Telegram cannot draw SVG itself, so they are converted to PNG on the way by the wsrv.nl image service (which sees the public figure address), with the original \"open figure\" link kept under each one. If that service is ever unreachable, the chapter retries without the converted picture and the link still works."
   ],
   "bundle": "update/bundle.json",
-  "sha256": "9d34a950e91c056a297da2b9115afc3dea44e8be844875a56517653fba9135e7",
+  "sha256": "aae3b3d24ac8429f43a8db848391dc808bb586efe592fe503410c4a05afe09cc",
   "worker": "update/worker.js",
-  "worker_sha256": "af604795f8707deb557a46ce934fa9b6216153228f13ca05ea1244362f3a1171",
+  "worker_sha256": "e9d65d1726012ccb7dea617f8fba824a3bda18e0a9d85340decd8bdae0746e77",
   "main_module": "worker.js",
   "compatibility_date": "2024-11-01",
   "compatibility_flags": []

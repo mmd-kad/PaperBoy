@@ -131,11 +131,11 @@ describe("buildReadNow source selection", () => {
     const env = fakeEnv();
     const r = await buildReadNow(env, paper, logger);
     expect(r.source).toBe("arxiv-html");
-    const md = r.parts.join("\n");
+    const md = r.parts.map(p => p.markdown).join("\n");
     expect(md).toContain("## Contents");
     expect(md).toContain("- 1 Intro & Setup");
     expect(md).toContain("Full text from");
-    for (const p of r.parts) expect(p.length).toBeLessThanOrEqual(RICH_MESSAGE_LIMIT);
+    for (const p of r.parts) expect(p.markdown.length).toBeLessThanOrEqual(RICH_MESSAGE_LIMIT);
     const before = calls.length;
     const r2 = await buildReadNow(env, paper, logger);
     expect(r2.source).toBe("arxiv-html");
@@ -146,8 +146,8 @@ describe("buildReadNow source selection", () => {
     mockFetch(() => null);
     const r = await buildReadNow(fakeEnv(), paper, logger);
     expect(r.source).toBe("abstract");
-    expect(r.parts.join("\n")).toContain("No open full text found");
-    expect(r.parts.join("\n")).toContain("Short abstract.");
+    expect(r.parts.map(p => p.markdown).join("\n")).toContain("No open full text found");
+    expect(r.parts.map(p => p.markdown).join("\n")).toContain("Short abstract.");
   });
 
   it("DOI paper: Europe PMC OA XML wins", async () => {
@@ -164,7 +164,7 @@ describe("buildReadNow source selection", () => {
       id: "doi:10.1/x", title: "Bio Paper", abstract: "Abs.", doi: "10.1/x", authors: ["A B"],
     }, logger);
     expect(r.source).toBe("europepmc");
-    const md = r.parts.join("\n");
+    const md = r.parts.map(p => p.markdown).join("\n");
     expect(md).toContain("Europe PMC");
     expect(md).toContain("## Methods");
   });
@@ -179,7 +179,7 @@ describe("buildReadNow source selection", () => {
       id: "doi:10.1109/y", title: "IEEE Paper", abstract: "Abs.", doi: "10.1109/y",
     }, logger);
     expect(r.source).toBe("abstract");
-    expect(r.parts.join("\n")).toContain("[open-access PDF](https://example.org/oa.pdf)");
+    expect(r.parts.map(p => p.markdown).join("\n")).toContain("[open-access PDF](https://example.org/oa.pdf)");
   });
 
   it("long paper chunks under the rich limit", async () => {
@@ -189,10 +189,10 @@ describe("buildReadNow source selection", () => {
     const r = await buildReadNow(fakeEnv(), paper, logger);
     // Chapter-by-chapter: front matter + one part per section.
     expect(r.parts.length).toBeGreaterThan(10);
-    for (const p of r.parts) expect(p.length).toBeLessThanOrEqual(RICH_MESSAGE_LIMIT);
-    expect(r.parts[0]).toContain("## Contents");
-    expect(r.parts[1]).toContain("## Section 0");
-    expect(r.parts[2]).toContain("## Section 1");
+    for (const p of r.parts) expect(p.markdown.length).toBeLessThanOrEqual(RICH_MESSAGE_LIMIT);
+    expect(r.parts[0].markdown).toContain("## Contents");
+    expect(r.parts[1].markdown).toContain("## Section 0");
+    expect(r.parts[2].markdown).toContain("## Section 1");
   });
 
   it("CPU guard: declared Content-Length over cap degrades without downloading", async () => {
@@ -201,7 +201,7 @@ describe("buildReadNow source selection", () => {
       : null);
     const r = await buildReadNow(fakeEnv(), paper, logger);
     expect(r.source).toBe("too-large");
-    const md = r.parts.join("\n");
+    const md = r.parts.map(p => p.markdown).join("\n");
     expect(md).toContain("very large");
     expect(md).toContain("CPU limit");
     expect(md).toContain("[Read the full text](https://arxiv.org/html/2401.00001)");
@@ -215,7 +215,7 @@ describe("buildReadNow source selection", () => {
       : null);
     const r = await buildReadNow(fakeEnv(), paper, logger);
     expect(r.source).toBe("too-large");
-    expect(r.parts.join("\n")).toContain("Short abstract.");
+    expect(r.parts.map(p => p.markdown).join("\n")).toContain("Short abstract.");
   });
 
   it("CPU guard: extreme equation count degrades even when bytes are small", async () => {
@@ -223,7 +223,7 @@ describe("buildReadNow source selection", () => {
     mockFetch(url => url.includes("arxiv.org/html/") ? { body: eqs } : null);
     const r = await buildReadNow(fakeEnv(), paper, logger);
     expect(r.source).toBe("too-large");
-    expect(r.parts.join("\n")).toContain("very large");
+    expect(r.parts.map(p => p.markdown).join("\n")).toContain("very large");
   });
 
   it("converter throw on pathological markup falls back to abstract, never silence", async () => {
@@ -232,7 +232,7 @@ describe("buildReadNow source selection", () => {
     mockFetch(url => url.includes("arxiv.org/html/") ? { body: evil } : null);
     const r = await buildReadNow(fakeEnv(), paper, logger);
     expect(r.source).toBe("abstract");
-    expect(r.parts.join("\n")).toContain("Short abstract.");
+    expect(r.parts.map(p => p.markdown).join("\n")).toContain("Short abstract.");
   });
 
   it("too-large result is cached so re-taps do not re-download", async () => {
@@ -256,10 +256,12 @@ describe("object/embed figures (arXiv SVG)", () => {
   <figure><object type="application/pdf" data="supplement.pdf"></object><figcaption>Not a figure.</figcaption></figure>
   <p>Text.</p></section></article>`;
 
-  it("SVG <object> becomes an image plus a tappable caption link, no fallback duplicate", () => {
+  it("SVG <object> embeds via wsrv.nl PNG conversion plus a tappable caption link, no fallback duplicate", () => {
     const c = convertFullText(SVG_HTML, "https://arxiv.org/html/");
     const md = c.blocks.join("\n\n");
-    expect(md).toContain("(https://arxiv.org/html/2612.38170v1/fig1_rcs_method.svg)");
+    expect(md).toContain("![Fig. 1: Classification of methods.](https://wsrv.nl/?url=" +
+      encodeURIComponent("https://arxiv.org/html/2612.38170v1/fig1_rcs_method.svg") +
+      "&output=png&w=1600&bg=white)");
     expect(md).toContain("[open figure](https://arxiv.org/html/2612.38170v1/fig1_rcs_method.svg)");
     expect(md).toContain("Fig. 1: Classification of methods.");
     expect(md).not.toContain("fallback.png");
@@ -278,6 +280,14 @@ describe("object/embed figures (arXiv SVG)", () => {
     await env.PAPER_KV.put("fulltext:arxiv:1", JSON.stringify({ parts: ["a", "b"], source: "arxiv-html", v: 3 }));
     expect(await peekCachedReadNow(env, "arxiv:1")).toBeNull(); // v3 byte-packed parts regenerate as chapters
     await env.PAPER_KV.put("fulltext:arxiv:1", JSON.stringify({ parts: ["a", "b"], source: "arxiv-html", v: 4 }));
+    expect(await peekCachedReadNow(env, "arxiv:1")).toBeNull(); // v4 untitled parts regenerate
+    await env.PAPER_KV.put("fulltext:arxiv:1", JSON.stringify({
+      parts: [{ title: "Front matter", markdown: "a" }, { title: "1 Intro", markdown: "b" }],
+      source: "arxiv-html", v: 5 }));
+    expect(await peekCachedReadNow(env, "arxiv:1")).toBeNull(); // v5 SVG-as-link parts regenerate
+    await env.PAPER_KV.put("fulltext:arxiv:1", JSON.stringify({
+      parts: [{ title: "Front matter", markdown: "a" }, { title: "1 Intro", markdown: "b" }],
+      source: "arxiv-html", v: 6 }));
     expect((await peekCachedReadNow(env, "arxiv:1"))?.parts).toHaveLength(2);
   });
 });
@@ -306,22 +316,21 @@ describe("tables in rich reading", () => {
     <tr><td>X</td><td>1</td><td>2</td></tr>
     <tr><td colspan="3">note</td></tr></table></section></article>`;
     const md = convertFullText(html, "https://arxiv.org/html/").blocks.join("\n\n");
-    expect(md).toContain("| Method | Score |   |");
-    expect(md).toContain("|   | A | B |");
+    expect(md).toContain("| Method | Score / A | Score / B |"); // multi-row header merged per column
     expect(md).toContain("| X | 1 | 2 |");
     expect(md).toContain("| note |   |   |");
   });
 
   it("very wide tables degrade to key-value rows, nothing dropped", () => {
-    const head = Array.from({ length: 10 }, (_, i) => `<th>C${i}</th>`).join("");
-    const row = Array.from({ length: 10 }, (_, i) => `<td>v${i}</td>`).join("");
+    const head = Array.from({ length: 14 }, (_, i) => `<th>C${i}</th>`).join("");
+    const row = Array.from({ length: 14 }, (_, i) => `<td>v${i}</td>`).join("");
     const html = `<article><section><h2>S</h2>
     <figure class="ltx_table"><figcaption>TABLE I: Wide</figcaption>
     <table><tr>${head}</tr><tr>${row}</tr></table></figure></section></article>`;
     const md = convertFullText(html, "https://arxiv.org/html/").blocks.join("\n\n");
     expect(md).toContain("*TABLE I: Wide*");
     expect(md).toContain("- **C0:** v0");
-    expect(md).toContain("- **C9:** v9");
+    expect(md).toContain("- **C13:** v13");
     expect(md).not.toContain("| C0 |");
   });
 });
@@ -341,17 +350,43 @@ describe("chapter-by-chapter parts (v1.6.8)", () => {
       convertFullText(html, "https://arxiv.org/html/"),
       "note");
     expect(parts).toHaveLength(5);
-    expect(parts[0]).toContain("# 📰 [T]");
-    expect(parts[0]).toContain("## Abstract");
-    expect(parts[0]).toContain("We study things here.");
-    expect(parts[0]).toContain("## Contents");
-    expect(parts[0]).not.toContain("Intro body.");
-    expect(parts[1]).toContain("## 1 Intro");
-    expect(parts[1]).toContain("### 1\\.1 Background"); // subsections stay in their chapter
-    expect(parts[2]).toContain("## 2 Methods");
-    expect(parts[3]).toContain("## Appendix A");
-    expect(parts[4]).toContain("## References");
-    expect(parts[4]).toContain("Someone, 2020.");
+    expect(parts[0].markdown).toContain("# 📰 [T]");
+    expect(parts[0].markdown).toContain("## Abstract");
+    expect(parts[0].markdown).toContain("We study things here.");
+    expect(parts[0].markdown).toContain("## Contents");
+    expect(parts[0].markdown).not.toContain("Intro body.");
+    expect(parts[1].markdown).toContain("## 1 Intro");
+    expect(parts[1].markdown).toContain("### 1\\.1 Background"); // subsections stay in their chapter
+    expect(parts[2].markdown).toContain("## 2 Methods");
+    expect(parts[3].markdown).toContain("## Appendix A");
+    expect(parts[4].markdown).toContain("## References");
+    expect(parts[4].markdown).toContain("Someone, 2020.");
+    // Titles for the index message; front matter visible, chapters collapse.
+    expect(parts.map(p => p.title)).toEqual(
+      ["Front matter", "1 Intro", "2 Methods", "Appendix A", "References"]);
+    expect(parts[0].markdown).not.toContain("<details>");
+    expect(parts[1].markdown).toContain("## 1 Intro");
+    expect(parts[1].markdown).toContain("<details><summary>📖 Show more — 1 Intro</summary>");
+    expect(parts[1].markdown.trimEnd().endsWith("</details>")).toBe(true);
+    expect(parts[4].markdown).toContain("<summary>📖 Show more — References</summary>");
+  });
+
+  it("Table IV shape: 9 columns, two-row header merges, real pipe table", () => {
+    const html = `<article><section><h2>Results</h2>
+    <figure class="ltx_table"><figcaption class="ltx_caption"><span class="ltx_tag">TABLE IV: </span>Prediction Accuracy</figcaption>
+    <table class="ltx_tabular"><thead>
+    <tr><th rowspan="2">Sampling</th><th rowspan="2">Method</th><th rowspan="2">Metric</th><th colspan="6">Training samples</th></tr>
+    <tr><th>120</th><th>150</th><th>180</th><th>240</th><th>360</th><th>720</th></tr></thead>
+    <tbody>
+    <tr><td rowspan="2">Regular</td><td>GI-KANO[24]</td><td>ErrorJ (%)</td><td>34.875</td><td>24.874</td><td>16.855</td><td>6.243</td><td>2.355</td><td>1.090</td></tr>
+    <tr><td>GeoCLNO (Ours)</td><td>ErrorJ (%)</td><td>4.644</td><td>2.548</td><td>1.953</td><td>1.402</td><td>1.136</td><td>0.704</td></tr>
+    </tbody></table></figure></section></article>`;
+    const md = convertFullText(html, "https://arxiv.org/html/").blocks.join("\n\n");
+    expect(md).toContain("*TABLE IV: Prediction Accuracy*");
+    expect(md).toContain("| Sampling | Method | Metric | Training samples / 120 | Training samples / 150 | Training samples / 180 | Training samples / 240 | Training samples / 360 | Training samples / 720 |");
+    expect(md).toContain("| Regular | GI-KANO\\[24\\] | ErrorJ (%) | 34\\.875 |");
+    expect(md).toContain("|   | GeoCLNO (Ours) | ErrorJ (%) | 4\\.644 |");
+    expect(md).not.toContain("**Training samples:**");
   });
 
   it("a long chapter sub-splits with (continued), never over the limit", async () => {
@@ -365,10 +400,10 @@ describe("chapter-by-chapter parts (v1.6.8)", () => {
       { title: "T", abstract: "Abs." },
       convertFullText(html, "https://arxiv.org/html/"), "note");
     expect(parts.length).toBeGreaterThan(3);
-    for (const p of parts) expect(utf8Bytes(p)).toBeLessThanOrEqual(RICH_MESSAGE_LIMIT);
-    expect(parts[1]).toContain("## 1 Big Chapter");
-    expect(parts[2]).toContain("1 Big Chapter (continued)");
-    expect(parts[parts.length - 1]).toContain("## 2 Small");
+    for (const p of parts) expect(utf8Bytes(p.markdown)).toBeLessThanOrEqual(RICH_MESSAGE_LIMIT);
+    expect(parts[1].markdown).toContain("## 1 Big Chapter");
+    expect(parts[2].markdown).toContain("1 Big Chapter (continued)");
+    expect(parts[parts.length - 1].markdown).toContain("## 2 Small");
   });
 
   it("no top-level sections: single chunked flow, nothing lost", async () => {
@@ -378,8 +413,8 @@ describe("chapter-by-chapter parts (v1.6.8)", () => {
       { title: "T", abstract: "Abs." },
       convertFullText(html, "https://arxiv.org/html/"), "note");
     expect(parts).toHaveLength(1);
-    expect(parts[0]).toContain("Only paragraphs.");
-    expect(parts[0]).toContain("Even more.");
+    expect(parts[0].markdown).toContain("Only paragraphs.");
+    expect(parts[0].markdown).toContain("Even more.");
   });
 
   it("math norm \\| inside a table cell does not break the column count", () => {

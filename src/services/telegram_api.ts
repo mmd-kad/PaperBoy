@@ -183,7 +183,7 @@ export async function sendTelegramRichMessage(
   markdown: string,
   logger: Logger,
   opts: { silent?: boolean } = {}
-): Promise<{ ok: boolean; description?: string }> {
+): Promise<{ ok: boolean; description?: string; messageId?: number }> {
   const body: any = { chat_id: chatId, rich_message: { markdown } };
   if (opts.silent) body.disable_notification = true;
   try {
@@ -193,7 +193,7 @@ export async function sendTelegramRichMessage(
       body: JSON.stringify(body),
     });
     const result: any = await response.json().catch(() => null);
-    if (result?.ok) return { ok: true };
+    if (result?.ok) return { ok: true, messageId: result.result?.message_id };
     if (result?.parameters?.retry_after) {
       logger.warn(`Rate limited, waiting ${result.parameters.retry_after}s`);
       await sleep(result.parameters.retry_after * 1000);
@@ -203,7 +203,7 @@ export async function sendTelegramRichMessage(
         body: JSON.stringify(body),
       });
       const retryResult: any = await retry.json().catch(() => null);
-      if (retryResult?.ok) return { ok: true };
+      if (retryResult?.ok) return { ok: true, messageId: retryResult.result?.message_id };
       return { ok: false, description: String(retryResult?.description || `HTTP ${retry.status}`).slice(0, 200) };
     }
     return { ok: false, description: String(result?.description || `HTTP ${response.status}`).slice(0, 200) };

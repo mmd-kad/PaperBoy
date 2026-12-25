@@ -7,7 +7,7 @@
 // Converted parts are cached in KV so re-taps are instant.
 
 import { Env } from "../types";
-import { cleanInvisibleChars, decodeHtmlEntities, Logger } from "../utils/helpers";
+import { cleanInvisibleChars, decodeHtmlEntities, escapeHtml, Logger } from "../utils/helpers";
 import { buildRichHeader, buildRichPaper, chunkRichBlocks, escapeMarkdown, markdownUrl, RichPaper } from "./digest";
 
 const UA = "paperboy/1.6 (+https://github.com/mmd-kad/PaperBoy)";
@@ -32,8 +32,14 @@ const CACHE_MAX_BYTES = 500_000;
 
 export type FullTextSource = "arxiv-html" | "europepmc" | "crossref-tdm" | "abstract" | "too-large";
 
+export interface ReadPart {
+  /** Index label: "Front matter", chapter title, "References", … */
+  title: string;
+  markdown: string;
+}
+
 export interface ReadNowResult {
-  parts: string[];
+  parts: ReadPart[];
   source: FullTextSource;
   /** Cache format version; older entries (math markers, soft hyphens) regenerate. */
   v?: number;
@@ -262,10 +268,19 @@ function figureBlocks(node: Node, ctx: Ctx): string[] {
       // GFM image syntax; Telegram rich Markdown renders media blocks from it.
       const alt = caption.replace(/\$/g, "")
         .replace(/\\(.)/g, "$1").replace(/[\[\]]/g, "").slice(0, 200);
-      blocks.push(`![${alt || "Figure"}](${markdownUrl(url)})`);
-      // Telegram may not render SVG inline; the caption link below guarantees
-      // the figure is reachable either way, never silently missing.
-      if (/\.svg(\?|#|$)/i.test(url) || (img.attrs.type || "").includes("svg")) svgLinks.push(url);
+      // Telegram cannot draw SVG (it fetches embedded pictures itself and
+      // an SVG it cannot rasterise can reject the whole message), so SVG
+      // figures embed via the wsrv.nl image proxy, which converts to PNG
+      // outside the Worker — no CPU cost here. White background keeps
+      // black line art readable in dark theme. The caption keeps the
+      // original "open figure" link, and the simplified retry drops the
+      // proxy image entirely if the proxy is ever the problem.
+      const isSvg = /\.svg(\?|#|$)/i.test(url) || (img.attrs.type || "").includes("svg");
+      const shown = isSvg
+        ? `https://wsrv.nl/?url=${encodeURIComponent(url)}&output=png&w=1600&bg=white`
+        : url;
+      blocks.push(`![${alt || "Figure"}](${markdownUrl(shown)})`);
+      if (isSvg) svgLinks.push(url);
     }
   }
   if (caption || svgLinks.length) {
@@ -278,6 +293,11 @@ function figureBlocks(node: Node, ctx: Ctx): string[] {
   return blocks;
 }
 
+/** Pipe-table column cap. Telegram tables scroll sideways, so a real
+ *  table up to this width beats key-value degradation (GeoCLNO Table IV
+ *  is 9 columns and degraded ugly at the old cap of 8). */
+const MAX_TABLE_COLS = 12;
+
 function tableBlock(node: Node, ctx: Ctx): string[] {
   if (hasClass(node, "ltx_equation") || hasClass(node, "ltx_eqn_table")) {
     const maths: Node[] = [];
@@ -289,25 +309,30 @@ function tableBlock(node: Node, ctx: Ctx): string[] {
     return maths.map(m => mathMarkdown(m, ctx, true).trim()).filter(Boolean);
   }
   // Grid with colspan/rowspan expansion: a spanned cell's text goes in its
-  // first slot, the covered slots stay blank, so columns never shift.
-  const rows: string[][] = [];
+  // first slot, covered slots stay blank (header spans repeat their text so
+  // multi-row headers merge per column), so columns never shift.
+  interface Row { cells: string[]; header: boolean }
+  const rows: Row[] = [];
   const carried = new Map<number, number>(); // column -> rows still covered
-  const collectRows = (n: Node) => {
+  const collectRows = (n: Node, inThead: boolean) => {
     if (n.tag === "tr") {
+      const cellNodes = n.children.filter(
+        (c): c is Node => typeof c !== "string" && (c.tag === "td" || c.tag === "th"));
+      const header = inThead || (cellNodes.length > 0 && cellNodes.every(c => c.tag === "th"));
       const cells: string[] = [];
       let col = 0;
       const fillCarried = () => {
         while ((carried.get(col) || 0) > 0) { cells[col] = " "; col++; }
       };
-      for (const c of n.children) {
-        if (typeof c === "string" || (c.tag !== "td" && c.tag !== "th")) continue;
+      for (const c of cellNodes) {
         fillCarried();
-        const colspan = Math.min(Math.max(parseInt(c.attrs.colspan || "1", 10) || 1, 1), 12);
+        const colspan = Math.min(Math.max(parseInt(c.attrs.colspan || "1", 10) || 1, 1), 16);
         const rowspan = Math.min(Math.max(parseInt(c.attrs.rowspan || "1", 10) || 1, 1), 60);
         // Escape bare pipes only: math already carries \| (norms), and
         // re-escaping it to \\| turns it back into a column delimiter.
-        cells[col] = inlineText(c, ctx).replace(/(?<!\\)\|/g, "\\|").replace(/\n/g, " ") || " ";
-        for (let k = 1; k < colspan; k++) cells[col + k] = " ";
+        const text = inlineText(c, ctx).replace(/(?<!\\)\|/g, "\\|").replace(/\n/g, " ") || " ";
+        cells[col] = text;
+        for (let k = 1; k < colspan; k++) cells[col + k] = header ? text : " ";
         if (rowspan > 1) {
           for (let k = 0; k < colspan; k++) carried.set(col + k, rowspan);
         }
@@ -317,24 +342,41 @@ function tableBlock(node: Node, ctx: Ctx): string[] {
       for (const [c, left] of carried) {
         if (left <= 1) carried.delete(c); else carried.set(c, left - 1);
       }
-      if (cells.length) rows.push(cells);
+      if (cells.length) rows.push({ cells, header });
       return;
     }
     // Don't descend into a nested table: its rows are not this table's rows
     // (its text still flattens into the containing cell via inlineText).
     if (n !== node && n.tag === "table") return;
-    for (const c of n.children) if (typeof c !== "string") collectRows(c);
+    for (const c of n.children) if (typeof c !== "string") collectRows(c, inThead || n.tag === "thead");
   };
-  collectRows(node);
+  collectRows(node, false);
   if (!rows.length) return [];
-  const width = Math.max(...rows.map(r => r.length));
-  const grid = rows.map(r => [...r, ...Array(width).fill(" ")].slice(0, width));
-  const header = grid[0].map(h => h.trim() || " ");
-  // Very wide tables render unreadably as pipe tables on a phone; degrade
-  // to one key-value block per row instead of dropping columns.
-  if (width > 8) {
+  const width = Math.max(...rows.map(r => r.cells.length));
+  const grid = rows.map(r => [...r.cells, ...Array(width).fill(" ")].slice(0, width));
+  // Merge leading header rows into one header line, per column:
+  // "Training samples" (colspan) over "120" becomes "Training samples / 120";
+  // a rowspan "Sampling" stays "Sampling". No header rows: first row is data
+  // under blank headers, as before.
+  let headerRows = 0;
+  while (headerRows < rows.length && rows[headerRows].header) headerRows++;
+  if (headerRows === rows.length) headerRows = Math.max(0, rows.length - 1);
+  const header: string[] = [];
+  for (let col = 0; col < width; col++) {
+    const pieces: string[] = [];
+    for (let r = 0; r < Math.max(headerRows, 1); r++) {
+      const piece = (grid[r][col] || "").trim();
+      if (piece && pieces[pieces.length - 1] !== piece) pieces.push(piece);
+    }
+    header.push(pieces.join(" / ") || " ");
+  }
+  const dataRows = grid.slice(Math.max(headerRows, 1));
+  // Beyond the cap a pipe table is unreadable even scrolling; degrade to
+  // one key-value block per row, values labelled with their OWN column
+  // header (the old code repeated the first header for every value).
+  if (width > MAX_TABLE_COLS) {
     const blocks: string[] = [];
-    for (const row of grid.slice(1, 61)) {
+    for (const row of dataRows.slice(0, 60)) {
       const lines: string[] = [];
       row.forEach((cell, i) => {
         const value = cell.trim();
@@ -344,16 +386,16 @@ function tableBlock(node: Node, ctx: Ctx): string[] {
       });
       if (lines.length) blocks.push(lines.join("\n"));
     }
-    if (grid.length > 61) blocks.push("*Table trimmed — full table in the original paper.*");
+    if (dataRows.length > 60) blocks.push("*Table trimmed — full table in the original paper.*");
     return blocks.length ? blocks : [];
   }
-  const capped = grid.slice(0, 60);
+  const capped = dataRows.slice(0, 60);
   const lines = [
     `| ${header.join(" | ")} |`,
     `| ${Array(width).fill("---").join(" | ")} |`,
-    ...capped.slice(1).map(r => `| ${r.join(" | ")} |`),
+    ...capped.map(r => `| ${r.join(" | ")} |`),
   ];
-  if (rows.length > 60) {
+  if (dataRows.length > 60) {
     lines.push("", "*Table trimmed — full table in the original paper.*");
   }
   return [lines.join("\n")];
@@ -640,9 +682,24 @@ function plainHeading(block: string): string {
  * point); only unheaded material before the first section joins part 1.
  * A paper with no top-level sections falls back to one chunked flow.
  */
+/** Wrap a chapter part's body in an expandable <details> so EVERY part
+ *  gets Telegram's collapse/"Show more" (v1.6.9, user request: short parts
+ *  didn't collapse, and collapsed chapters are easier to scan on desktop).
+ *  The chapter heading stays visible above the fold. */
+export function wrapShowMore(markdown: string, title: string): string {
+  const nl = markdown.indexOf("\n");
+  const firstLine = nl === -1 ? markdown : markdown.slice(0, nl);
+  const hasHeading = /^#{1,6}\s+/.test(firstLine);
+  const heading = hasHeading ? firstLine : `## ${escapeMarkdown(title)}`;
+  const body = (hasHeading ? markdown.slice(nl + 1) : markdown).trim();
+  if (!body) return markdown;
+  const summary = escapeHtml(title.replace(/\s+/g, " ").trim().slice(0, 120));
+  return `${heading}\n\n<details><summary>📖 Show more — ${summary}</summary>\n\n${body}\n\n</details>`;
+}
+
 export function buildChapterParts(
   paper: RichPaper, converted: ConvertedPaper, sourceNote: string
-): string[] {
+): ReadPart[] {
   const enriched: RichPaper = {
     ...paper,
     abstract: paper.abstract || converted.abstract,
@@ -698,16 +755,26 @@ export function buildChapterParts(
     }
   }
   if (!chapters.length) {
-    return chunkRichBlocks([...front, ...body], enriched.title);
+    return chunkRichBlocks([...front, ...body], enriched.title)
+      .map((markdown, i) => ({ title: i === 0 ? "Front matter" : `${enriched.title} (continued)`, markdown }));
   }
-  const parts = chunkRichBlocks([...front, ...preface], enriched.title);
+  // Front matter stays visible (title/abstract/contents); chapter and
+  // references parts collapse behind "Show more". Chunk with headroom for
+  // the <details> wrapper so wrapped parts stay under the limit.
+  const parts: ReadPart[] = chunkRichBlocks([...front, ...preface], enriched.title)
+    .map((markdown, i) => ({ title: i === 0 ? "Front matter" : "Front matter (continued)", markdown }));
   for (const chapter of chapters) {
-    parts.push(...chunkRichBlocks(chapter.blocks, chapter.title || enriched.title));
+    const title = chapter.title || enriched.title;
+    const chunks = chunkRichBlocks(chapter.blocks, title, 30_400);
+    chunks.forEach((chunk, i) => {
+      const label = i === 0 ? title : `${title} (continued)`;
+      parts.push({ title: label, markdown: wrapShowMore(chunk, label) });
+    });
   }
   return parts;
 }
 
-function assemble(paper: RichPaper, converted: ConvertedPaper, sourceNote: string): { parts: string[] } {
+function assemble(paper: RichPaper, converted: ConvertedPaper, sourceNote: string): { parts: ReadPart[] } {
   return { parts: buildChapterParts(paper, converted, sourceNote) };
 }
 
@@ -718,9 +785,9 @@ export async function peekCachedReadNow(env: Env, paperId?: string): Promise<Rea
     const cached = await env.PAPER_KV.get(CACHE_PREFIX + paperId);
     if (!cached) return null;
     const parsed = JSON.parse(cached);
-    // Pre-1.6.8 entries are byte-packed parts (and older ones carry math
-    // markers / soft hyphens) — regenerate as chapter parts.
-    if (parsed.v !== 4) return null;
+    // Older entries predate embedded SVG figures (and older still are
+    // untitled byte-packed parts / carry math markers) — regenerate.
+    if (parsed.v !== 6) return null;
     return Array.isArray(parsed.parts) && parsed.parts.length ? parsed as ReadNowResult : null;
   } catch {
     return null;
@@ -737,7 +804,7 @@ export async function buildReadNow(env: Env, paper: RichPaper & { id?: string },
   if (cached) return cached;
 
   const finish = async (result: ReadNowResult): Promise<ReadNowResult> => {
-    result = { ...result, v: 4 };
+    result = { ...result, v: 6 };
     if (cacheKey && result.source !== "abstract") {
       try {
         const value = JSON.stringify(result);
@@ -834,7 +901,8 @@ export async function buildReadNow(env: Env, paper: RichPaper & { id?: string },
     // re-download a megabyte just to refuse it again.
     const note = `📚 *This paper is very large — converting it here could exceed the Worker's CPU limit, so here's the abstract. [Read the full text](${markdownUrl(tooLargeUrl)}).*`;
     return finish({
-      parts: buildRichPaper({ ...paper, ...pickMeta(enrichment), abstract: paper.abstract || enrichment.abstract }, note),
+      parts: buildRichPaper({ ...paper, ...pickMeta(enrichment), abstract: paper.abstract || enrichment.abstract }, note)
+        .map(markdown => ({ title: "Abstract", markdown })),
       source: "too-large",
     });
   }
@@ -844,7 +912,8 @@ export async function buildReadNow(env: Env, paper: RichPaper & { id?: string },
     ? `📄 *No open HTML full text found — [open-access PDF](${markdownUrl(pdf)}) is available; abstract below.*`
     : "📄 *No open full text found (publisher copy may be paywalled) — abstract and links below.*";
   return {
-    parts: buildRichPaper({ ...paper, ...pickMeta(enrichment), abstract: paper.abstract || enrichment.abstract }, note),
+    parts: buildRichPaper({ ...paper, ...pickMeta(enrichment), abstract: paper.abstract || enrichment.abstract }, note)
+      .map(markdown => ({ title: "Abstract", markdown })),
     source: "abstract",
   };
 }

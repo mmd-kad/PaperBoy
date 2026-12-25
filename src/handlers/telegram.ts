@@ -500,8 +500,33 @@ async function undoEdit(env: Env, query: any, tag: string, logger: Logger): Prom
 // ---------------------------------------------------------------------------
 
 async function botUsername(env: Env): Promise<string | undefined> {
+  try {
+    const cached = await env.PAPER_KV.get("bot:username");
+    if (cached) return cached;
+  } catch { /* fall through to getMe */ }
   const me = await callTelegram(env.TELEGRAM_BOT_TOKEN, "getMe");
-  return me?.ok ? me.result?.username : undefined;
+  const username = me?.ok ? me.result?.username : undefined;
+  if (username) {
+    try { await env.PAPER_KV.put("bot:username", username); } catch { /* best-effort */ }
+  }
+  return username;
+}
+
+/**
+ * Tappable link to a message, where Telegram allows constructing one:
+ * channels/supergroups via t.me/c/<internal id>/<message id>, private bot
+ * chats via t.me/<bot username>/<message id>. Undefined when neither form
+ * applies (then the index lists parts without links).
+ */
+export function telegramMessageLink(
+  chatId: number | undefined, messageId: number | undefined, username?: string
+): string | undefined {
+  if (!chatId || !messageId) return undefined;
+  if (chatId < 0) {
+    const internal = String(chatId).replace(/^-100/, "").replace(/^-/, "");
+    return `https://t.me/c/${internal}/${messageId}`;
+  }
+  return username ? `https://t.me/${username}/${messageId}` : undefined;
 }
 
 async function setupUrl(env: Env): Promise<string> {
@@ -1184,6 +1209,9 @@ function readTarget(query: any): { chatId: number; fromChannel: boolean } {
  *  one construct Telegram rejects can never collapse the whole paper to a
  *  single classic abstract post (the 1.6.3–1.6.7 regression). Part 1
  *  sounds, the rest arrive silently: the tapper is already looking.
+ *  A final silent index message (v1.6.9) says how many parts the paper
+ *  was split into, links to each part's message, and carries
+ *  "⬆️ Go to top" (part 1) + "Original post" jump links.
  *  Returns false when nothing could be delivered. */
 async function sendReadNow(
   env: Env,
@@ -1195,11 +1223,12 @@ async function sendReadNow(
   // Whole paper when an open full text exists (arXiv HTML / Europe PMC /
   // publisher TDM), abstract + links otherwise. Cached in KV after first tap.
   const { parts } = await buildReadNow(env, record, logger);
+  const sentIds: Array<number | undefined> = [];
   let delivered = 0;
   for (let i = 0; i < parts.length; i++) {
     const silent = i > 0;
     const label = `part ${i + 1}/${parts.length}`;
-    const validated = validateRichMarkdown(parts[i]);
+    const validated = validateRichMarkdown(parts[i].markdown);
     let r = await sendTelegramRichMessage(
       env.TELEGRAM_BOT_TOKEN, targetChatId, validated, logger, { silent });
     if (!r.ok) {
@@ -1207,18 +1236,20 @@ async function sendReadNow(
       r = await sendTelegramRichMessage(
         env.TELEGRAM_BOT_TOKEN, targetChatId, simplifyRichMarkdown(validated), logger, { silent });
     }
-    if (r.ok) { delivered++; continue; }
+    if (r.ok) { delivered++; sentIds.push(r.messageId); continue; }
     logger.warn(`read-now rich ${label} rejected again: ${r.description} — classic text chunks`);
     let chunkSent = 0;
+    let firstChunkId: number | undefined;
     const chunks = richToClassicChunks(validated);
     for (let c = 0; c < chunks.length; c++) {
       const sentChunk = await sendTelegramMessage(
         env.TELEGRAM_BOT_TOKEN, targetChatId, chunks[c], logger, undefined,
         { silent: silent || c > 0 });
-      if (sentChunk.ok) chunkSent++;
+      if (sentChunk.ok) { chunkSent++; firstChunkId ??= sentChunk.result?.message_id; }
       else logger.warn(`read-now classic ${label} chunk ${c + 1}/${chunks.length} failed: ${sentChunk.description}`);
     }
     if (chunkSent > 0) delivered++;
+    sentIds.push(firstChunkId);
   }
   if (delivered === 0) {
     // Everything failed (network/Telegram outage): last resort, the
@@ -1242,6 +1273,27 @@ async function sendReadNow(
     await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, targetChatId,
       "⚠️ Part of that paper could not be sent — open the title link for the full text.",
       logger, undefined, { silent: true });
+  }
+  if (parts.length > 1) {
+    const username = await botUsername(env);
+    const linkFor = (chatId: number | undefined, messageId: number | undefined, label: string) => {
+      const url = telegramMessageLink(chatId, messageId, username);
+      return url ? `<a href="${url}">${escapeHtml(label)}</a>` : escapeHtml(label);
+    };
+    const lines = [
+      `📚 <b>This paper was split into ${parts.length} parts:</b>`,
+      ...parts.map((part, i) =>
+        `${i + 1}. ${linkFor(targetChatId, sentIds[i], part.title)}`),
+    ];
+    const jumps: string[] = [];
+    const top = telegramMessageLink(targetChatId, sentIds[0], username);
+    if (top) jumps.push(`<a href="${top}">⬆️ Go to top</a>`);
+    const original = telegramMessageLink(
+      query.message?.chat?.id, query.message?.message_id, username);
+    if (original) jumps.push(`<a href="${original}">📌 Original post</a>`);
+    if (jumps.length) lines.push("", jumps.join(" · "));
+    await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, targetChatId,
+      lines.join("\n"), logger, undefined, { silent: true });
   }
   return true;
 }

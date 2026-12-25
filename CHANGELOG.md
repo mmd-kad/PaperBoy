@@ -5,6 +5,13 @@ the owner is told an update is available. Keep them short and in plain English.
 Bullets under a "### Manual wrangler steps" heading are shown as a manual step
 (an update never changes your wrangler.toml).
 
+## 1.6.9 — 2026-12-25
+
+- 📰 Read now chapters now collapse behind a "📖 Show more" tap — every chapter and the references, short ones too, so a long paper is easy to scan (especially on desktop). The first message (title, abstract, contents) stays open.
+- After the chapters, a short index message lists how many parts the paper was split into, with a tappable link to each part, plus "⬆️ Go to top" and "📌 Original post" jump links.
+- Fixed: wide tables (like a 9-column results table) degraded into a confusing repeated-label list. Tables up to 12 columns now render as real tables, including two-row headers ("Training samples / 120"); only wider ones become key-value rows, correctly labelled.
+- SVG figures now embed in the paper like other pictures: Telegram cannot draw SVG itself, so they are converted to PNG on the way by the wsrv.nl image service (which sees the public figure address), with the original "open figure" link kept under each one. If that service is ever unreachable, the chapter retries without the converted picture and the link still works.
+
 ## 1.6.8 — 2026-12-25
 
 - 📰 Read now sends the paper chapter by chapter: first the title, authors, abstract and table of contents, then each chapter as its own rich message (figures and tables inside their chapter), references last. A very long chapter continues in a follow-up message. The first message sounds, the chapters arrive silently.

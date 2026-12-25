@@ -124,7 +124,7 @@ function blockWeight(block: string): number {
 
 /** Pack markdown blocks into rich messages under the limit, splitting an
  *  oversized block at line/word boundaries. Continued parts get a heading. */
-export function chunkRichBlocks(blocks: string[], title: string): string[] {
+export function chunkRichBlocks(blocks: string[], title: string, limit: number = RICH_MESSAGE_LIMIT): string[] {
   const continued = `## 📰 ${escapeMarkdown(title)} (continued)`;
   const parts: string[] = [];
   let current = "";
@@ -133,7 +133,7 @@ export function chunkRichBlocks(blocks: string[], title: string): string[] {
   for (const block of blocks) {
     if (!block.trim()) continue;
     const candidate = current ? current + "\n\n" + block : block;
-    if (utf8Bytes(candidate) <= RICH_MESSAGE_LIMIT
+    if (utf8Bytes(candidate) <= limit
       && currentWeight + blockWeight(block) <= RICH_BLOCK_LIMIT) {
       current = candidate;
       currentWeight += blockWeight(block);
@@ -143,7 +143,7 @@ export function chunkRichBlocks(blocks: string[], title: string): string[] {
     let rest = block;
     while (rest.length > 0) {
       const prefix = parts.length ? continued + "\n\n" : "";
-      const room = RICH_MESSAGE_LIMIT - utf8Bytes(prefix);
+      const room = limit - utf8Bytes(prefix);
       if (utf8Bytes(rest) <= room) { current = prefix + rest; currentWeight = blockWeight(current); rest = ""; break; }
       // Largest character cut whose UTF-8 size fits the room.
       let lo = 0, hi = rest.length;
@@ -175,6 +175,13 @@ function isSvgUrl(url: string): boolean {
   return /\.svg(\?|#|$)/i.test(url);
 }
 
+/** SVG figures embed as PNGs converted by the wsrv.nl proxy (see
+ *  figureBlocks in fulltext.ts); those URLs are raster output, not SVG,
+ *  even though the encoded source URL inside them ends in .svg. */
+function isWsrvPngUrl(url: string): boolean {
+  return /^https:\/\/wsrv\.nl\/\?/i.test(url) && /[?&]output=png(&|$)/i.test(url);
+}
+
 /** Split a pipe-table row into cells, respecting \| escapes. */
 function tableCells(line: string): string[] {
   const cells: string[] = [];
@@ -194,10 +201,11 @@ const isTableSeparator = (line: string) => /^\s*\|[\s:|-]+\|\s*$/.test(line) && 
 
 /**
  * Make a rich-Markdown part safe to send:
- * - SVG figures become tappable links, not embedded media. Telegram fetches
- *   embedded images server-side and an SVG it cannot rasterise can reject
- *   the WHOLE message (prime suspect for the 1.6.3+ read-now regression:
- *   Fig. 1 of GeoCLNO is an SVG, and the first part died with it).
+ * - Raw SVG figures become tappable links, not embedded media. Telegram
+ *   fetches embedded images server-side and an SVG it cannot rasterise
+ *   can reject the WHOLE message (prime suspect for the 1.6.3+ read-now
+ *   regression: Fig. 1 of GeoCLNO is an SVG, and the first part died with
+ *   it). SVG figures converted to PNG via wsrv.nl are raster and stay.
  * - Non-http(s) image URLs become links/text, never media.
  * - Pipe tables get consistent column counts (rows padded/truncated to the
  *   header width, separator normalised).
@@ -205,7 +213,7 @@ const isTableSeparator = (line: string) => /^\s*\|[\s:|-]+\|\s*$/.test(line) && 
  */
 export function validateRichMarkdown(md: string): string {
   let out = md.replace(IMAGE_RE, (whole, alt: string, url: string) => {
-    if (/^https?:\/\//i.test(url) && !isSvgUrl(url)) return whole;
+    if (/^https?:\/\//i.test(url) && (isWsrvPngUrl(url) || !isSvgUrl(url))) return whole;
     const label = alt.trim() || "Figure";
     return /^https?:\/\//i.test(url) ? `[🖼 ${label}](${url})` : `🖼 ${label}`;
   });
@@ -247,7 +255,11 @@ export function validateRichMarkdown(md: string): string {
  * a link, display math becomes inline math, <details> wrappers drop.
  */
 export function simplifyRichMarkdown(md: string): string {
+  // wsrv.nl proxy images drop out entirely: if the proxy is down, the
+  // retry must not depend on it. The caption's original "open figure"
+  // link stays, so the figure is still one tap away.
   let out = md.replace(IMAGE_RE, (_w, alt: string, url: string) =>
+    isWsrvPngUrl(url) ? "" :
     /^https?:\/\//i.test(url) ? `[🖼 ${alt.trim() || "Figure"}](${url})` : `🖼 ${alt.trim() || "Figure"}`);
   out = out.replace(/\$\$([\s\S]*?)\$\$/g, (_w, tex: string) => `$${tex.replace(/\s+/g, " ").trim()}$`);
   out = out.replace(/<\/?details\b[^>]*>|<\/?summary\b[^>]*>/gi, "");
