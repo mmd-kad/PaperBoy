@@ -1,13 +1,13 @@
 {
-  "version": "1.6.1",
+  "version": "1.6.2",
   "released": "2026-12-25",
   "notes": [
-    "New: every delivered paper now has a ➕ button beside 👍/👎. Tap it and two more buttons appear under that paper: ☆ Bookmark saves it to your list (/saved shows them, tap again to remove), and 📰 Read now sends that one paper as a single readable message with the full abstract. Reading is per paper now, when you choose it — so the end of a delivery is back to the histogram picture with its caption as the one sounding message, instead of the all-papers digest from 1.6.0."
+    "📰 Read now sends the whole paper, not just the abstract: when an open full text exists (arXiv HTML version, Europe PMC open access, or a publisher open copy), you get the complete paper inside Telegram — table of contents, every section, figures with captions, tables, equations and references, split across messages if long. When no open copy exists (paywalled journal papers), you get the abstract with all links, plus an open-access PDF link when one is known. The fetched paper is cached, so tapping 📰 again is instant."
   ],
   "bundle": "update/bundle.json",
-  "sha256": "e3eb33326b821a34777e689cfeb4b2bf1f87fe272a6242ccccffff2506d57462",
+  "sha256": "60d611c4f547f26e22b18493d90dafa6d96daf9e8ea35d104169b6a5645fd86e",
   "worker": "update/worker.js",
-  "worker_sha256": "f7e3233aa01f3eb95d08f415efb382c3dcf8997d20f6663d949e6c8e14b218b6",
+  "worker_sha256": "0a5b34c7ded99246e3bca78db81e28045337b264b2e86df52e9d4e930326e0b7",
   "main_module": "worker.js",
   "compatibility_date": "2024-11-01",
   "compatibility_flags": []

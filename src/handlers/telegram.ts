@@ -33,7 +33,7 @@ import {
   Bookmark,
   FeedbackRecord,
 } from "../services/history";
-import { buildRichPaper } from "../services/digest";
+import { buildReadNow } from "../services/fulltext";
 import { buildReviewCard, extractCandidateTerms } from "../services/review";
 import {
   parseTaxonomy,
@@ -1093,7 +1093,9 @@ async function sendReadNow(
   const chat = query.message?.chat;
   const fromChannel = chat?.type === "channel" || chat?.type === "supergroup" || chat?.type === "group";
   const targetChatId = fromChannel || !chat?.id ? query.from.id : chat.id;
-  const parts = buildRichPaper(record);
+  // Whole paper when an open full text exists (arXiv HTML / Europe PMC /
+  // publisher TDM), abstract + links otherwise. Cached in KV after first tap.
+  const { parts } = await buildReadNow(env, record, logger);
   let sent = 0;
   for (const part of parts) {
     const r = await sendTelegramRichMessage(env.TELEGRAM_BOT_TOKEN, targetChatId, part, logger);
@@ -1204,8 +1206,15 @@ async function handleCallbackQuery(
   }
 
   if (action === "r") {
-    const toast = await sendReadNow(env, query, record, logger);
-    await answerCallbackQuery(env, query.id, toast, logger);
+    // Answer first: fetching the full paper can take seconds. The webhook
+    // handler itself runs inside ctx.waitUntil (index.ts), so the work
+    // continues after this toast.
+    const chatType = query.message?.chat?.type;
+    await answerCallbackQuery(env, query.id,
+      chatType === "private" || !chatType
+        ? "📰 Fetching the full paper…"
+        : "📰 Fetching the full paper — it will arrive in your bot chat", logger);
+    await sendReadNow(env, query, record, logger);
     return new Response("OK");
   }
 
@@ -1818,7 +1827,7 @@ async function handleUpdateInner(
       "/help - Show this message.\n\n" +
       "A digest runs automatically once a day at the time set in /settings.\n" +
       "Tap 👍/👎 under any paper — votes are kept for two weeks so thresholds can be tuned.\n" +
-      "Tap ➕ under a paper for ⭐ Bookmark and 📰 Read now (the full paper as one readable message).";
+      "Tap ➕ under a paper for ⭐ Bookmark and 📰 Read now (the whole paper — contents, figures, tables — when an open full text exists).";
 
     await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, helpMsg, logger);
     return new Response("OK");

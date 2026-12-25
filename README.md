@@ -392,9 +392,12 @@ topics file, which is sent as a `.txt`.
 vote buttons are replaced with the recorded choice so a message cannot be voted twice; ➕
 stays). Votes are kept for two weeks and summarised by `/feedback`. **➕** expands a second
 row: **☆ Bookmark** saves the paper to `/saved` (tap again to remove; ⭐ shows it is saved)
-and **📰 Read now** sends that single paper as one readable rich message with the full
-abstract — to your private chat when the button was tapped in a channel, so the channel
-stays clean. ➖ collapses the row again.
+and **📰 Read now** sends that single paper as readable rich messages with the **whole
+paper** — table of contents, sections, figures, tables, equations, references — whenever
+an open full text exists (arXiv HTML version, Europe PMC open access, publisher open
+copy); paywalled papers fall back to the abstract with all links (plus an open-access
+PDF link when known). It goes to your private chat when tapped in a channel, so the
+channel stays clean, and is cached after the first fetch. ➖ collapses the row again.
 
 **On review cards** — `👍 Publish` / `👎 Keep out`, plus `◀ / ▶` navigation:
 - 👍 publishes the paper (to your chat or channel) and adds one taxonomy phrase (`↩ Undo` reverts it).
@@ -488,7 +491,8 @@ src/
     cf_install.ts          Install into the owner's account through the Cloudflare API
     query.ts               Search chunks + rotation + arXiv categories from the active taxonomy
     update.ts              Version check, bundle verification, update plan, GitHub commits
-    digest.ts              One paper as a rich message for 📰 Read now (Markdown + chunking)
+    digest.ts              Rich-message header/chunking for 📰 Read now
+    fulltext.ts            Whole-paper fetch + HTML/XML → rich Markdown conversion
     telegram_api.ts        Low-level Telegram Bot API calls
   version.ts               The running version (from package.json)
   brand.ts                 Product name + installer address

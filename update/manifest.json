@@ -28,6 +28,7 @@
   "src/services/chart_font.ts",
   "src/services/crossref.ts",
   "src/services/digest.ts",
+  "src/services/fulltext.ts",
   "src/services/history.ts",
   "src/services/ieee.ts",
   "src/services/openalex.ts",

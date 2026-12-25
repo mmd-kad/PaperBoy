@@ -22,6 +22,9 @@ export interface RichPaper {
   publishedAt?: string;
   doi?: string;
   arxivId?: string;
+  /** Extra metadata when known (full-text header). */
+  license?: string;
+  keywords?: string[];
 }
 
 /** Escape text for rich Markdown. Paper titles/abstracts are untrusted markup. */
@@ -48,7 +51,7 @@ function link(label: string, url?: string): string {
  * RICH_MESSAGE_LIMIT. The abstract is shown in full (not the excerpt the
  * paper post carries); only a pathological abstract needs a second part.
  */
-export function buildRichPaper(paper: RichPaper): string[] {
+export function buildRichHeader(paper: RichPaper, note?: string): string[] {
   const title = paper.title.replace(/\s+/g, " ").trim() || "Untitled paper";
   const head: string[] = [`# 📰 ${link(title, paper.url)}`];
 
@@ -63,48 +66,58 @@ export function buildRichPaper(paper: RichPaper): string[] {
   if (venue && venue !== "Other / no venue") meta.push(`🏛 ${venue}`);
   const date = (paper.publishedAt || "").slice(0, 10);
   if (date) meta.push(date);
+  if (paper.category) meta.push(paper.category);
+  if (paper.license) meta.push(`License: ${paper.license}`);
   if (meta.length) head.push(`*${escapeMarkdown(meta.join(" · "))}*`);
+  if (paper.keywords?.length) head.push(`*Keywords: ${escapeMarkdown(paper.keywords.slice(0, 12).join(", "))}*`);
 
   const links: string[] = [];
   if (paper.url) links.push(`🔗 ${link("Paper", paper.url)}`);
   if (paper.doi) links.push(link(`DOI: ${paper.doi}`, `https://doi.org/${paper.doi}`));
   if (paper.arxivId) links.push(link(`arXiv:${paper.arxivId}`, `https://arxiv.org/abs/${paper.arxivId}`));
   if (links.length) head.push(links.join(" · "));
+  if (note) head.push(note);
+  return head;
+}
 
+export function buildRichPaper(paper: RichPaper, note?: string): string[] {
+  const head = buildRichHeader(paper, note);
   const abstract = (paper.abstract || "").replace(/\s+/g, " ").trim();
   const body = abstract
     ? ["## Abstract", escapeMarkdown(abstract)]
     : ["*No abstract available from the publisher — open the title link.*"];
 
-  const blocks = [...head, ...body];
+  return chunkRichBlocks([...head, ...body], titleOf(paper));
+}
+
+function titleOf(paper: RichPaper): string {
+  return paper.title.replace(/\s+/g, " ").trim() || "Untitled paper";
+}
+
+/** Pack markdown blocks into rich messages under the limit, splitting an
+ *  oversized block at line/word boundaries. Continued parts get a heading. */
+export function chunkRichBlocks(blocks: string[], title: string): string[] {
   const continued = `## 📰 ${escapeMarkdown(title)} (continued)`;
   const parts: string[] = [];
   let current = "";
+  const flush = () => { if (current) { parts.push(current); current = ""; } };
   for (const block of blocks) {
+    if (!block.trim()) continue;
     const candidate = current ? current + "\n\n" + block : block;
-    if (candidate.length <= RICH_MESSAGE_LIMIT) {
-      current = candidate;
-      continue;
-    }
-    if (current) parts.push(current);
-    // One block over the limit (a huge abstract): split it at word boundaries
-    // across parts rather than truncating the paper.
+    if (candidate.length <= RICH_MESSAGE_LIMIT) { current = candidate; continue; }
+    flush();
     let rest = block;
     while (rest.length > 0) {
       const prefix = parts.length ? continued + "\n\n" : "";
       const room = RICH_MESSAGE_LIMIT - prefix.length;
-      if (rest.length <= room) {
-        current = prefix + rest;
-        rest = "";
-      } else {
-        let cut = rest.lastIndexOf(" ", room);
-        if (cut < room / 2) cut = room;
-        parts.push(prefix + rest.slice(0, cut).trimEnd());
-        rest = rest.slice(cut).trimStart();
-        current = "";
-      }
+      if (rest.length <= room) { current = prefix + rest; rest = ""; break; }
+      let cut = rest.lastIndexOf("\n", room);
+      if (cut < room / 2) cut = rest.lastIndexOf(" ", room);
+      if (cut < room / 2) cut = room;
+      parts.push(prefix + rest.slice(0, cut).trimEnd());
+      rest = rest.slice(cut).trimStart();
     }
   }
-  if (current) parts.push(current);
-  return parts;
+  flush();
+  return parts.length ? parts : [continued];
 }

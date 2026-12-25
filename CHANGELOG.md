@@ -5,6 +5,10 @@ the owner is told an update is available. Keep them short and in plain English.
 Bullets under a "### Manual wrangler steps" heading are shown as a manual step
 (an update never changes your wrangler.toml).
 
+## 1.6.2 — 2026-12-25
+
+- 📰 Read now sends the whole paper, not just the abstract: when an open full text exists (arXiv HTML version, Europe PMC open access, or a publisher open copy), you get the complete paper inside Telegram — table of contents, every section, figures with captions, tables, equations and references, split across messages if long. When no open copy exists (paywalled journal papers), you get the abstract with all links, plus an open-access PDF link when one is known. The fetched paper is cached, so tapping 📰 again is instant.
+
 ## 1.6.1 — 2026-12-25
 
 - New: every delivered paper now has a ➕ button beside 👍/👎. Tap it and two more buttons appear under that paper: ☆ Bookmark saves it to your list (/saved shows them, tap again to remove), and 📰 Read now sends that one paper as a single readable message with the full abstract. Reading is per paper now, when you choose it — so the end of a delivery is back to the histogram picture with its caption as the one sounding message, instead of the all-papers digest from 1.6.0.

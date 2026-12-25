@@ -1,0 +1,565 @@
+// 📰 Read now, full paper: fetch an openly available full text and convert
+// it to Telegram rich Markdown (headings, table of contents, figures,
+// tables, math). Sources, best first: arXiv HTML, Europe PMC open-access
+// XML, a publisher TDM HTML/XML link from Crossref. When none exists
+// (paywalled IEEE/Springer/Wiley…), the caller falls back to the abstract
+// message with links — a PDF alone cannot be parsed inside a Worker.
+// Converted parts are cached in KV so re-taps are instant.
+
+import { Env } from "../types";
+import { decodeHtmlEntities, Logger } from "../utils/helpers";
+import { buildRichHeader, buildRichPaper, chunkRichBlocks, escapeMarkdown, markdownUrl, RichPaper } from "./digest";
+
+const UA = "paperboy/1.6 (+https://github.com/mmd-kad/PaperBoy)";
+const FETCH_TIMEOUT_MS = 8000;
+const MAX_INPUT_CHARS = 3_000_000;
+const MAX_FIGURES = 30;
+const MAX_BODY_CHARS = 240_000; // ~8 rich messages; beyond that, link out
+const CACHE_PREFIX = "fulltext:";
+const CACHE_TTL_SECONDS = 30 * 86400;
+const CACHE_MAX_BYTES = 500_000;
+
+export type FullTextSource = "arxiv-html" | "europepmc" | "crossref-tdm" | "abstract";
+export interface ReadNowResult {
+  parts: string[];
+  source: FullTextSource;
+}
+
+// ---------------------------------------------------------------------------
+// Tiny DOM (enough for LaTeXML HTML and JATS XML; no parser dependency)
+// ---------------------------------------------------------------------------
+
+interface Node {
+  tag: string;
+  attrs: Record<string, string>;
+  children: Array<Node | string>;
+}
+
+const VOID_TAGS = new Set(["img", "br", "hr", "meta", "link", "input", "graphic", "inline-graphic", "col"]);
+
+export function parseMarkup(markup: string): Node {
+  const root: Node = { tag: "#root", attrs: {}, children: [] };
+  const stack: Node[] = [root];
+  const token = /<!--[\s\S]*?-->|<!\[CDATA\[([\s\S]*?)\]\]>|<!DOCTYPE[^>]*>|<\?[\s\S]*?\?>|<(\/?)([a-zA-Z][\w:.-]*)((?:\s+[\w:.-]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?)*)\s*(\/?)>|([^<]+)|</g;
+  let m: RegExpExecArray | null;
+  while ((m = token.exec(markup)) !== null) {
+    const top = stack[stack.length - 1];
+    if (m[1] !== undefined) { top.children.push(m[1]); continue; } // CDATA, literal
+    if (m[6] !== undefined) { top.children.push(decodeHtmlEntities(m[6])); continue; }
+    if (m[0] === "<") { top.children.push("<"); continue; }
+    if (!m[3]) continue; // comment / doctype / PI
+    const tag = m[3].toLowerCase();
+    if (m[2] === "/") {
+      for (let i = stack.length - 1; i > 0; i--) {
+        if (stack[i].tag === tag) { stack.length = i; break; }
+      }
+      continue;
+    }
+    const attrs: Record<string, string> = {};
+    const attrRe = /([\w:.-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
+    let a: RegExpExecArray | null;
+    while ((a = attrRe.exec(m[4] || "")) !== null) {
+      attrs[a[1].toLowerCase()] = decodeHtmlEntities(a[2] ?? a[3] ?? a[4] ?? "");
+    }
+    const node: Node = { tag, attrs, children: [] };
+    top.children.push(node);
+    if (m[5] === "/" || VOID_TAGS.has(tag)) continue;
+    if (tag === "script" || tag === "style") {
+      // Skip raw content up to the closing tag.
+      const close = markup.toLowerCase().indexOf(`</${tag}`, token.lastIndex);
+      token.lastIndex = close === -1 ? markup.length : close;
+      continue;
+    }
+    stack.push(node);
+  }
+  return root;
+}
+
+function classes(node: Node): string {
+  return node.attrs.class || "";
+}
+function hasClass(node: Node, name: string): boolean {
+  return classes(node).split(/\s+/).includes(name);
+}
+function findFirst(node: Node, pred: (n: Node) => boolean): Node | null {
+  if (pred(node)) return node;
+  for (const c of node.children) {
+    if (typeof c !== "string") {
+      const hit = findFirst(c, pred);
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+function plainText(node: Node): string {
+  let out = "";
+  for (const c of node.children) out += typeof c === "string" ? c : plainText(c);
+  return out.replace(/\s+/g, " ").trim();
+}
+
+// ---------------------------------------------------------------------------
+// Markup -> rich Markdown blocks
+// ---------------------------------------------------------------------------
+
+export interface ConvertedPaper {
+  blocks: string[];
+  toc: Array<{ level: number; text: string }>;
+  figures: number;
+  abstract?: string;
+}
+
+interface Ctx {
+  baseUrl: string;
+  toc: Array<{ level: number; text: string }>;
+  figures: number;
+  abstract?: string;
+  inReferences: boolean;
+  referenceChars: number;
+}
+
+function resolveUrl(href: string, baseUrl: string): string {
+  try {
+    return new URL(href, baseUrl).toString();
+  } catch {
+    return href;
+  }
+}
+
+function inline(node: Node | string, ctx: Ctx): string {
+  if (typeof node === "string") return escapeMarkdown(node);
+  const tag = node.tag;
+  const inner = () => node.children.map(c => inline(c, ctx)).join("");
+  if (tag === "math" || tag === "inline-formula" || tag === "disp-formula") {
+    const tex = node.attrs.alttext || plainText(findFirst(node, n => n.tag === "annotation") || node);
+    const clean = tex.replace(/\s+/g, " ").trim();
+    if (clean && clean.length < 500) return node.attrs.display === "block" || tag === "disp-formula" ? `\n\n$$${clean}$$\n\n` : `$${clean}$`;
+    return "";
+  }
+  if (tag === "annotation" || tag === "semantics") return tag === "semantics" ? "" : "";
+  if (tag === "a" || tag === "xref" || tag === "ext-link") {
+    const href = node.attrs.href || node.attrs["xlink:href"] || "";
+    const text = inner().trim();
+    if (!text) return "";
+    if (!href || href.startsWith("#")) return text;
+    return `[${text}](${markdownUrl(resolveUrl(href, ctx.baseUrl))})`;
+  }
+  if (tag === "strong" || tag === "b") { const t = inner().trim(); return t ? `**${t}**` : ""; }
+  if (tag === "em" || tag === "i" || tag === "italic") { const t = inner().trim(); return t ? `*${t}*` : ""; }
+  if (tag === "code" || tag === "tt" || tag === "monospace") { const t = plainText(node); return t ? `\`${t.replace(/`/g, "'")}\`` : ""; }
+  if (tag === "br") return " ";
+  if (tag === "img" || tag === "graphic" || tag === "inline-graphic") return "";
+  if (hasClass(node, "ltx_tag")) return inner().trim() + " "; // section/figure numbers
+  return inner();
+}
+
+function inlineText(node: Node, ctx: Ctx): string {
+  return node.children.map(c => inline(c, ctx)).join("").replace(/[ \t]+/g, " ").replace(/ ?\n ?/g, "\n").trim();
+}
+
+function figureBlocks(node: Node, ctx: Ctx): string[] {
+  const blocks: string[] = [];
+  const imgs: Node[] = [];
+  const collect = (n: Node) => {
+    if (n.tag === "img" || n.tag === "graphic") imgs.push(n);
+    for (const c of n.children) if (typeof c !== "string") collect(c);
+  };
+  collect(node);
+  const captionNode = findFirst(node, n =>
+    n.tag === "figcaption" || n.tag === "caption" || hasClass(n, "ltx_caption"));
+  const caption = captionNode ? inlineText(captionNode, ctx) : "";
+  for (const img of imgs) {
+    const src = img.attrs.src || img.attrs["xlink:href"] || "";
+    if (!src || src.includes("arxiv-logo")) continue;
+    if (img.attrs["content-type"] === "thumb") continue;
+    const url = resolveUrl(src, ctx.baseUrl);
+    if (ctx.figures < MAX_FIGURES) {
+      ctx.figures++;
+      // GFM image syntax; Telegram rich Markdown renders media blocks from it.
+      blocks.push(`![${caption.replace(/\\(.)/g, "$1").replace(/[\[\]]/g, "").slice(0, 200) || "Figure"}](${markdownUrl(url)})`);
+    }
+  }
+  if (caption) blocks.push(`*${caption}*`);
+  if (imgs.length && ctx.figures >= MAX_FIGURES && caption) {
+    blocks.push("*More figures in the original paper (link at top).*");
+  }
+  return blocks;
+}
+
+function tableBlock(node: Node, ctx: Ctx): string[] {
+  if (hasClass(node, "ltx_equation") || hasClass(node, "ltx_eqn_table")) {
+    const maths: string[] = [];
+    const collect = (n: Node) => {
+      if (n.tag === "math" && n.attrs.alttext) maths.push(n.attrs.alttext.trim());
+      for (const c of n.children) if (typeof c !== "string") collect(c);
+    };
+    collect(node);
+    return maths.filter(Boolean).map(tex => `$$${tex.replace(/\s+/g, " ")}$$`);
+  }
+  const rows: string[][] = [];
+  const collectRows = (n: Node) => {
+    if (n.tag === "tr") {
+      const cells: string[] = [];
+      for (const c of n.children) {
+        if (typeof c !== "string" && (c.tag === "td" || c.tag === "th")) {
+          cells.push(inlineText(c, ctx).replace(/\|/g, "\\|").replace(/\n/g, " ") || " ");
+        }
+      }
+      if (cells.length) rows.push(cells);
+      return;
+    }
+    for (const c of n.children) if (typeof c !== "string") collectRows(c);
+  };
+  collectRows(node);
+  if (!rows.length) return [];
+  const width = Math.min(Math.max(...rows.map(r => r.length)), 8);
+  const capped = rows.slice(0, 60).map(r => [...r, ...Array(width).fill(" ")].slice(0, width));
+  const lines = [
+    `| ${capped[0].join(" | ")} |`,
+    `| ${Array(width).fill("---").join(" | ")} |`,
+    ...capped.slice(1).map(r => `| ${r.join(" | ")} |`),
+  ];
+  if (rows.length > 60 || Math.max(...rows.map(r => r.length)) > 8) {
+    lines.push("", "*Table trimmed — full table in the original paper.*");
+  }
+  return [lines.join("\n")];
+}
+
+const SKIP_CLASSES = [
+  "ltx_page_navbar", "ltx_toclist", "ltx_authors", "ltx_dates", "ltx_title_document",
+  "ltx_page_logo", "ltx_page_footer", "ltx_pagination", "ltx_role_affiliation",
+];
+const SKIP_TAGS = new Set(["script", "style", "nav", "header", "footer", "form", "button", "svg", "head"]);
+
+function walk(node: Node, ctx: Ctx, blocks: string[], secDepth: number): void {
+  for (const child of node.children) {
+    if (typeof child === "string") continue;
+    const tag = child.tag;
+    if (SKIP_TAGS.has(tag) || SKIP_CLASSES.some(c => hasClass(child, c))) continue;
+    if (hasClass(child, "ltx_abstract") || tag === "abstract") {
+      if (!ctx.abstract) ctx.abstract = plainText(child).replace(/^Abstract\.?\s*/i, "");
+      continue;
+    }
+    if (/^h[2-6]$/.test(tag) || (tag === "title" && secDepth > 0)) {
+      const level = tag === "title" ? Math.min(secDepth + 1, 4) : Math.min(Number(tag[1]), 4);
+      const text = inlineText(child, ctx);
+      const dupReferences = /references|bibliography/i.test(text)
+        && ctx.toc.some(t => /references|bibliography/i.test(t.text));
+      if (text && !dupReferences) {
+        blocks.push(`${"#".repeat(level)} ${text}`);
+        if (level <= 3) ctx.toc.push({ level, text: text.replace(/\\(.)/g, "$1").replace(/[*`]/g, "") });
+        if (/references|bibliography/i.test(text)) ctx.inReferences = true;
+      }
+      continue;
+    }
+    if (tag === "h1") continue; // header already carries the title
+    if (tag === "p" || tag === "para") {
+      const text = inlineText(child, ctx);
+      if (text) blocks.push(text);
+      continue;
+    }
+    if (tag === "figure" || tag === "fig" || hasClass(child, "ltx_figure") || hasClass(child, "ltx_table")) {
+      // Caption may wrap a table too (ltx_table): emit table then caption.
+      const table = findFirst(child, n => n.tag === "table");
+      if (table && tag !== "figure" && tag !== "fig") blocks.push(...tableBlock(table, ctx));
+      blocks.push(...figureBlocks(child, ctx));
+      continue;
+    }
+    if (tag === "table" || tag === "table-wrap") {
+      const captionNode = findFirst(child, n => n.tag === "caption" || hasClass(n, "ltx_caption"));
+      if (captionNode) {
+        const cap = inlineText(captionNode, ctx);
+        if (cap) blocks.push(`*${cap}*`);
+      }
+      const table = tag === "table" ? child : findFirst(child, n => n.tag === "table");
+      if (table) blocks.push(...tableBlock(table, ctx));
+      continue;
+    }
+    if (tag === "img" || tag === "graphic") {
+      blocks.push(...figureBlocks(child, ctx));
+      continue;
+    }
+    if (tag === "ul" || tag === "ol" || tag === "list" || tag === "itemize" || tag === "enumerate") {
+      const items: string[] = [];
+      let n = 0;
+      for (const li of child.children) {
+        if (typeof li === "string" || (li.tag !== "li" && li.tag !== "list-item" && li.tag !== "item")) continue;
+        n++;
+        const text = inlineText(li, ctx);
+        if (text) items.push(tag === "ol" || tag === "enumerate" ? `${n}. ${text}` : `- ${text}`);
+      }
+      if (items.length) blocks.push(items.join("\n"));
+      continue;
+    }
+    if (tag === "pre" || tag === "code-block" || hasClass(child, "ltx_listing")) {
+      const text = plainText(child).slice(0, 6000);
+      if (text) blocks.push("```\n" + text.replace(/```/g, "'''") + "\n```");
+      continue;
+    }
+    if (tag === "blockquote" || tag === "quote" || tag === "boxed-text") {
+      const text = inlineText(child, ctx);
+      if (text) blocks.push(text.split("\n").map(l => `> ${l}`).join("\n"));
+      continue;
+    }
+    if (tag === "hr") { blocks.push("---"); continue; }
+    if (tag === "math" || tag === "disp-formula") {
+      const text = inline(child, ctx).trim();
+      if (text) blocks.push(text);
+      continue;
+    }
+    if (tag === "ref-list" || hasClass(child, "ltx_bibliography")) {
+      if (!ctx.inReferences && !ctx.toc.some(t => /references|bibliography/i.test(t.text))) {
+        blocks.push("## References"); ctx.toc.push({ level: 2, text: "References" });
+      }
+      ctx.inReferences = true;
+      walk(child, ctx, blocks, secDepth);
+      continue;
+    }
+    if (tag === "ref" || hasClass(child, "ltx_bibitem")) {
+      const text = inlineText(child, ctx);
+      if (text && ctx.referenceChars < 10_000) {
+        ctx.referenceChars += text.length;
+        blocks.push(`- ${text.slice(0, 500)}`);
+      }
+      continue;
+    }
+    if (tag === "sec") { walk(child, ctx, blocks, secDepth + 1); continue; }
+    if (tag === "front" || tag === "article-meta" || tag === "journal-meta") continue;
+    // Transparent containers: div, section, article, body, span wrappers…
+    walk(child, ctx, blocks, secDepth);
+  }
+}
+
+/** Convert arXiv HTML / publisher HTML / JATS XML to rich-Markdown blocks. */
+export function convertFullText(markup: string, baseUrl: string): ConvertedPaper {
+  const root = parseMarkup(markup.slice(0, MAX_INPUT_CHARS));
+  const article = findFirst(root, n => n.tag === "article" || n.tag === "body") || root;
+  const ctx: Ctx = { baseUrl, toc: [], figures: 0, inReferences: false, referenceChars: 0 };
+  const blocks: string[] = [];
+  walk(article, ctx, blocks, 0);
+  // Dedupe consecutive identical blocks (nested figure wrappers).
+  const deduped = blocks.filter((b, i) => b !== blocks[i - 1]);
+  return { blocks: deduped, toc: ctx.toc, figures: ctx.figures, abstract: ctx.abstract };
+}
+
+// ---------------------------------------------------------------------------
+// Fetching sources
+// ---------------------------------------------------------------------------
+
+async function fetchText(url: string, accept: string): Promise<string | null> {
+  try {
+    const res = await fetch(url, {
+      headers: { "User-Agent": UA, Accept: accept },
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      redirect: "follow",
+    });
+    if (!res.ok) return null;
+    const text = await res.text();
+    return text.length > 200 ? text.slice(0, MAX_INPUT_CHARS) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchJson(url: string): Promise<any | null> {
+  try {
+    const res = await fetch(url, {
+      headers: { "User-Agent": UA, Accept: "application/json" },
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    });
+    return res.ok ? await res.json() : null;
+  } catch {
+    return null;
+  }
+}
+
+interface Enrichment {
+  arxivId?: string;
+  openAccessPdf?: string;
+  license?: string;
+  keywords?: string[];
+  abstract?: string;
+  tdmUrl?: string;
+}
+
+async function crossrefEnrichment(doi: string): Promise<Enrichment> {
+  const data = await fetchJson(`https://api.crossref.org/works/${encodeURIComponent(doi)}`);
+  const work = data?.message;
+  if (!work) return {};
+  const links: any[] = Array.isArray(work.link) ? work.link : [];
+  const tdm = links.find(l => /text\/(html|xml)|application\/xml/.test(l["content-type"] || "") && l.URL);
+  const license = Array.isArray(work.license) && work.license[0]?.URL
+    ? String(work.license[0].URL).replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "")
+    : undefined;
+  return {
+    tdmUrl: tdm?.URL,
+    license,
+    keywords: Array.isArray(work.subject) ? work.subject.slice(0, 12) : undefined,
+    abstract: typeof work.abstract === "string"
+      ? decodeHtmlEntities(work.abstract.replace(/<[^>]*>/g, " ")).replace(/\s+/g, " ").trim() || undefined
+      : undefined,
+  };
+}
+
+async function semanticScholarEnrichment(paper: RichPaper): Promise<Enrichment> {
+  const id = paper.doi ? `DOI:${paper.doi}` : paper.arxivId ? `arXiv:${paper.arxivId}` : null;
+  if (!id) return {};
+  const data = await fetchJson(
+    `https://api.semanticscholar.org/graph/v1/paper/${encodeURIComponent(id)}?fields=openAccessPdf,externalIds`);
+  if (!data) return {};
+  return {
+    arxivId: data.externalIds?.ArXiv || undefined,
+    openAccessPdf: data.openAccessPdf?.url || undefined,
+  };
+}
+
+async function europePmcFullText(doi: string): Promise<{ xml: string; pmcid: string } | null> {
+  const search = await fetchJson(
+    `https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=${encodeURIComponent(`DOI:"${doi}"`)}&format=json&resultType=core&pageSize=1`);
+  const hit = search?.resultList?.result?.[0];
+  const pmcid = hit?.pmcid || hit?.fullTextIdList?.fullTextId?.[0];
+  if (!pmcid) return null;
+  const xml = await fetchText(
+    `https://www.ebi.ac.uk/europepmc/webservices/rest/${encodeURIComponent(pmcid)}/fullTextXML`,
+    "application/xml");
+  return xml ? { xml, pmcid } : null;
+}
+
+function assemble(paper: RichPaper, converted: ConvertedPaper, sourceNote: string): string[] {
+  const enriched: RichPaper = {
+    ...paper,
+    abstract: paper.abstract || converted.abstract,
+  };
+  const head = buildRichHeader(enriched, sourceNote);
+  const blocks = [...head];
+  const docHasAbstract = converted.blocks.some(b => /^##\s+Abstract\b/i.test(b));
+  if (enriched.abstract && !docHasAbstract) {
+    blocks.push("## Abstract", escapeMarkdown(enriched.abstract.replace(/\s+/g, " ").trim()));
+  }
+  if (converted.toc.length >= 2) {
+    const toc = converted.toc.slice(0, 60)
+      .map(t => `${"  ".repeat(Math.max(0, t.level - 2))}- ${escapeMarkdown(t.text)}`)
+      .join("\n");
+    blocks.push("## Contents", toc);
+  }
+  let used = 0;
+  for (const block of converted.blocks) {
+    if (used + block.length > MAX_BODY_CHARS) {
+      blocks.push("*…the rest of this very long paper is in the original (link at top).*");
+      break;
+    }
+    used += block.length;
+    blocks.push(block);
+  }
+  return chunkRichBlocks(blocks, enriched.title);
+}
+
+/**
+ * The whole paper when an open full text exists; otherwise the abstract
+ * message with every link we could find. Never throws.
+ */
+export async function buildReadNow(env: Env, paper: RichPaper & { id?: string }, logger: Logger): Promise<ReadNowResult> {
+  const cacheKey = paper.id ? CACHE_PREFIX + paper.id : null;
+  if (cacheKey) {
+    try {
+      const cached = await env.PAPER_KV.get(cacheKey);
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (Array.isArray(parsed.parts) && parsed.parts.length) return parsed as ReadNowResult;
+      }
+    } catch { /* cache is best-effort */ }
+  }
+
+  const finish = async (result: ReadNowResult): Promise<ReadNowResult> => {
+    if (cacheKey && result.source !== "abstract") {
+      try {
+        const value = JSON.stringify(result);
+        if (value.length <= CACHE_MAX_BYTES) {
+          await env.PAPER_KV.put(cacheKey, value, { expirationTtl: CACHE_TTL_SECONDS });
+        }
+      } catch { /* best-effort */ }
+    }
+    return result;
+  };
+
+  let enrichment: Enrichment = {};
+  try {
+    let arxivId = paper.arxivId?.replace(/v\d+$/, "");
+
+    if (!arxivId && paper.doi) {
+      // Parallel: who has an open copy, and what metadata can we add?
+      const [s2, crossref] = await Promise.all([
+        semanticScholarEnrichment(paper),
+        crossrefEnrichment(paper.doi),
+      ]);
+      enrichment = { ...crossref, ...s2 };
+      arxivId = s2.arxivId?.replace(/v\d+$/, "");
+    }
+
+    if (arxivId) {
+      const html = await fetchText(`https://arxiv.org/html/${arxivId}`, "text/html");
+      if (html && /ltx_|<article|<section/i.test(html)) {
+        const converted = convertFullText(html, "https://arxiv.org/html/");
+        if (converted.blocks.length >= 3) {
+          return finish({
+            parts: assemble({ ...paper, arxivId, ...pickMeta(enrichment) }, converted,
+              `📖 *Full text from [arXiv HTML](https://arxiv.org/abs/${arxivId}) — figures, tables and references included.*`),
+            source: "arxiv-html",
+          });
+        }
+      }
+    }
+
+    if (paper.doi) {
+      const [epmc, crossref] = await Promise.all([
+        europePmcFullText(paper.doi),
+        enrichment.tdmUrl || enrichment.license ? Promise.resolve(enrichment) : crossrefEnrichment(paper.doi),
+      ]);
+      enrichment = { ...crossref, ...enrichment };
+      if (epmc) {
+        const converted = convertFullText(epmc.xml, `https://europepmc.org/articles/${epmc.pmcid}/bin/`);
+        if (converted.blocks.length >= 3) {
+          return finish({
+            parts: assemble({ ...paper, ...pickMeta(enrichment) }, converted,
+              `📖 *Open-access full text from [Europe PMC](https://europepmc.org/article/MED/${epmc.pmcid}) — figures, tables and references included.*`),
+            source: "europepmc",
+          });
+        }
+      }
+      if (enrichment.tdmUrl) {
+        const markup = await fetchText(enrichment.tdmUrl, "text/html,application/xml");
+        if (markup) {
+          const converted = convertFullText(markup, enrichment.tdmUrl);
+          if (converted.blocks.length >= 3) {
+            return finish({
+              parts: assemble({ ...paper, ...pickMeta(enrichment) }, converted,
+                "📖 *Publisher open full text — figures, tables and references included where provided.*"),
+              source: "crossref-tdm",
+            });
+          }
+        }
+      }
+      if (!enrichment.openAccessPdf) {
+        const s2 = await semanticScholarEnrichment(paper);
+        enrichment = { ...enrichment, ...s2 };
+      }
+    }
+  } catch (e) {
+    logger.warn(`read-now full text failed, abstract fallback: ${e}`);
+  }
+
+  const pdf = enrichment.openAccessPdf;
+  const note = pdf
+    ? `📄 *No open HTML full text found — [open-access PDF](${markdownUrl(pdf)}) is available; abstract below.*`
+    : "📄 *No open full text found (publisher copy may be paywalled) — abstract and links below.*";
+  return {
+    parts: buildRichPaper({ ...paper, ...pickMeta(enrichment), abstract: paper.abstract || enrichment.abstract }, note),
+    source: "abstract",
+  };
+}
+
+function pickMeta(e: Enrichment): Partial<RichPaper> {
+  const out: Partial<RichPaper> = {};
+  if (e.license) out.license = e.license;
+  if (e.keywords?.length) out.keywords = e.keywords;
+  return out;
+}
