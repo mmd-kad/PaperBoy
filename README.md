@@ -397,30 +397,33 @@ topics file, which is sent as a `.txt`.
 vote buttons are replaced with the recorded choice so a message cannot be voted twice; ➕
 stays). Votes are kept for two weeks and summarised by `/feedback`. **➕** expands a second
 row: **☆ Bookmark** saves the paper to `/saved` (tap again to remove; ⭐ shows it is saved)
-and **📰 Read now** sends that single paper straight away, **chapter by
-chapter** as readable rich messages: first the title, authors, abstract and
-table of contents, then each chapter as its own message — collapsed behind
-a **📖 Show more** tap, short chapters too — with its figures
-(SVG vector figures converted to PNG by the wsrv.nl image proxy, because
-Telegram fetches embedded pictures itself and cannot draw SVG — the proxy
-sees the public figure URL, and the original "open figure" link stays
-under each one), tables and equations, references
-last; a very long chapter continues in a follow-up message. A final index
-message lists the parts with a tappable link to each, plus **⬆️ Go to top**
-and **📌 Original post** jump links. If Telegram
-rejects one chapter's rich format, that chapter alone is retried plainer,
-then as plain text — never the whole paper collapsing to an abstract post.
-(Want HTML? Open the paper's arXiv/Crossref link.) It works whenever an open full text exists (arXiv HTML version, Europe PMC open
-access, publisher open copy); paywalled papers fall back to the abstract with all
-links (plus an open-access PDF link when known). One honest limit: converting a
-whole paper is the most CPU-heavy thing Paperboy does, and the Workers free plan
-caps CPU per request — so a very large paper (over about 1.2 MB of full text, or
-with an extreme equation count) is not converted; you get the abstract plus a
-clear note and the full-text link instead of a failed request. Long
-equation-heavy papers under that size still convert in full, and the result is
-cached. The reading copy goes to the tapper's private chat when tapped in a
-channel, so the channel stays clean, and the fetched paper is cached, so the
-second tap is instant.
+and **📰 Read now** opens that single paper straight away as **one rich
+message with page buttons**: first the title, authors, abstract and table
+of contents, then **◀ Prev / Next ▶** turn to each chapter (figures,
+tables and equations inside their chapter; SVG vector figures converted
+to PNG by the wsrv.nl image proxy, because Telegram fetches embedded
+pictures itself and cannot draw SVG — the proxy sees the public figure
+URL, and the original "open figure" link stays under each one), and
+**📑 Contents** lists the chapters to jump straight to one; references are
+the last page, and a very long chapter continues on the next page. Pages
+come from the cache, so turning a page never re-fetches the paper. (One
+limit of paging: you read a chapter at a time, so the whole paper cannot
+be scrolled or searched at once — the arXiv/Crossref link on page 1 is
+there for that. Want HTML? Open that link.) If Telegram rejects one
+page's rich format, that page alone is retried plainer, then as plain
+text — never the whole paper collapsing to an abstract post. It works
+whenever an open full text exists (arXiv HTML version, Europe PMC open
+access, publisher open copy); paywalled papers fall back to the abstract
+with all links (plus an open-access PDF link when known). One honest
+limit: converting a whole paper is the most CPU-heavy thing Paperboy
+does, and the Workers free plan caps CPU per request — so a very large
+paper (over about 1.2 MB of full text, or with an extreme equation
+count) is not converted; you get the abstract plus a clear note and the
+full-text link instead of a failed request. Long equation-heavy papers
+under that size still convert in full, and the result is cached. The
+reading message goes to the tapper's private chat when tapped in a
+channel, so the channel stays clean, and the fetched paper is cached, so
+the second tap is instant.
 ➖ collapses the row again. **Buttons work for the owner and allowed users only**:
 channel subscribers can see 👍 👎 ➕ under a paper, but only taps from the owner or
 someone the owner added (👥 Allowed users) do anything — anyone else tapping gets no

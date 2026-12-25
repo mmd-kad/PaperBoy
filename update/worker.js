@@ -866,6 +866,7 @@ __name(sendTelegramPhoto, "sendTelegramPhoto");
 async function sendTelegramRichMessage(token, chatId, markdown, logger, opts = {}) {
   const body = { chat_id: chatId, rich_message: { markdown } };
   if (opts.silent) body.disable_notification = true;
+  if (opts.replyMarkup) body.reply_markup = opts.replyMarkup;
   try {
     const response = await fetch(`${TELEGRAM_API_BASE}${token}/sendRichMessage`, {
       method: "POST",
@@ -916,6 +917,53 @@ async function downloadTelegramFileText(token, fileId) {
   }
 }
 __name(downloadTelegramFileText, "downloadTelegramFileText");
+async function editTelegramRichMessage(token, chatId, messageId, markdown, logger, replyMarkup) {
+  const body = { chat_id: chatId, message_id: messageId, rich_message: { markdown } };
+  if (replyMarkup) body.reply_markup = replyMarkup;
+  try {
+    const response = await fetch(`${TELEGRAM_API_BASE}${token}/editMessageText`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body)
+    });
+    const result = await response.json().catch(() => null);
+    if (result?.ok || String(result?.description || "").includes("not modified")) return { ok: true };
+    if (result?.parameters?.retry_after) {
+      logger.warn(`Rate limited, waiting ${result.parameters.retry_after}s`);
+      await sleep(result.parameters.retry_after * 1e3);
+      return editTelegramRichMessage(token, chatId, messageId, markdown, logger, replyMarkup);
+    }
+    return { ok: false, description: String(result?.description || `HTTP ${response.status}`).slice(0, 200) };
+  } catch (e) {
+    logger.error(`editMessageText (rich) error: ${e}`);
+    return { ok: false, description: "network error" };
+  }
+}
+__name(editTelegramRichMessage, "editTelegramRichMessage");
+async function editTelegramMessage(token, chatId, messageId, html, logger, replyMarkup) {
+  const body = {
+    chat_id: chatId,
+    message_id: messageId,
+    text: html,
+    parse_mode: "HTML",
+    link_preview_options: { is_disabled: true }
+  };
+  if (replyMarkup) body.reply_markup = replyMarkup;
+  try {
+    const response = await fetch(`${TELEGRAM_API_BASE}${token}/editMessageText`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body)
+    });
+    const result = await response.json().catch(() => null);
+    if (result?.ok || String(result?.description || "").includes("not modified")) return { ok: true };
+    return { ok: false, description: String(result?.description || `HTTP ${response.status}`).slice(0, 200) };
+  } catch (e) {
+    logger.error(`editMessageText error: ${e}`);
+    return { ok: false, description: "network error" };
+  }
+}
+__name(editTelegramMessage, "editTelegramMessage");
 
 // src/brand.ts
 var BOT_NAME = "Paperboy";
@@ -923,7 +971,7 @@ var BOT_NAME = "Paperboy";
 // package.json
 var package_default = {
   name: "paperboy",
-  version: "1.6.9",
+  version: "1.7.0",
   description: "Self-hosted Telegram paper digest: fetches new papers, filters them with an editable relevance taxonomy, sends the relevant ones to your chat or channel. Runs on Cloudflare Workers (free plan).",
   main: "src/index.ts",
   scripts: {
@@ -2911,7 +2959,7 @@ var MAX_FIGURES = 30;
 var MAX_BODY_CHARS = 24e4;
 var CACHE_PREFIX = "fulltext:";
 var CACHE_TTL_SECONDS = 30 * 86400;
-var CACHE_MAX_BYTES = 5e5;
+var CACHE_MAX_BYTES = 2e6;
 var VOID_TAGS = /* @__PURE__ */ new Set(["img", "br", "hr", "meta", "link", "input", "graphic", "inline-graphic", "col", "embed"]);
 var TOKEN_RE = /<!--[\s\S]*?-->|<!\[CDATA\[([\s\S]*?)\]\]>|<!DOCTYPE[^>]*>|<\?[\s\S]*?\?>|<(\/?)([a-zA-Z][\w:.-]*)((?:\s+[\w:.-]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?)*)\s*(\/?)>|([^<]+)|</g;
 var ATTR_RE = /([\w:.-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
@@ -3476,23 +3524,6 @@ function plainHeading(block) {
   return block.replace(/^#{1,6}\s+/, "").replace(/\\(.)/g, "$1").replace(/[*`]/g, "").trim();
 }
 __name(plainHeading, "plainHeading");
-function wrapShowMore(markdown, title) {
-  const nl = markdown.indexOf("\n");
-  const firstLine = nl === -1 ? markdown : markdown.slice(0, nl);
-  const hasHeading = /^#{1,6}\s+/.test(firstLine);
-  const heading = hasHeading ? firstLine : `## ${escapeMarkdown(title)}`;
-  const body = (hasHeading ? markdown.slice(nl + 1) : markdown).trim();
-  if (!body) return markdown;
-  const summary = escapeHtml(title.replace(/\s+/g, " ").trim().slice(0, 120));
-  return `${heading}
-
-<details><summary>\u{1F4D6} Show more \u2014 ${summary}</summary>
-
-${body}
-
-</details>`;
-}
-__name(wrapShowMore, "wrapShowMore");
 function buildChapterParts(paper, converted, sourceNote) {
   const enriched = {
     ...paper,
@@ -3549,10 +3580,10 @@ function buildChapterParts(paper, converted, sourceNote) {
   const parts = chunkRichBlocks([...front, ...preface], enriched.title).map((markdown, i) => ({ title: i === 0 ? "Front matter" : "Front matter (continued)", markdown }));
   for (const chapter of chapters) {
     const title = chapter.title || enriched.title;
-    const chunks = chunkRichBlocks(chapter.blocks, title, 30400);
+    const chunks = chunkRichBlocks(chapter.blocks, title);
     chunks.forEach((chunk2, i) => {
       const label = i === 0 ? title : `${title} (continued)`;
-      parts.push({ title: label, markdown: wrapShowMore(chunk2, label) });
+      parts.push({ title: label, markdown: chunk2 });
     });
   }
   return parts;
@@ -3568,7 +3599,7 @@ async function peekCachedReadNow(env, paperId) {
     const cached = await env.PAPER_KV.get(CACHE_PREFIX + paperId);
     if (!cached) return null;
     const parsed = JSON.parse(cached);
-    if (parsed.v !== 6) return null;
+    if (parsed.v !== 7) return null;
     return Array.isArray(parsed.parts) && parsed.parts.length ? parsed : null;
   } catch {
     return null;
@@ -3580,7 +3611,7 @@ async function buildReadNow(env, paper, logger) {
   const cached = await peekCachedReadNow(env, paper.id);
   if (cached) return cached;
   const finish = /* @__PURE__ */ __name(async (result) => {
-    result = { ...result, v: 6 };
+    result = { ...result, v: 7 };
     if (cacheKey && result.source !== "abstract") {
       try {
         const value = JSON.stringify(result);
@@ -5706,15 +5737,6 @@ async function botUsername(env) {
   return username;
 }
 __name(botUsername, "botUsername");
-function telegramMessageLink(chatId, messageId, username) {
-  if (!chatId || !messageId) return void 0;
-  if (chatId < 0) {
-    const internal = String(chatId).replace(/^-100/, "").replace(/^-/, "");
-    return `https://t.me/c/${internal}/${messageId}`;
-  }
-  return username ? `https://t.me/${username}/${messageId}` : void 0;
-}
-__name(telegramMessageLink, "telegramMessageLink");
 async function setupUrl(env) {
   const origin = await env.PAPER_KV.get(ORIGIN_KEY);
   return origin ? `${origin}/setup` : "the /setup page of your Worker";
@@ -6348,116 +6370,181 @@ function readTarget(query) {
   return { chatId: fromChannel || !chat?.id ? query.from.id : chat.id, fromChannel };
 }
 __name(readTarget, "readTarget");
-async function sendReadNow(env, query, record, logger) {
+function pagerKeyboard(tag, code, page2, total) {
+  const row = [];
+  if (page2 > 0) row.push({ text: "\u25C0 Prev", callback_data: `pg|${tag}|${code}|${page2 - 1}` });
+  row.push({ text: `${page2 + 1}/${total}`, callback_data: `pgc|${tag}|${code}|${page2}` });
+  if (page2 < total - 1) row.push({ text: "Next \u25B6", callback_data: `pg|${tag}|${code}|${page2 + 1}` });
+  return { inline_keyboard: [row, [{ text: "\u{1F4D1} Contents", callback_data: `pgc|${tag}|${code}|${page2}` }]] };
+}
+__name(pagerKeyboard, "pagerKeyboard");
+function contentsKeyboard(parts, tag, code, current) {
+  const rows = parts.map((part, i) => [{
+    text: `${i + 1}. ${part.title.replace(/\s+/g, " ").trim().slice(0, 42)}${i === current ? " \u2022" : ""}`,
+    callback_data: `pg|${tag}|${code}|${i}`
+  }]);
+  rows.push([{ text: "\u2B05 Back to reading", callback_data: `pgb|${tag}|${code}|${current}` }]);
+  return { inline_keyboard: rows };
+}
+__name(contentsKeyboard, "contentsKeyboard");
+function pagerPageMarkdown(parts, page2) {
+  const part = parts[page2];
+  const footer = `
+
+---
+*Part ${page2 + 1} of ${parts.length} \u2014 ${escapeMarkdown(part.title)}*`;
+  return utf8Bytes(part.markdown) + utf8Bytes(footer) <= RICH_MESSAGE_LIMIT ? part.markdown + footer : part.markdown;
+}
+__name(pagerPageMarkdown, "pagerPageMarkdown");
+function pagerContentsMarkdown(record, parts) {
+  const lines = [
+    `# \u{1F4D1} ${escapeMarkdown(record.title.replace(/\s+/g, " ").trim() || "Contents")}`,
+    "",
+    `This paper has ${parts.length} part${parts.length === 1 ? "" : "s"} in one message \u2014 tap a chapter below to jump to it. The original paper post is above in this chat.`,
+    "",
+    ...parts.map((part, i) => `${i + 1}. ${escapeMarkdown(part.title)}`)
+  ];
+  return lines.join("\n");
+}
+__name(pagerContentsMarkdown, "pagerContentsMarkdown");
+function pagerClassicHtml(markdown) {
+  const chunks = richToClassicChunks(markdown);
+  return chunks.length > 1 ? chunks[0] + "\n\n<i>\u2026this page is truncated in plain mode \u2014 open the title link for the full text.</i>" : chunks[0];
+}
+__name(pagerClassicHtml, "pagerClassicHtml");
+async function sendPagerMessage(env, chatId, markdown, keyboard, logger) {
+  const validated = validateRichMarkdown(markdown);
+  let r = await sendTelegramRichMessage(
+    env.TELEGRAM_BOT_TOKEN,
+    chatId,
+    validated,
+    logger,
+    { replyMarkup: keyboard }
+  );
+  if (!r.ok) {
+    logger.warn(`read-now pager rich rejected: ${r.description} \u2014 retrying simplified`);
+    r = await sendTelegramRichMessage(
+      env.TELEGRAM_BOT_TOKEN,
+      chatId,
+      simplifyRichMarkdown(validated),
+      logger,
+      { replyMarkup: keyboard }
+    );
+  }
+  if (r.ok) return true;
+  logger.warn(`read-now pager rich rejected again: ${r.description} \u2014 classic text`);
+  const classic = await sendTelegramMessage(
+    env.TELEGRAM_BOT_TOKEN,
+    chatId,
+    pagerClassicHtml(validated),
+    logger,
+    keyboard
+  );
+  return !!classic.ok;
+}
+__name(sendPagerMessage, "sendPagerMessage");
+async function editPagerMessage(env, chatId, messageId, markdown, keyboard, logger, label) {
+  const validated = validateRichMarkdown(markdown);
+  let r = await editTelegramRichMessage(
+    env.TELEGRAM_BOT_TOKEN,
+    chatId,
+    messageId,
+    validated,
+    logger,
+    keyboard
+  );
+  if (!r.ok) {
+    logger.warn(`read-now pager edit ${label} rejected: ${r.description} \u2014 retrying simplified`);
+    r = await editTelegramRichMessage(
+      env.TELEGRAM_BOT_TOKEN,
+      chatId,
+      messageId,
+      simplifyRichMarkdown(validated),
+      logger,
+      keyboard
+    );
+  }
+  if (r.ok) return true;
+  logger.warn(`read-now pager edit ${label} rejected again: ${r.description} \u2014 classic text`);
+  const classic = await editTelegramMessage(
+    env.TELEGRAM_BOT_TOKEN,
+    chatId,
+    messageId,
+    pagerClassicHtml(validated),
+    logger,
+    keyboard
+  );
+  return classic.ok;
+}
+__name(editPagerMessage, "editPagerMessage");
+async function sendReadNow(env, query, record, logger, tag, code) {
   const { chatId: targetChatId } = readTarget(query);
   const { parts } = await buildReadNow(env, record, logger);
-  const sentIds = [];
-  let delivered = 0;
-  for (let i = 0; i < parts.length; i++) {
-    const silent = i > 0;
-    const label = `part ${i + 1}/${parts.length}`;
-    const validated = validateRichMarkdown(parts[i].markdown);
-    let r = await sendTelegramRichMessage(
-      env.TELEGRAM_BOT_TOKEN,
-      targetChatId,
-      validated,
-      logger,
-      { silent }
-    );
-    if (!r.ok) {
-      logger.warn(`read-now rich ${label} rejected: ${r.description} \u2014 retrying simplified`);
-      r = await sendTelegramRichMessage(
-        env.TELEGRAM_BOT_TOKEN,
-        targetChatId,
-        simplifyRichMarkdown(validated),
-        logger,
-        { silent }
-      );
-    }
-    if (r.ok) {
-      delivered++;
-      sentIds.push(r.messageId);
-      continue;
-    }
-    logger.warn(`read-now rich ${label} rejected again: ${r.description} \u2014 classic text chunks`);
-    let chunkSent = 0;
-    let firstChunkId;
-    const chunks = richToClassicChunks(validated);
-    for (let c = 0; c < chunks.length; c++) {
-      const sentChunk = await sendTelegramMessage(
-        env.TELEGRAM_BOT_TOKEN,
-        targetChatId,
-        chunks[c],
-        logger,
-        void 0,
-        { silent: silent || c > 0 }
-      );
-      if (sentChunk.ok) {
-        chunkSent++;
-        firstChunkId ??= sentChunk.result?.message_id;
-      } else logger.warn(`read-now classic ${label} chunk ${c + 1}/${chunks.length} failed: ${sentChunk.description}`);
-    }
-    if (chunkSent > 0) delivered++;
-    sentIds.push(firstChunkId);
-  }
-  if (delivered === 0) {
-    const fallback = await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, targetChatId, formatPaperMessage({
-      id: record.id,
-      title: record.title,
-      url: record.url || "",
-      abstract: record.abstract || "",
-      authors: record.authors,
-      journal: record.venue,
-      source: record.source || "",
-      category: record.category,
-      publishedAt: record.publishedAt || "",
-      doi: record.doi,
-      arxivId: record.arxivId
-    }), logger);
-    return !!fallback.ok;
-  }
-  if (delivered < parts.length) {
-    await sendTelegramMessage(
-      env.TELEGRAM_BOT_TOKEN,
-      targetChatId,
-      "\u26A0\uFE0F Part of that paper could not be sent \u2014 open the title link for the full text.",
-      logger,
-      void 0,
-      { silent: true }
-    );
-  }
-  if (parts.length > 1) {
-    const username = await botUsername(env);
-    const linkFor = /* @__PURE__ */ __name((chatId, messageId, label) => {
-      const url = telegramMessageLink(chatId, messageId, username);
-      return url ? `<a href="${url}">${escapeHtml(label)}</a>` : escapeHtml(label);
-    }, "linkFor");
-    const lines = [
-      `\u{1F4DA} <b>This paper was split into ${parts.length} parts:</b>`,
-      ...parts.map((part, i) => `${i + 1}. ${linkFor(targetChatId, sentIds[i], part.title)}`)
-    ];
-    const jumps = [];
-    const top = telegramMessageLink(targetChatId, sentIds[0], username);
-    if (top) jumps.push(`<a href="${top}">\u2B06\uFE0F Go to top</a>`);
-    const original = telegramMessageLink(
-      query.message?.chat?.id,
-      query.message?.message_id,
-      username
-    );
-    if (original) jumps.push(`<a href="${original}">\u{1F4CC} Original post</a>`);
-    if (jumps.length) lines.push("", jumps.join(" \xB7 "));
-    await sendTelegramMessage(
-      env.TELEGRAM_BOT_TOKEN,
-      targetChatId,
-      lines.join("\n"),
-      logger,
-      void 0,
-      { silent: true }
-    );
-  }
-  return true;
+  const sent = await sendPagerMessage(
+    env,
+    targetChatId,
+    pagerPageMarkdown(parts, 0),
+    pagerKeyboard(tag, code, 0, parts.length),
+    logger
+  );
+  if (sent) return true;
+  const fallback = await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, targetChatId, formatPaperMessage({
+    id: record.id,
+    title: record.title,
+    url: record.url || "",
+    abstract: record.abstract || "",
+    authors: record.authors,
+    journal: record.venue,
+    source: record.source || "",
+    category: record.category,
+    publishedAt: record.publishedAt || "",
+    doi: record.doi,
+    arxivId: record.arxivId
+  }), logger);
+  return !!fallback.ok;
 }
 __name(sendReadNow, "sendReadNow");
+async function handlePagerCallback(env, query, parts, logger) {
+  const [, tag, code, pageRaw] = parts;
+  const chatId = query.message?.chat?.id;
+  const messageId = query.message?.message_id;
+  if (!chatId || !messageId || !tag || !code) {
+    await answerCallbackQuery(env, query.id, "", logger);
+    return new Response("OK");
+  }
+  const record = await getFeedbackRecord(env, tag, code);
+  if (!record) {
+    await answerCallbackQuery(env, query.id, "Too old \u2014 this paper is no longer stored.", logger);
+    return new Response("OK");
+  }
+  await answerCallbackQuery(env, query.id, "", logger);
+  const { parts: pages } = await buildReadNow(env, record, logger);
+  const requested = Number(pageRaw);
+  const page2 = Math.max(0, Math.min(Number.isFinite(requested) ? requested : 0, pages.length - 1));
+  if (parts[0] === "pgc") {
+    await editPagerMessage(
+      env,
+      chatId,
+      messageId,
+      pagerContentsMarkdown(record, pages),
+      contentsKeyboard(pages, tag, code, page2),
+      logger,
+      "contents"
+    );
+  } else {
+    await editPagerMessage(
+      env,
+      chatId,
+      messageId,
+      pagerPageMarkdown(pages, page2),
+      pagerKeyboard(tag, code, page2, pages.length),
+      logger,
+      `page ${page2 + 1}/${pages.length}`
+    );
+  }
+  return new Response("OK");
+}
+__name(handlePagerCallback, "handlePagerCallback");
 async function handleCallbackQuery(env, query, logger, startScan) {
   const userId = query.from?.id;
   const data = String(query.data || "");
@@ -6469,7 +6556,7 @@ async function handleCallbackQuery(env, query, logger, startScan) {
   }
   logger.info(`callback_query from ${userId} (${role}): ${data}`);
   const parts = data.split("|");
-  if (role === "allowed" && parts[0] !== "f" && parts[0] !== "sv" && parts[0] !== "noop") {
+  if (role === "allowed" && !["f", "sv", "noop", "pg", "pgc", "pgb"].includes(parts[0])) {
     logger.debug(`ignored owner-only callback ${parts[0]} from allowed user ${userId}`);
     return new Response("OK");
   }
@@ -6485,6 +6572,9 @@ async function handleCallbackQuery(env, query, logger, startScan) {
   if (parts[0] === "rv") return voteReviewCard(env, query, parts[1] === "1", Number(parts[2]), logger);
   if (parts[0] === "ru") return undoEdit(env, query, String(parts[1]), logger);
   if (parts[0] === "sv") return handleSavedCallback(env, query, parts, logger, migrateLegacy);
+  if (parts[0] === "pg" || parts[0] === "pgc" || parts[0] === "pgb") {
+    return handlePagerCallback(env, query, parts, logger);
+  }
   if (parts[0] !== "f" || parts.length < 4) {
     await answerCallbackQuery(env, query.id, "Unknown action.", logger);
     return new Response("OK");
@@ -6549,7 +6639,7 @@ async function handleCallbackQuery(env, query, logger, startScan) {
       fromChannel ? "\u{1F4F0} Fetching the full paper to your bot chat\u2026" : "\u{1F4F0} Fetching the full paper\u2026",
       logger
     );
-    await sendReadNow(env, query, record, logger);
+    await sendReadNow(env, query, record, logger, tag, code);
     return new Response("OK");
   }
   const vote = action === "1" ? "up" : "down";

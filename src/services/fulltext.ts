@@ -7,7 +7,7 @@
 // Converted parts are cached in KV so re-taps are instant.
 
 import { Env } from "../types";
-import { cleanInvisibleChars, decodeHtmlEntities, escapeHtml, Logger } from "../utils/helpers";
+import { cleanInvisibleChars, decodeHtmlEntities, Logger } from "../utils/helpers";
 import { buildRichHeader, buildRichPaper, chunkRichBlocks, escapeMarkdown, markdownUrl, RichPaper } from "./digest";
 
 const UA = "paperboy/1.6 (+https://github.com/mmd-kad/PaperBoy)";
@@ -28,7 +28,7 @@ const MAX_FIGURES = 30;
 const MAX_BODY_CHARS = 240_000; // ~8 rich messages; beyond that, link out
 const CACHE_PREFIX = "fulltext:";
 const CACHE_TTL_SECONDS = 30 * 86400;
-const CACHE_MAX_BYTES = 500_000;
+const CACHE_MAX_BYTES = 2_000_000; // KV values allow 25 MB; pager pages must stay cached
 
 export type FullTextSource = "arxiv-html" | "europepmc" | "crossref-tdm" | "abstract" | "too-large";
 
@@ -682,21 +682,6 @@ function plainHeading(block: string): string {
  * point); only unheaded material before the first section joins part 1.
  * A paper with no top-level sections falls back to one chunked flow.
  */
-/** Wrap a chapter part's body in an expandable <details> so EVERY part
- *  gets Telegram's collapse/"Show more" (v1.6.9, user request: short parts
- *  didn't collapse, and collapsed chapters are easier to scan on desktop).
- *  The chapter heading stays visible above the fold. */
-export function wrapShowMore(markdown: string, title: string): string {
-  const nl = markdown.indexOf("\n");
-  const firstLine = nl === -1 ? markdown : markdown.slice(0, nl);
-  const hasHeading = /^#{1,6}\s+/.test(firstLine);
-  const heading = hasHeading ? firstLine : `## ${escapeMarkdown(title)}`;
-  const body = (hasHeading ? markdown.slice(nl + 1) : markdown).trim();
-  if (!body) return markdown;
-  const summary = escapeHtml(title.replace(/\s+/g, " ").trim().slice(0, 120));
-  return `${heading}\n\n<details><summary>📖 Show more — ${summary}</summary>\n\n${body}\n\n</details>`;
-}
-
 export function buildChapterParts(
   paper: RichPaper, converted: ConvertedPaper, sourceNote: string
 ): ReadPart[] {
@@ -758,17 +743,17 @@ export function buildChapterParts(
     return chunkRichBlocks([...front, ...body], enriched.title)
       .map((markdown, i) => ({ title: i === 0 ? "Front matter" : `${enriched.title} (continued)`, markdown }));
   }
-  // Front matter stays visible (title/abstract/contents); chapter and
-  // references parts collapse behind "Show more". Chunk with headroom for
-  // the <details> wrapper so wrapped parts stay under the limit.
+  // Pager pages (v1.7.0): one part per chapter, shown one at a time in a
+  // single message. No <details> wrapper — Telegram collapses long rich
+  // messages itself, and our extra layer made "Show more" uneven.
   const parts: ReadPart[] = chunkRichBlocks([...front, ...preface], enriched.title)
     .map((markdown, i) => ({ title: i === 0 ? "Front matter" : "Front matter (continued)", markdown }));
   for (const chapter of chapters) {
     const title = chapter.title || enriched.title;
-    const chunks = chunkRichBlocks(chapter.blocks, title, 30_400);
+    const chunks = chunkRichBlocks(chapter.blocks, title);
     chunks.forEach((chunk, i) => {
       const label = i === 0 ? title : `${title} (continued)`;
-      parts.push({ title: label, markdown: wrapShowMore(chunk, label) });
+      parts.push({ title: label, markdown: chunk });
     });
   }
   return parts;
@@ -785,9 +770,9 @@ export async function peekCachedReadNow(env: Env, paperId?: string): Promise<Rea
     const cached = await env.PAPER_KV.get(CACHE_PREFIX + paperId);
     if (!cached) return null;
     const parsed = JSON.parse(cached);
-    // Older entries predate embedded SVG figures (and older still are
-    // untitled byte-packed parts / carry math markers) — regenerate.
-    if (parsed.v !== 6) return null;
+    // Older entries carry the <details> show-more wrapper (and older still
+    // are untitled byte-packed parts / math markers) — regenerate.
+    if (parsed.v !== 7) return null;
     return Array.isArray(parsed.parts) && parsed.parts.length ? parsed as ReadNowResult : null;
   } catch {
     return null;
@@ -804,7 +789,7 @@ export async function buildReadNow(env: Env, paper: RichPaper & { id?: string },
   if (cached) return cached;
 
   const finish = async (result: ReadNowResult): Promise<ReadNowResult> => {
-    result = { ...result, v: 6 };
+    result = { ...result, v: 7 };
     if (cacheKey && result.source !== "abstract") {
       try {
         const value = JSON.stringify(result);

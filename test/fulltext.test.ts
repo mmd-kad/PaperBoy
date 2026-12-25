@@ -288,6 +288,10 @@ describe("object/embed figures (arXiv SVG)", () => {
     await env.PAPER_KV.put("fulltext:arxiv:1", JSON.stringify({
       parts: [{ title: "Front matter", markdown: "a" }, { title: "1 Intro", markdown: "b" }],
       source: "arxiv-html", v: 6 }));
+    expect(await peekCachedReadNow(env, "arxiv:1")).toBeNull(); // v6 show-more wrapper regenerates
+    await env.PAPER_KV.put("fulltext:arxiv:1", JSON.stringify({
+      parts: [{ title: "Front matter", markdown: "a" }, { title: "1 Intro", markdown: "b" }],
+      source: "arxiv-html", v: 7 }));
     expect((await peekCachedReadNow(env, "arxiv:1"))?.parts).toHaveLength(2);
   });
 });
@@ -361,14 +365,11 @@ describe("chapter-by-chapter parts (v1.6.8)", () => {
     expect(parts[3].markdown).toContain("## Appendix A");
     expect(parts[4].markdown).toContain("## References");
     expect(parts[4].markdown).toContain("Someone, 2020.");
-    // Titles for the index message; front matter visible, chapters collapse.
+    // Titles for the pager contents; no <details> show-more wrapper (v1.7.0:
+    // Telegram collapses long rich messages itself, unevenly with ours).
     expect(parts.map(p => p.title)).toEqual(
       ["Front matter", "1 Intro", "2 Methods", "Appendix A", "References"]);
-    expect(parts[0].markdown).not.toContain("<details>");
-    expect(parts[1].markdown).toContain("## 1 Intro");
-    expect(parts[1].markdown).toContain("<details><summary>📖 Show more — 1 Intro</summary>");
-    expect(parts[1].markdown.trimEnd().endsWith("</details>")).toBe(true);
-    expect(parts[4].markdown).toContain("<summary>📖 Show more — References</summary>");
+    for (const part of parts) expect(part.markdown).not.toContain("<details>");
   });
 
   it("Table IV shape: 9 columns, two-row header merges, real pipe table", () => {

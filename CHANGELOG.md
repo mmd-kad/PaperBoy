@@ -5,6 +5,12 @@ the owner is told an update is available. Keep them short and in plain English.
 Bullets under a "### Manual wrangler steps" heading are shown as a manual step
 (an update never changes your wrangler.toml).
 
+## 1.7.0 — 2026-12-25
+
+- 📰 Read now is now ONE message with page buttons instead of a message per chapter: it opens on the title, abstract and contents, and **◀ Prev / Next ▶** plus **📑 Contents** (tap a chapter to jump to it) swap the same message's contents. No more flooding the chat with eight messages, and no index message — its jump links could never work in a private chat anyway ("Bot application not found": Telegram only allows message links in channels and groups).
+- Removed the extra "📖 Show more" layer on chapters: Telegram collapses long rich messages itself, and the two layers together made some chapters collapse and others not. Chapters now display evenly.
+- One honest limit of paging: you read one chapter at a time, so you cannot scroll or search the whole paper at once. The arXiv/Crossref link on the first page is still there for that.
+
 ## 1.6.9 — 2026-12-25
 
 - 📰 Read now chapters now collapse behind a "📖 Show more" tap — every chapter and the references, short ones too, so a long paper is easy to scan (especially on desktop). The first message (title, abstract, contents) stays open.

@@ -1,16 +1,15 @@
 {
-  "version": "1.6.9",
+  "version": "1.7.0",
   "released": "2026-12-25",
   "notes": [
-    "📰 Read now chapters now collapse behind a \"📖 Show more\" tap — every chapter and the references, short ones too, so a long paper is easy to scan (especially on desktop). The first message (title, abstract, contents) stays open.",
-    "After the chapters, a short index message lists how many parts the paper was split into, with a tappable link to each part, plus \"⬆️ Go to top\" and \"📌 Original post\" jump links.",
-    "Fixed: wide tables (like a 9-column results table) degraded into a confusing repeated-label list. Tables up to 12 columns now render as real tables, including two-row headers (\"Training samples / 120\"); only wider ones become key-value rows, correctly labelled.",
-    "SVG figures now embed in the paper like other pictures: Telegram cannot draw SVG itself, so they are converted to PNG on the way by the wsrv.nl image service (which sees the public figure address), with the original \"open figure\" link kept under each one. If that service is ever unreachable, the chapter retries without the converted picture and the link still works."
+    "📰 Read now is now ONE message with page buttons instead of a message per chapter: it opens on the title, abstract and contents, and **◀ Prev / Next ▶** plus **📑 Contents** (tap a chapter to jump to it) swap the same message's contents. No more flooding the chat with eight messages, and no index message — its jump links could never work in a private chat anyway (\"Bot application not found\": Telegram only allows message links in channels and groups).",
+    "Removed the extra \"📖 Show more\" layer on chapters: Telegram collapses long rich messages itself, and the two layers together made some chapters collapse and others not. Chapters now display evenly.",
+    "One honest limit of paging: you read one chapter at a time, so you cannot scroll or search the whole paper at once. The arXiv/Crossref link on the first page is still there for that."
   ],
   "bundle": "update/bundle.json",
-  "sha256": "aae3b3d24ac8429f43a8db848391dc808bb586efe592fe503410c4a05afe09cc",
+  "sha256": "4e80aeb6cec074951873c071488ba64ed3392e31a2541fa6aa41a0699c48b0b3",
   "worker": "update/worker.js",
-  "worker_sha256": "e9d65d1726012ccb7dea617f8fba824a3bda18e0a9d85340decd8bdae0746e77",
+  "worker_sha256": "9f37af92da05c85abbb47d5d2c1b456598f8ce56aa41da6836743b299df0a660",
   "main_module": "worker.js",
   "compatibility_date": "2024-11-01",
   "compatibility_flags": []

@@ -33,8 +33,8 @@ import {
   Bookmark,
   FeedbackRecord,
 } from "../services/history";
-import { buildReadNow } from "../services/fulltext";
-import { validateRichMarkdown, simplifyRichMarkdown, richToClassicChunks } from "../services/digest";
+import { buildReadNow, ReadPart } from "../services/fulltext";
+import { validateRichMarkdown, simplifyRichMarkdown, richToClassicChunks, escapeMarkdown, utf8Bytes, RICH_MESSAGE_LIMIT } from "../services/digest";
 import { buildReviewCard, extractCandidateTerms } from "../services/review";
 import {
   parseTaxonomy,
@@ -61,6 +61,8 @@ import {
   InlineKeyboard,
   sendTelegramPhoto,
   sendTelegramRichMessage,
+  editTelegramRichMessage,
+  editTelegramMessage,
   editReplyMarkup,
 } from "../services/telegram_api";
 
@@ -514,19 +516,17 @@ async function botUsername(env: Env): Promise<string | undefined> {
 
 /**
  * Tappable link to a message, where Telegram allows constructing one:
- * channels/supergroups via t.me/c/<internal id>/<message id>, private bot
- * chats via t.me/<bot username>/<message id>. Undefined when neither form
- * applies (then the index lists parts without links).
+ * channels/supergroups via t.me/c/<internal id>/<message id>. Private
+ * chats have NO message links — t.me/<bot username>/<message id> is read
+ * as a mini-app link ("Bot application not found", live-tested 1.6.9),
+ * so private chats return undefined.
  */
 export function telegramMessageLink(
-  chatId: number | undefined, messageId: number | undefined, username?: string
+  chatId: number | undefined, messageId: number | undefined
 ): string | undefined {
-  if (!chatId || !messageId) return undefined;
-  if (chatId < 0) {
-    const internal = String(chatId).replace(/^-100/, "").replace(/^-/, "");
-    return `https://t.me/c/${internal}/${messageId}`;
-  }
-  return username ? `https://t.me/${username}/${messageId}` : undefined;
+  if (!chatId || !messageId || chatId > 0) return undefined;
+  const internal = String(chatId).replace(/^-100/, "").replace(/^-/, "");
+  return `https://t.me/c/${internal}/${messageId}`;
 }
 
 async function setupUrl(env: Env): Promise<string> {
@@ -1204,98 +1204,162 @@ function readTarget(query: any): { chatId: number; fromChannel: boolean } {
   return { chatId: fromChannel || !chat?.id ? query.from.id : chat.id, fromChannel };
 }
 
-/** 📰 Read now: chapter-by-chapter rich messages. Per part, a fallback
- *  ladder — validated rich → simplified rich → classic text chunks — so
- *  one construct Telegram rejects can never collapse the whole paper to a
- *  single classic abstract post (the 1.6.3–1.6.7 regression). Part 1
- *  sounds, the rest arrive silently: the tapper is already looking.
- *  A final silent index message (v1.6.9) says how many parts the paper
- *  was split into, links to each part's message, and carries
- *  "⬆️ Go to top" (part 1) + "Original post" jump links.
- *  Returns false when nothing could be delivered. */
+/** Pager buttons under the one read-now message (v1.7.0). Callback data:
+ *  pg|<tag>|<code>|<page> a page, pgc|… contents, pgb|… back to page. */
+export function pagerKeyboard(tag: string, code: string, page: number, total: number): InlineKeyboard {
+  const row: Array<{ text: string; callback_data: string }> = [];
+  if (page > 0) row.push({ text: "◀ Prev", callback_data: `pg|${tag}|${code}|${page - 1}` });
+  row.push({ text: `${page + 1}/${total}`, callback_data: `pgc|${tag}|${code}|${page}` });
+  if (page < total - 1) row.push({ text: "Next ▶", callback_data: `pg|${tag}|${code}|${page + 1}` });
+  return { inline_keyboard: [row, [{ text: "📑 Contents", callback_data: `pgc|${tag}|${code}|${page}` }]] };
+}
+
+function contentsKeyboard(parts: ReadPart[], tag: string, code: string, current: number): InlineKeyboard {
+  const rows = parts.map((part, i) => [{
+    text: `${i + 1}. ${part.title.replace(/\s+/g, " ").trim().slice(0, 42)}${i === current ? " •" : ""}`,
+    callback_data: `pg|${tag}|${code}|${i}`,
+  }]);
+  rows.push([{ text: "⬅ Back to reading", callback_data: `pgb|${tag}|${code}|${current}` }]);
+  return { inline_keyboard: rows };
+}
+
+/** Page markdown with a small footer; skipped if the page is already full
+ *  (the counter button shows n/N either way). */
+function pagerPageMarkdown(parts: ReadPart[], page: number): string {
+  const part = parts[page];
+  const footer = `\n\n---\n*Part ${page + 1} of ${parts.length} — ${escapeMarkdown(part.title)}*`;
+  return utf8Bytes(part.markdown) + utf8Bytes(footer) <= RICH_MESSAGE_LIMIT
+    ? part.markdown + footer : part.markdown;
+}
+
+function pagerContentsMarkdown(record: FeedbackRecord, parts: ReadPart[]): string {
+  const lines = [
+    `# 📑 ${escapeMarkdown(record.title.replace(/\s+/g, " ").trim() || "Contents")}`,
+    "",
+    `This paper has ${parts.length} part${parts.length === 1 ? "" : "s"} in one message — tap a chapter below to jump to it. The original paper post is above in this chat.`,
+    "",
+    ...parts.map((part, i) => `${i + 1}. ${escapeMarkdown(part.title)}`),
+  ];
+  return lines.join("\n");
+}
+
+/** Classic-HTML form of a page for the last fallback rung (4096 cap). */
+function pagerClassicHtml(markdown: string): string {
+  const chunks = richToClassicChunks(markdown);
+  return chunks.length > 1
+    ? chunks[0] + "\n\n<i>…this page is truncated in plain mode — open the title link for the full text.</i>"
+    : chunks[0];
+}
+
+/** Send the pager message (page 0) with the fallback ladder:
+ *  validated rich → simplified rich → classic text, buttons kept. */
+async function sendPagerMessage(
+  env: Env, chatId: number, markdown: string, keyboard: InlineKeyboard, logger: Logger
+): Promise<boolean> {
+  const validated = validateRichMarkdown(markdown);
+  let r = await sendTelegramRichMessage(
+    env.TELEGRAM_BOT_TOKEN, chatId, validated, logger, { replyMarkup: keyboard });
+  if (!r.ok) {
+    logger.warn(`read-now pager rich rejected: ${r.description} — retrying simplified`);
+    r = await sendTelegramRichMessage(
+      env.TELEGRAM_BOT_TOKEN, chatId, simplifyRichMarkdown(validated), logger, { replyMarkup: keyboard });
+  }
+  if (r.ok) return true;
+  logger.warn(`read-now pager rich rejected again: ${r.description} — classic text`);
+  const classic = await sendTelegramMessage(
+    env.TELEGRAM_BOT_TOKEN, chatId, pagerClassicHtml(validated), logger, keyboard);
+  return !!classic.ok;
+}
+
+/** Edit the pager message to another page/contents, same ladder. */
+async function editPagerMessage(
+  env: Env, chatId: number, messageId: number, markdown: string,
+  keyboard: InlineKeyboard, logger: Logger, label: string
+): Promise<boolean> {
+  const validated = validateRichMarkdown(markdown);
+  let r = await editTelegramRichMessage(
+    env.TELEGRAM_BOT_TOKEN, chatId, messageId, validated, logger, keyboard);
+  if (!r.ok) {
+    logger.warn(`read-now pager edit ${label} rejected: ${r.description} — retrying simplified`);
+    r = await editTelegramRichMessage(
+      env.TELEGRAM_BOT_TOKEN, chatId, messageId, simplifyRichMarkdown(validated), logger, keyboard);
+  }
+  if (r.ok) return true;
+  logger.warn(`read-now pager edit ${label} rejected again: ${r.description} — classic text`);
+  const classic = await editTelegramMessage(
+    env.TELEGRAM_BOT_TOKEN, chatId, messageId, pagerClassicHtml(validated), logger, keyboard);
+  return classic.ok;
+}
+
+/** 📰 Read now (v1.7.0): ONE rich message with page buttons, instead of
+ *  flooding the chat with a message per chapter (and an index whose
+ *  private-chat jump links Telegram cannot honour). Page 1 is the front
+ *  matter; ◀ ▶ and 📑 Contents swap the same message's contents via
+ *  editMessageText. Pages come from the KV full-text cache, so turning a
+ *  page never re-converts. Returns false when nothing could be delivered. */
 async function sendReadNow(
   env: Env,
   query: any,
   record: FeedbackRecord,
-  logger: Logger
+  logger: Logger,
+  tag: string,
+  code: string
 ): Promise<boolean> {
   const { chatId: targetChatId } = readTarget(query);
-  // Whole paper when an open full text exists (arXiv HTML / Europe PMC /
-  // publisher TDM), abstract + links otherwise. Cached in KV after first tap.
   const { parts } = await buildReadNow(env, record, logger);
-  const sentIds: Array<number | undefined> = [];
-  let delivered = 0;
-  for (let i = 0; i < parts.length; i++) {
-    const silent = i > 0;
-    const label = `part ${i + 1}/${parts.length}`;
-    const validated = validateRichMarkdown(parts[i].markdown);
-    let r = await sendTelegramRichMessage(
-      env.TELEGRAM_BOT_TOKEN, targetChatId, validated, logger, { silent });
-    if (!r.ok) {
-      logger.warn(`read-now rich ${label} rejected: ${r.description} — retrying simplified`);
-      r = await sendTelegramRichMessage(
-        env.TELEGRAM_BOT_TOKEN, targetChatId, simplifyRichMarkdown(validated), logger, { silent });
-    }
-    if (r.ok) { delivered++; sentIds.push(r.messageId); continue; }
-    logger.warn(`read-now rich ${label} rejected again: ${r.description} — classic text chunks`);
-    let chunkSent = 0;
-    let firstChunkId: number | undefined;
-    const chunks = richToClassicChunks(validated);
-    for (let c = 0; c < chunks.length; c++) {
-      const sentChunk = await sendTelegramMessage(
-        env.TELEGRAM_BOT_TOKEN, targetChatId, chunks[c], logger, undefined,
-        { silent: silent || c > 0 });
-      if (sentChunk.ok) { chunkSent++; firstChunkId ??= sentChunk.result?.message_id; }
-      else logger.warn(`read-now classic ${label} chunk ${c + 1}/${chunks.length} failed: ${sentChunk.description}`);
-    }
-    if (chunkSent > 0) delivered++;
-    sentIds.push(firstChunkId);
+  const sent = await sendPagerMessage(
+    env, targetChatId, pagerPageMarkdown(parts, 0),
+    pagerKeyboard(tag, code, 0, parts.length), logger);
+  if (sent) return true;
+  // Everything failed (network/Telegram outage): last resort, the classic
+  // abstract post, so the tap is never met with silence.
+  const fallback = await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, targetChatId, formatPaperMessage({
+    id: record.id,
+    title: record.title,
+    url: record.url || "",
+    abstract: record.abstract || "",
+    authors: record.authors,
+    journal: record.venue,
+    source: record.source || "",
+    category: record.category,
+    publishedAt: record.publishedAt || "",
+    doi: record.doi,
+    arxivId: record.arxivId,
+  } as any), logger);
+  return !!fallback.ok;
+}
+
+/** Pager taps: pg = page, pgc = contents, pgb = back to reading. */
+async function handlePagerCallback(
+  env: Env, query: any, parts: string[], logger: Logger
+): Promise<Response> {
+  const [, tag, code, pageRaw] = parts;
+  const chatId = query.message?.chat?.id;
+  const messageId = query.message?.message_id;
+  if (!chatId || !messageId || !tag || !code) {
+    await answerCallbackQuery(env, query.id, "", logger);
+    return new Response("OK");
   }
-  if (delivered === 0) {
-    // Everything failed (network/Telegram outage): last resort, the
-    // classic abstract post, so the tap is never met with silence.
-    const fallback = await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, targetChatId, formatPaperMessage({
-      id: record.id,
-      title: record.title,
-      url: record.url || "",
-      abstract: record.abstract || "",
-      authors: record.authors,
-      journal: record.venue,
-      source: record.source || "",
-      category: record.category,
-      publishedAt: record.publishedAt || "",
-      doi: record.doi,
-      arxivId: record.arxivId,
-    } as any), logger);
-    return !!fallback.ok;
+  const record = await getFeedbackRecord(env, tag, code);
+  if (!record) {
+    await answerCallbackQuery(env, query.id, "Too old — this paper is no longer stored.", logger);
+    return new Response("OK");
   }
-  if (delivered < parts.length) {
-    await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, targetChatId,
-      "⚠️ Part of that paper could not be sent — open the title link for the full text.",
-      logger, undefined, { silent: true });
+  await answerCallbackQuery(env, query.id, "", logger);
+  // Cache hit in the normal case; a miss (expired/oversized) refetches.
+  const { parts: pages } = await buildReadNow(env, record, logger);
+  const requested = Number(pageRaw);
+  const page = Math.max(0, Math.min(Number.isFinite(requested) ? requested : 0, pages.length - 1));
+  if (parts[0] === "pgc") {
+    await editPagerMessage(env, chatId, messageId,
+      pagerContentsMarkdown(record, pages),
+      contentsKeyboard(pages, tag, code, page), logger, "contents");
+  } else {
+    await editPagerMessage(env, chatId, messageId,
+      pagerPageMarkdown(pages, page),
+      pagerKeyboard(tag, code, page, pages.length), logger, `page ${page + 1}/${pages.length}`);
   }
-  if (parts.length > 1) {
-    const username = await botUsername(env);
-    const linkFor = (chatId: number | undefined, messageId: number | undefined, label: string) => {
-      const url = telegramMessageLink(chatId, messageId, username);
-      return url ? `<a href="${url}">${escapeHtml(label)}</a>` : escapeHtml(label);
-    };
-    const lines = [
-      `📚 <b>This paper was split into ${parts.length} parts:</b>`,
-      ...parts.map((part, i) =>
-        `${i + 1}. ${linkFor(targetChatId, sentIds[i], part.title)}`),
-    ];
-    const jumps: string[] = [];
-    const top = telegramMessageLink(targetChatId, sentIds[0], username);
-    if (top) jumps.push(`<a href="${top}">⬆️ Go to top</a>`);
-    const original = telegramMessageLink(
-      query.message?.chat?.id, query.message?.message_id, username);
-    if (original) jumps.push(`<a href="${original}">📌 Original post</a>`);
-    if (jumps.length) lines.push("", jumps.join(" · "));
-    await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, targetChatId,
-      lines.join("\n"), logger, undefined, { silent: true });
-  }
-  return true;
+  return new Response("OK");
 }
 
 async function handleCallbackQuery(
@@ -1318,10 +1382,10 @@ async function handleCallbackQuery(
 
   const parts = data.split("|");
 
-  // Allowed users may use paper buttons (f|) and their own /saved list (sv|)
+  // Allowed users may use paper buttons (f|), pager buttons (pg|) and their own /saved list (sv|)
   // only. Settings, updates, backup and the review queue stay owner-only —
   // silently, exactly as for strangers.
-  if (role === "allowed" && parts[0] !== "f" && parts[0] !== "sv" && parts[0] !== "noop") {
+  if (role === "allowed" && !["f", "sv", "noop", "pg", "pgc", "pgb"].includes(parts[0])) {
     logger.debug(`ignored owner-only callback ${parts[0]} from allowed user ${userId}`);
     return new Response("OK");
   }
@@ -1340,6 +1404,9 @@ async function handleCallbackQuery(
   if (parts[0] === "ru") return undoEdit(env, query, String(parts[1]), logger);
 
   if (parts[0] === "sv") return handleSavedCallback(env, query, parts, logger, migrateLegacy);
+  if (parts[0] === "pg" || parts[0] === "pgc" || parts[0] === "pgb") {
+    return handlePagerCallback(env, query, parts, logger);
+  }
 
   if (parts[0] !== "f" || parts.length < 4) {
     await answerCallbackQuery(env, query.id, "Unknown action.", logger);
@@ -1407,7 +1474,7 @@ async function handleCallbackQuery(
     }
     await answerCallbackQuery(env, query.id,
       fromChannel ? "📰 Fetching the full paper to your bot chat…" : "📰 Fetching the full paper…", logger);
-    await sendReadNow(env, query, record, logger);
+    await sendReadNow(env, query, record, logger, tag, code);
     return new Response("OK");
   }
 
