@@ -5,6 +5,10 @@ the owner is told an update is available. Keep them short and in plain English.
 Bullets under a "### Manual wrangler steps" heading are shown as a manual step
 (an update never changes your wrangler.toml).
 
+## 1.6.1 — 2026-12-25
+
+- New: every delivered paper now has a ➕ button beside 👍/👎. Tap it and two more buttons appear under that paper: ☆ Bookmark saves it to your list (/saved shows them, tap again to remove), and 📰 Read now sends that one paper as a single readable message with the full abstract. Reading is per paper now, when you choose it — so the end of a delivery is back to the histogram picture with its caption as the one sounding message, instead of the all-papers digest from 1.6.0.
+
 ## 1.6.0 — 2026-12-25
 
 - New: every delivery now ends with a readable digest inside Telegram — all the run's papers on one page, grouped by journal/conference, with each abstract behind a tap-to-open section. The venue histogram picture still comes, silently, just before it; the digest is the one message that makes a sound. If Telegram rejects the new format, the plain report is sent instead.

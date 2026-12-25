@@ -1,41 +1,27 @@
-// The end-of-run digest as a Telegram rich message (Bot API 10.1+
-// sendRichMessage): GitHub-flavored Markdown rendered natively in the chat —
-// headings, a venue table, and each abstract in a collapsible <details>
-// section. One message holds 32,768 characters, so a whole delivery fits in
-// one readable message instead of only the individual paper posts.
-//
-// The individual silent paper posts (with 👍/👎) are unchanged; this digest is
-// the final, sounding report. If Telegram rejects the rich format, the caller
-// falls back to the plain text report, so the report is never lost.
+// One paper as a Telegram rich message (Bot API 10.1+ sendRichMessage):
+// GitHub-flavored Markdown rendered natively in the chat. Used by the 📰
+// "read now" button under a delivered paper — the owner taps it and gets that
+// single paper as a readable page (linked title, authors, venue, full
+// abstract, links) in a new message. If Telegram rejects the rich format,
+// the caller falls back to the classic formatted message.
 
 import { venueLabel } from "./stats";
 
 /** Stay safely under Telegram's 32,768-character rich-message limit. */
-export const RICH_DIGEST_LIMIT = 30000;
-/** Abstracts are capped in the digest; the paper post has the excerpt too. */
-const DIGEST_ABSTRACT_CHARS = 1200;
-const DIGEST_TITLE_CHARS = 500;
+export const RICH_MESSAGE_LIMIT = 30000;
 
-export interface DigestPaper {
+export interface RichPaper {
   title: string;
-  url: string;
+  url?: string;
   abstract?: string;
   authors?: string[];
-  journal?: string;
-  source: string;
+  /** Journal/conference name when known. */
+  venue?: string;
+  source?: string;
   category?: string;
-  publishedAt: string;
-}
-
-export interface DigestInput {
-  /** e.g. "2026-12-25" */
-  date: string;
-  checked: number;
-  matched: number;
-  notSentBefore: number;
-  papers: DigestPaper[];
-  /** Extra plain lines for the header (problems, more coming, …), already plain text. */
-  notes?: string[];
+  publishedAt?: string;
+  doi?: string;
+  arxivId?: string;
 }
 
 /** Escape text for rich Markdown. Paper titles/abstracts are untrusted markup. */
@@ -53,78 +39,71 @@ export function markdownUrl(url: string): string {
   return url.replace(/\s/g, "%20").replace(/\(/g, "%28").replace(/\)/g, "%29").replace(/</g, "%3C").replace(/>/g, "%3E");
 }
 
-function paperBlock(paper: DigestPaper): string {
-  const title = paper.title.replace(/\s+/g, " ").trim().slice(0, DIGEST_TITLE_CHARS) || "Untitled paper";
-  const lines = [`### [${escapeMarkdown(title)}](${markdownUrl(paper.url)})`];
-  const meta: string[] = [];
-  const authors = (paper.authors || []).filter(Boolean);
-  if (authors.length) {
-    meta.push(authors.length <= 3 ? authors.join(", ") : `${authors[0]} et al.`);
-  }
-  const venue = venueLabel(paper);
-  if (venue && venue !== "Other / no venue") meta.push(venue);
-  const date = (paper.publishedAt || "").slice(0, 10);
-  if (date) meta.push(date);
-  if (meta.length) lines.push(`*${escapeMarkdown(meta.join(" · "))}*`);
-  const abstract = (paper.abstract || "").replace(/\s+/g, " ").trim();
-  if (abstract) {
-    const shown = abstract.length > DIGEST_ABSTRACT_CHARS
-      ? abstract.slice(0, DIGEST_ABSTRACT_CHARS).trimEnd() + "…"
-      : abstract;
-    lines.push(`<details><summary>Abstract</summary>\n\n${escapeMarkdown(shown)}\n\n</details>`);
-  } else {
-    lines.push("*No abstract available from the publisher — open the title link.*");
-  }
-  return lines.join("\n\n");
+function link(label: string, url?: string): string {
+  return url ? `[${escapeMarkdown(label)}](${markdownUrl(url)})` : escapeMarkdown(label);
 }
 
 /**
- * Build the digest as one or more rich-Markdown messages, each under
- * RICH_DIGEST_LIMIT, split only at paper boundaries. Papers are grouped by
- * venue (biggest venue first, delivery order kept inside a group).
+ * Build one paper as one or more rich-Markdown messages, each under
+ * RICH_MESSAGE_LIMIT. The abstract is shown in full (not the excerpt the
+ * paper post carries); only a pathological abstract needs a second part.
  */
-export function buildRichDigest(input: DigestInput): string[] {
-  const delivered = input.papers.length;
-  const header = [
-    `# 📬 Paperboy digest — ${input.date}`,
-    `**${delivered} new paper${delivered === 1 ? "" : "s"}** · checked ${input.checked} → matched ${input.matched} → not sent before ${input.notSentBefore} → delivered ${delivered}`,
-    ...(input.notes || []).map(n => escapeMarkdown(n)),
-  ].join("\n\n");
+export function buildRichPaper(paper: RichPaper): string[] {
+  const title = paper.title.replace(/\s+/g, " ").trim() || "Untitled paper";
+  const head: string[] = [`# 📰 ${link(title, paper.url)}`];
 
-  // Group by venue.
-  const groups = new Map<string, DigestPaper[]>();
-  for (const paper of input.papers) {
-    const venue = venueLabel(paper);
-    if (!groups.has(venue)) groups.set(venue, []);
-    groups.get(venue)!.push(paper);
-  }
-  const ordered = [...groups.entries()].sort((a, b) => b[1].length - a[1].length);
-
-  const table = ordered.length > 1
-    ? ["| Venue | Papers |", "|---|---:|", ...ordered.map(([v, ps]) => `| ${escapeMarkdown(v)} | ${ps.length} |`)].join("\n")
-    : "";
-
-  const blocks: string[] = [header];
-  if (table) blocks.push(table);
-  for (const [venue, papers] of ordered) {
-    if (ordered.length > 1) blocks.push(`## ${escapeMarkdown(venue)} (${papers.length})`);
-    for (const paper of papers) blocks.push(paperBlock(paper));
+  const authors = (paper.authors || []).filter(Boolean);
+  if (authors.length) {
+    const shown = authors.length <= 20 ? authors.join(", ") : `${authors.slice(0, 20).join(", ")} et al.`;
+    head.push(escapeMarkdown(shown));
   }
 
-  const continued = `## 📬 Paperboy digest — ${input.date} (continued)`;
+  const meta: string[] = [];
+  const venue = venueLabel({ journal: paper.venue, source: paper.source || "", category: paper.category });
+  if (venue && venue !== "Other / no venue") meta.push(`🏛 ${venue}`);
+  const date = (paper.publishedAt || "").slice(0, 10);
+  if (date) meta.push(date);
+  if (meta.length) head.push(`*${escapeMarkdown(meta.join(" · "))}*`);
+
+  const links: string[] = [];
+  if (paper.url) links.push(`🔗 ${link("Paper", paper.url)}`);
+  if (paper.doi) links.push(link(`DOI: ${paper.doi}`, `https://doi.org/${paper.doi}`));
+  if (paper.arxivId) links.push(link(`arXiv:${paper.arxivId}`, `https://arxiv.org/abs/${paper.arxivId}`));
+  if (links.length) head.push(links.join(" · "));
+
+  const abstract = (paper.abstract || "").replace(/\s+/g, " ").trim();
+  const body = abstract
+    ? ["## Abstract", escapeMarkdown(abstract)]
+    : ["*No abstract available from the publisher — open the title link.*"];
+
+  const blocks = [...head, ...body];
+  const continued = `## 📰 ${escapeMarkdown(title)} (continued)`;
   const parts: string[] = [];
   let current = "";
   for (const block of blocks) {
     const candidate = current ? current + "\n\n" + block : block;
-    if (candidate.length <= RICH_DIGEST_LIMIT) {
+    if (candidate.length <= RICH_MESSAGE_LIMIT) {
       current = candidate;
       continue;
     }
     if (current) parts.push(current);
-    // A single block over the limit (shouldn't happen with the caps above):
-    // hard-truncate rather than lose the report.
-    current = (parts.length ? continued + "\n\n" : "") + block;
-    if (current.length > RICH_DIGEST_LIMIT) current = current.slice(0, RICH_DIGEST_LIMIT);
+    // One block over the limit (a huge abstract): split it at word boundaries
+    // across parts rather than truncating the paper.
+    let rest = block;
+    while (rest.length > 0) {
+      const prefix = parts.length ? continued + "\n\n" : "";
+      const room = RICH_MESSAGE_LIMIT - prefix.length;
+      if (rest.length <= room) {
+        current = prefix + rest;
+        rest = "";
+      } else {
+        let cut = rest.lastIndexOf(" ", room);
+        if (cut < room / 2) cut = room;
+        parts.push(prefix + rest.slice(0, cut).trimEnd());
+        rest = rest.slice(cut).trimStart();
+        current = "";
+      }
+    }
   }
   if (current) parts.push(current);
   return parts;

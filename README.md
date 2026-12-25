@@ -184,7 +184,8 @@ none of it misses papers. This project separates the two jobs:
   as they would be delivered. 👍 publishes the paper *and* adds one concrete,
   reversible taxonomy phrase; 👎 keeps it out and changes nothing.
 - **👍 / 👎 under every delivered paper**, logged for two weeks so thresholds can be tuned
-  on real judgements rather than guesswork.
+  on real judgements rather than guesswork. **➕** beside them opens ⭐ bookmark
+  (`/saved`) and 📰 read-now for that paper.
 - **`/report`** — per-day history (fetched → relevant → delivered) read back from KV,
   because Worker logs only survive a few days on the free plan.
 - **`/export` / import** — round-trip the whole taxonomy as a `.txt` file for bulk editing.
@@ -368,6 +369,7 @@ Private chat only, and only for the bot's owner (plus any IDs in the optional
 | `/reset` | Restore the active field's preset list (asks for `/reset confirm`). |
 | `/recent [n]` | Re-send the last run's papers (default 5, max 10). Ignores the dedupe ledger. |
 | `/stats` | Venue histogram picture and totals (checked → matched → delivered) for the last 30 runs. |
+| `/saved` | ⭐ Bookmarked papers (newest first), with a clear-all button. Save via ➕ → ☆ Bookmark under a paper. |
 | `/status` | Time of the last run, papers found per source, errors, and how many papers are tracked. |
 | `/update` | Check for a new version; **Update now** installs it after sending you a backup (see [Updating](#updating)). |
 | `/version` | Show the running version. |
@@ -386,9 +388,13 @@ Private chat only, and only for the bot's owner (plus any IDs in the optional
 button (with **Back**), except a custom UTC offset (e.g. `+5:45`), which is typed, and the
 topics file, which is sent as a `.txt`.
 
-**Under every delivered paper** (chat or channel) — 👍 and 👎. One tap records a vote (and replaces the two
-buttons with the recorded choice so a message cannot be voted twice). Votes are kept for two
-weeks and summarised by `/feedback`.
+**Under every delivered paper** (chat or channel) — 👍, 👎 and ➕. One tap records a vote (the
+vote buttons are replaced with the recorded choice so a message cannot be voted twice; ➕
+stays). Votes are kept for two weeks and summarised by `/feedback`. **➕** expands a second
+row: **☆ Bookmark** saves the paper to `/saved` (tap again to remove; ⭐ shows it is saved)
+and **📰 Read now** sends that single paper as one readable rich message with the full
+abstract — to your private chat when the button was tapped in a channel, so the channel
+stays clean. ➖ collapses the row again.
 
 **On review cards** — `👍 Publish` / `👎 Keep out`, plus `◀ / ▶` navigation:
 - 👍 publishes the paper (to your chat or channel) and adds one taxonomy phrase (`↩ Undo` reverts it).
@@ -482,7 +488,7 @@ src/
     cf_install.ts          Install into the owner's account through the Cloudflare API
     query.ts               Search chunks + rotation + arXiv categories from the active taxonomy
     update.ts              Version check, bundle verification, update plan, GitHub commits
-    digest.ts              End-of-run rich-message digest (Markdown build + chunking)
+    digest.ts              One paper as a rich message for 📰 Read now (Markdown + chunking)
     telegram_api.ts        Low-level Telegram Bot API calls
   version.ts               The running version (from package.json)
   brand.ts                 Product name + installer address

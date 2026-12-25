@@ -1,75 +1,71 @@
-// The rich-message digest: escaping, grouping, chunking under Telegram's
-// limit, and the plain-text fallback when Telegram rejects the rich format.
+// Per-paper actions (v1.6.1): the ➕ menu under a delivered paper —
+// ⭐ bookmark (/saved) and 📰 read now (one paper as a rich message) —
+// plus the final report being the histogram + caption again, no digest.
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { buildRichDigest, escapeMarkdown, markdownUrl, RICH_DIGEST_LIMIT, DigestPaper } from "../src/services/digest";
+import { buildRichPaper, escapeMarkdown, markdownUrl, RICH_MESSAGE_LIMIT, RichPaper } from "../src/services/digest";
 import { startScanJob, runScanSteps, loadJob, CRON_BUDGET, jobFeedbackTag } from "../src/services/scan_job";
+import { paperKeyboard, formatSavedList, handleTelegramUpdate } from "../src/handlers/telegram";
+import {
+  saveFeedbackMap, getFeedbackRecord, feedbackRecordForPaper,
+  getBookmarks, toggleBookmark, clearBookmarks, dayTag, shortCode,
+} from "../src/services/history";
 import { createLogger } from "../src/utils/helpers";
 import { fakeEnv } from "./fakes";
 
-function paper(i: number, overrides: Partial<DigestPaper> = {}): DigestPaper {
+const logger = createLogger({ LOG_LEVEL: "error" });
+const noSleep = async () => {};
+const noScan = async () => { throw new Error("scan should not run"); };
+
+function richPaper(overrides: Partial<RichPaper> = {}): RichPaper {
   return {
-    title: `Wideband Metasurface Antenna ${i}`,
-    url: `https://example.org/paper/${i}`,
+    title: "Wideband Metasurface Antenna",
+    url: "https://example.org/paper/1",
     abstract: "A metasurface antenna array for terahertz radar applications.",
     authors: ["Jane Lee", "Bob Smith"],
-    journal: "IEEE Transactions on Antennas and Propagation",
+    venue: "IEEE Transactions on Antennas and Propagation",
     source: "Crossref",
     publishedAt: "2026-12-20",
+    doi: "10.1109/TAP.2026.1",
     ...overrides,
   };
 }
 
-const input = (papers: DigestPaper[]) => ({
-  date: "2026-12-25", checked: 411, matched: 40, notSentBefore: papers.length, papers,
-});
-
-describe("buildRichDigest", () => {
-  it("builds one message with heading, funnel, venue table and collapsible abstracts", () => {
-    const parts = buildRichDigest(input([
-      paper(1),
-      paper(2, { journal: undefined, source: "arXiv", category: "eess.SP" }),
-    ]));
+describe("buildRichPaper (📰 read now)", () => {
+  it("builds one message: linked title, authors, venue, date, full abstract, links", () => {
+    const parts = buildRichPaper(richPaper({ abstract: "x".repeat(5000) }));
     expect(parts).toHaveLength(1);
     const md = parts[0];
-    expect(md).toContain("# 📬 Paperboy digest — 2026-12-25");
-    expect(md).toContain("checked 411 → matched 40");
-    expect(md).toContain("| Venue | Papers |");
-    expect(md).toContain("## IEEE Transactions on Antennas and Propagation (1)");
-    expect(md).toContain("### [Wideband Metasurface Antenna 1](https://example.org/paper/1)");
-    expect(md).toContain("<details><summary>Abstract</summary>");
+    expect(md).toContain("# 📰 [Wideband Metasurface Antenna](https://example.org/paper/1)");
     expect(md).toContain("Jane Lee, Bob Smith");
+    expect(md).toContain("🏛 IEEE Transactions on Antennas and Propagation · 2026-12-20");
+    expect(md).toContain("## Abstract");
+    expect(md).toContain("x".repeat(5000)); // full, not the digest-era 1200 cap
+    expect(md).toContain("[DOI: 10.1109/TAP.2026.1](https://doi.org/10.1109/TAP.2026.1)");
   });
 
-  it("escapes markdown in titles and abstracts so papers cannot break the format", () => {
-    const parts = buildRichDigest(input([paper(1, {
+  it("escapes markdown so a paper cannot break the format", () => {
+    const md = buildRichPaper(richPaper({
       title: "A [B] *C* _D_ `E` | F </details> # G",
-      abstract: "# not a heading\n- not a list\n1. not numbered\n</details> <script>",
+      abstract: "# not a heading\n- not a list",
       url: "https://example.org/a b(1)",
-    })]));
-    const md = parts[0];
+    }))[0];
     expect(md).toContain("\\[B\\] \\*C\\* \\_D\\_ \\`E\\` \\| F \\</details\\>");
-    // Abstract whitespace is collapsed, so its markers sit mid-line and are inert.
-    expect(md).toContain("# not a heading - not a list 1. not numbered");
-    // Only the real closing tag survives unescaped.
-    expect(md.match(/<\/details>/g)).toHaveLength(1);
     expect(md).toContain("(https://example.org/a%20b%281%29)");
   });
 
-  it("chunks at paper boundaries under the limit", () => {
-    const papers = Array.from({ length: 38 }, (_, i) => paper(i, { abstract: "x".repeat(1500) }));
-    const parts = buildRichDigest(input(papers));
+  it("chunks a pathological abstract under the limit without truncating", () => {
+    const abstract = Array.from({ length: 9000 }, (_, i) => `word${i}`).join(" ");
+    const parts = buildRichPaper(richPaper({ abstract }));
     expect(parts.length).toBeGreaterThan(1);
-    for (const part of parts) expect(part.length).toBeLessThanOrEqual(RICH_DIGEST_LIMIT);
+    for (const part of parts) expect(part.length).toBeLessThanOrEqual(RICH_MESSAGE_LIMIT);
+    expect(parts.join(" ")).toContain("word8999");
     expect(parts[1]).toContain("(continued)");
-    // Every paper appears exactly once across the parts.
-    const all = parts.join("\n");
-    for (let i = 0; i < 38; i++) expect(all).toContain(`Antenna ${i}]`);
   });
 
-  it("notes a missing abstract instead of an empty details block", () => {
-    const md = buildRichDigest(input([paper(1, { abstract: "" })]))[0];
+  it("old records without an abstract degrade to title + link", () => {
+    const md = buildRichPaper({ title: "Old Paper", url: "https://example.org/old" })[0];
+    expect(md).toContain("[Old Paper](https://example.org/old)");
     expect(md).toContain("No abstract available");
-    expect(md).not.toContain("<details>");
   });
 });
 
@@ -82,10 +78,84 @@ describe("escapeMarkdown / markdownUrl", () => {
   });
 });
 
-// ── End to end through a scan job ────────────────────────────────────────────
+describe("paperKeyboard layouts", () => {
+  const texts = (kb: any) => kb.inline_keyboard.map((row: any[]) => row.map(b => b.text));
+  const datas = (kb: any) => kb.inline_keyboard.flat().map((b: any) => b.callback_data);
 
-const logger = createLogger({ LOG_LEVEL: "error" });
-const noSleep = async () => {};
+  it("collapsed: 👍 👎 ➕", () => {
+    const kb = paperKeyboard("20261225", "abc123");
+    expect(texts(kb)).toEqual([["👍", "👎", "➕"]]);
+    expect(datas(kb)).toEqual(["f|1|20261225|abc123", "f|0|20261225|abc123", "f|+|20261225|abc123"]);
+  });
+
+  it("expanded: 👍 👎 ➖ / ☆ Bookmark, 📰 Read now; ⭐ when saved", () => {
+    const kb = paperKeyboard("20261225", "abc123", { expanded: true });
+    expect(texts(kb)).toEqual([["👍", "👎", "➖"], ["☆ Bookmark", "📰 Read now"]]);
+    expect(datas(kb)).toContain("f|1e|20261225|abc123"); // vote keeps the menu open
+    expect(datas(kb)).toContain("f|s|20261225|abc123");
+    expect(datas(kb)).toContain("f|r|20261225|abc123");
+    const saved = paperKeyboard("20261225", "abc123", { expanded: true, saved: true });
+    expect(texts(saved)[1][0]).toBe("⭐ Saved");
+  });
+
+  it("after voting the vote is logged but ➕ (and its menu) still works", () => {
+    const kb = paperKeyboard("20261225", "abc123", { voted: "up" });
+    expect(texts(kb)).toEqual([["👍 logged", "➕"]]);
+    expect(datas(kb)).toContain("f|+u|20261225|abc123");
+    const open = paperKeyboard("20261225", "abc123", { expanded: true, voted: "down", saved: true });
+    expect(texts(open)).toEqual([["👎 logged", "➖"], ["⭐ Saved", "📰 Read now"]]);
+    expect(datas(open)).toContain("f|sd|20261225|abc123");
+  });
+
+  it("callback_data stays under Telegram's 64-byte cap", () => {
+    for (const kb of [paperKeyboard("20261225", "abc123", { expanded: true, voted: "up", saved: true })]) {
+      for (const d of datas(kb)) expect(new TextEncoder().encode(d).length).toBeLessThanOrEqual(64);
+    }
+  });
+});
+
+describe("bookmarks storage", () => {
+  const record = (id: string) => feedbackRecordForPaper({
+    id, title: `Paper ${id}`, url: `https://example.org/${id}`,
+    journal: "IEEE TAP", authors: ["Jane Lee"], publishedAt: "2026-12-20",
+    abstract: "abs", source: "Crossref", score: 6, decision: "accept", matchedGroups: [],
+  });
+
+  it("toggle adds, dedupes by paper id, and removes", async () => {
+    const env = fakeEnv();
+    expect(await toggleBookmark(env, record("a"))).toMatchObject({ saved: true, count: 1 });
+    expect(await toggleBookmark(env, record("b"))).toMatchObject({ saved: true, count: 2 });
+    expect((await getBookmarks(env)).map(b => b.id)).toEqual(["b", "a"]); // newest first
+    expect(await toggleBookmark(env, record("a"))).toMatchObject({ saved: false, count: 1 });
+    expect((await getBookmarks(env)).map(b => b.id)).toEqual(["b"]);
+  });
+
+  it("refuses past the cap instead of dropping the oldest", async () => {
+    const env = fakeEnv();
+    const many = Array.from({ length: 200 }, (_, i) => ({
+      id: `p${i}`, title: `Paper ${i}`, savedAt: "2026-12-25T00:00:00.000Z",
+    }));
+    await env.PAPER_KV.put("bookmarks:list", JSON.stringify(many));
+    expect(await toggleBookmark(env, record("new"))).toMatchObject({ saved: false, full: true, count: 200 });
+    expect(await clearBookmarks(env)).toBe(200);
+    expect(await getBookmarks(env)).toEqual([]);
+  });
+
+  it("/saved formatting: links, venue, dates, cap note, empty state", () => {
+    expect(formatSavedList([])).toContain("Nothing saved yet");
+    const list = formatSavedList(Array.from({ length: 35 }, (_, i) => ({
+      id: `p${i}`, title: `Paper <${i}>`, url: `https://example.org/${i}`,
+      venue: "IEEE TAP", publishedAt: "2026-12-20", savedAt: "2026-12-25T00:00:00.000Z",
+    })));
+    expect(list).toContain("Saved papers (35)");
+    expect(list).toContain('<a href="https://example.org/0">Paper &#60;0&#62;</a>');
+    expect(list).toContain("IEEE TAP · 2026-12-20 · saved 2026-12-25");
+    expect(list).toContain("…and 5 more");
+  });
+});
+
+// ── End to end: callbacks through the webhook handler ───────────────────────
+
 let tg: { method: string; body: any }[];
 let richOk = true;
 beforeEach(() => {
@@ -113,6 +183,148 @@ async function owner() {
   await env.PAPER_KV.put("config:settings", JSON.stringify({ ownerId: 42, onboarded: true, delivery: "chat" }));
   return env;
 }
+
+const cb = (data: string, opts: { from?: number; chatId?: number; chatType?: string } = {}) => ({
+  update_id: 2,
+  callback_query: {
+    id: "q", data,
+    from: { id: opts.from ?? 42, username: "u" },
+    message: { message_id: 9, chat: { id: opts.chatId ?? 42, type: opts.chatType ?? "private" } },
+  },
+});
+
+async function seedRecord(env: any, overrides: any = {}) {
+  const paper = {
+    id: "doi:10.1/x", title: "Wideband Metasurface Antenna", url: "https://example.org/x",
+    abstract: "The full abstract text.", authors: ["Jane Lee"], journal: "IEEE TAP",
+    source: "Crossref", publishedAt: "2026-12-20", doi: "10.1/x",
+    score: 6, decision: "accept", matchedGroups: ["antennas"], ...overrides,
+  };
+  const tag = dayTag();
+  await saveFeedbackMap(env, tag, [feedbackRecordForPaper(paper)]);
+  return { tag, code: shortCode(paper.id), paper };
+}
+
+describe("➕ menu callbacks", () => {
+  it("➕ expands, ☆ saves, ⭐ unsaves, ➖ collapses", async () => {
+    const env = await owner();
+    const { tag, code } = await seedRecord(env);
+
+    await handleTelegramUpdate(env, cb(`f|+|${tag}|${code}`), logger, noScan);
+    let edit = tg.find(c => c.method === "editMessageReplyMarkup")!;
+    expect(edit.body.reply_markup.inline_keyboard[1].map((b: any) => b.text))
+      .toEqual(["☆ Bookmark", "📰 Read now"]);
+
+    tg = [];
+    await handleTelegramUpdate(env, cb(`f|s|${tag}|${code}`), logger, noScan);
+    expect((await getBookmarks(env)).map(b => b.id)).toEqual(["doi:10.1/x"]);
+    edit = tg.find(c => c.method === "editMessageReplyMarkup")!;
+    expect(edit.body.reply_markup.inline_keyboard[1][0].text).toBe("⭐ Saved");
+    expect(tg.find(c => c.method === "answerCallbackQuery")!.body.text).toContain("Saved");
+
+    tg = [];
+    await handleTelegramUpdate(env, cb(`f|s|${tag}|${code}`), logger, noScan);
+    expect(await getBookmarks(env)).toEqual([]);
+    expect(tg.find(c => c.method === "answerCallbackQuery")!.body.text).toContain("Removed");
+
+    tg = [];
+    await handleTelegramUpdate(env, cb(`f|-|${tag}|${code}`), logger, noScan);
+    edit = tg.find(c => c.method === "editMessageReplyMarkup")!;
+    expect(edit.body.reply_markup.inline_keyboard).toHaveLength(1);
+  });
+
+  it("📰 read now sends one rich message with the full abstract to the same chat", async () => {
+    const env = await owner();
+    const { tag, code } = await seedRecord(env);
+    await handleTelegramUpdate(env, cb(`f|r|${tag}|${code}`), logger, noScan);
+    const rich = tg.filter(c => c.method === "sendRichMessage");
+    expect(rich).toHaveLength(1);
+    expect(rich[0].body.chat_id).toBe(42);
+    expect(rich[0].body.rich_message.markdown).toContain("The full abstract text.");
+    expect(rich[0].body.rich_message.markdown).toContain("IEEE TAP");
+  });
+
+  it("📰 from a channel post goes to the owner's private chat, with a toast", async () => {
+    const env = await owner();
+    const { tag, code } = await seedRecord(env);
+    await handleTelegramUpdate(env, cb(`f|r|${tag}|${code}`, { chatId: -100123, chatType: "channel" }), logger, noScan);
+    const rich = tg.find(c => c.method === "sendRichMessage")!;
+    expect(rich.body.chat_id).toBe(42);
+    expect(tg.find(c => c.method === "answerCallbackQuery")!.body.text).toContain("bot chat");
+  });
+
+  it("📰 falls back to the classic message when Telegram rejects rich", async () => {
+    richOk = false;
+    const env = await owner();
+    const { tag, code } = await seedRecord(env);
+    await handleTelegramUpdate(env, cb(`f|r|${tag}|${code}`), logger, noScan);
+    const fallback = tg.find(c => c.method === "sendMessage");
+    expect(fallback).toBeDefined();
+    expect(String(fallback!.body.text)).toContain("Wideband Metasurface Antenna");
+    expect(String(fallback!.body.text)).toContain("The full abstract text.");
+  });
+
+  it("old records without abstract still read-now and bookmark gracefully", async () => {
+    const env = await owner();
+    const tag = dayTag();
+    const code = shortCode("old-1");
+    await saveFeedbackMap(env, tag, [{
+      code, id: "old-1", title: "Old Paper", score: 5, decision: "accept",
+      matchedGroups: [], url: "https://example.org/old",
+    }]);
+    await handleTelegramUpdate(env, cb(`f|r|${tag}|${code}`), logger, noScan);
+    expect(tg.find(c => c.method === "sendRichMessage")!.body.rich_message.markdown)
+      .toContain("No abstract available");
+    await handleTelegramUpdate(env, cb(`f|s|${tag}|${code}`), logger, noScan);
+    expect((await getBookmarks(env))[0]).toMatchObject({ id: "old-1", title: "Old Paper" });
+  });
+
+  it("voting keeps ➕; voting with the menu open keeps it open", async () => {
+    const env = await owner();
+    const { tag, code } = await seedRecord(env);
+    await handleTelegramUpdate(env, cb(`f|1|${tag}|${code}`), logger, noScan);
+    let edit = tg.find(c => c.method === "editMessageReplyMarkup")!;
+    expect(edit.body.reply_markup.inline_keyboard[0].map((b: any) => b.text)).toEqual(["👍 logged", "➕"]);
+
+    tg = [];
+    await handleTelegramUpdate(env, cb(`f|0e|${tag}|${code}`), logger, noScan);
+    edit = tg.find(c => c.method === "editMessageReplyMarkup")!;
+    expect(edit.body.reply_markup.inline_keyboard).toHaveLength(2);
+    expect(edit.body.reply_markup.inline_keyboard[0][0].text).toBe("👎 logged");
+  });
+
+  it("strangers get no answer and no state change", async () => {
+    const env = await owner();
+    const { tag, code } = await seedRecord(env);
+    await handleTelegramUpdate(env, cb(`f|s|${tag}|${code}`, { from: 999, chatId: 999 }), logger, noScan);
+    expect(tg).toHaveLength(0);
+    expect(await getBookmarks(env)).toEqual([]);
+  });
+
+  it("/saved lists bookmarks and clear-all asks first", async () => {
+    const env = await owner();
+    const { tag, code } = await seedRecord(env);
+    await handleTelegramUpdate(env, cb(`f|s|${tag}|${code}`), logger, noScan);
+    tg = [];
+    await handleTelegramUpdate(env, {
+      update_id: 3,
+      message: { message_id: 5, text: "/saved", from: { id: 42, username: "u" }, chat: { id: 42, type: "private" } },
+    }, logger, noScan);
+    const list = tg.find(c => c.method === "sendMessage")!;
+    expect(String(list.body.text)).toContain("Saved papers (1)");
+    expect(list.body.reply_markup.inline_keyboard[0][0].callback_data).toBe("sv|clear");
+
+    tg = [];
+    await handleTelegramUpdate(env, cb("sv|clear"), logger, noScan);
+    expect(String(tg.find(c => c.method === "editMessageText")!.body.text)).toContain("cannot be undone");
+    expect(await getBookmarks(env)).toHaveLength(1); // not yet cleared
+
+    await handleTelegramUpdate(env, cb("sv|clear2"), logger, noScan);
+    expect(await getBookmarks(env)).toEqual([]);
+  });
+});
+
+// ── End to end through a scan job: report is histogram + caption ────────────
 
 function sources(cr: number) {
   let n = 0;
@@ -142,43 +354,31 @@ async function drain(env: any, fetchers: any) {
   throw new Error("job did not finish");
 }
 
-describe("digest in a scan job", () => {
-  it("sends silent photo + sounding rich digest; buttons carry the job's fixed tag and resolve from the saved map", async () => {
+describe("final report after a scan job", () => {
+  it("sounding histogram photo with funnel caption, no rich digest; ➕ buttons resolve", async () => {
     const env = await owner();
     const r = await startScanJob(env, "manual", { reportChatId: 42 });
     expect(r.status).toBe("started");
     const job = (r as any).job;
-    expect(job.feedbackTag).toMatch(/^\d{8}$/);
     expect(jobFeedbackTag(job)).toBe(job.feedbackTag);
-    expect(jobFeedbackTag({ ...job, feedbackTag: undefined })).toMatch(/^\d{8}$/);
 
     await drain(env, sources(3));
     const photo = tg.find(c => c.method === "sendPhoto")!;
-    expect(String(photo.body.disable_notification)).toBe("true");
-    const digest = tg.filter(c => c.method === "sendRichMessage");
-    expect(digest).toHaveLength(1);
-    expect(digest[0].body.disable_notification).toBeFalsy();
-    expect(digest[0].body.rich_message.markdown).toContain("Paperboy digest");
-    // No duplicate plain-text report.
-    expect(tg.some(c => c.method === "sendMessage" && /Scan finished/.test(String(c.body.text)))).toBe(false);
-    // Button tags match the saved map key.
+    expect(photo.body.disable_notification).toBeFalsy();
+    expect(String(photo.body.caption)).toContain("Scan finished");
+    expect(String(photo.body.caption)).toMatch(/Checked \d+[\s\S]*\d+ matched[\s\S]*delivered/);
+    expect(tg.some(c => c.method === "sendRichMessage")).toBe(false);
+
     const papers = tg.filter(c => c.method === "sendMessage" && String(c.body.text).includes("Wideband"));
     expect(papers.length).toBeGreaterThan(0);
-    const tag = papers[0].body.reply_markup.inline_keyboard[0][0].callback_data.split("|")[2];
+    const row = papers[0].body.reply_markup.inline_keyboard[0];
+    expect(row.map((b: any) => b.text)).toEqual(["👍", "👎", "➕"]);
+    const [, , tag, code] = row[2].callback_data.split("|");
     expect(tag).toBe(job.feedbackTag);
-    const { getFeedbackRecord } = await import("../src/services/history");
-    const code = papers[0].body.reply_markup.inline_keyboard[0][0].callback_data.split("|")[3];
-    expect(await getFeedbackRecord(env, tag, code)).not.toBeNull();
-  });
-
-  it("falls back to the plain text report when Telegram rejects the rich message", async () => {
-    richOk = false;
-    const env = await owner();
-    await startScanJob(env, "manual", { reportChatId: 42 });
-    await drain(env, sources(2));
-    expect(tg.some(c => c.method === "sendRichMessage")).toBe(true);
-    const fallback = tg.find(c => c.method === "sendMessage" && /Scan finished/.test(String(c.body.text)));
-    expect(fallback).toBeDefined();
-    expect(fallback!.body.disable_notification).toBeFalsy();
+    const record = await getFeedbackRecord(env, tag, code);
+    expect(record).not.toBeNull();
+    // The record carries enough for 📰/⭐ from the button alone.
+    expect(record!.abstract).toContain("metasurface antenna array");
+    expect(record!.authors).toEqual(["A. Author"]);
   });
 });

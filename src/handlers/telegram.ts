@@ -24,8 +24,16 @@ import {
   getFeedbackRecord,
   recordFeedback,
   getRunLogs,
+  saveFeedbackMap,
+  feedbackRecordForPaper,
+  getBookmarks,
+  toggleBookmark,
+  isBookmarked,
+  clearBookmarks,
+  Bookmark,
   FeedbackRecord,
 } from "../services/history";
+import { buildRichPaper } from "../services/digest";
 import { buildReviewCard, extractCandidateTerms } from "../services/review";
 import {
   parseTaxonomy,
@@ -51,6 +59,8 @@ import {
   callTelegram,
   InlineKeyboard,
   sendTelegramPhoto,
+  sendTelegramRichMessage,
+  editReplyMarkup,
 } from "../services/telegram_api";
 
 export { sendTelegramMessage };
@@ -159,6 +169,48 @@ export function botCommandList(): Array<{ command: string; description: string }
   return BOT_COMMANDS.map(c => ({ command: c.command, description: c.description }));
 }
 
+/**
+ * Buttons under a delivered paper: [👍] [👎] [➕]. ➕ expands a second row
+ * [⭐ Bookmark] [📰 Read now] (➖ collapses); voting replaces 👍/👎 with the
+ * recorded choice but keeps ➕, so a voted paper can still be saved/read.
+ * callback_data: f|<action><flags>|<day tag>|<code> — action 1/0 vote,
+ * + expand, - collapse, s save, r read; flags carry the vote already cast
+ * (u/d) and whether the menu is expanded (e), so re-rendering the keyboard
+ * after any tap needs no extra state. Well under Telegram's 64-byte cap.
+ */
+export function paperKeyboard(
+  tag: string,
+  code: string,
+  opts: { expanded?: boolean; saved?: boolean; voted?: "up" | "down" } = {}
+): InlineKeyboard {
+  const voteFlag = opts.voted === "up" ? "u" : opts.voted === "down" ? "d" : "";
+  const cb = (action: string, flags = voteFlag) => `f|${action}${flags}|${tag}|${code}`;
+  const row1 = opts.voted
+    ? [
+        { text: opts.voted === "up" ? "👍 logged" : "👎 logged", callback_data: "noop" },
+        opts.expanded
+          ? { text: "➖", callback_data: cb("-") }
+          : { text: "➕", callback_data: cb("+") },
+      ]
+    : [
+        { text: "👍", callback_data: cb("1", opts.expanded ? "e" : "") },
+        { text: "👎", callback_data: cb("0", opts.expanded ? "e" : "") },
+        opts.expanded
+          ? { text: "➖", callback_data: cb("-", "") }
+          : { text: "➕", callback_data: cb("+", "") },
+      ];
+  if (!opts.expanded) return { inline_keyboard: [row1] };
+  return {
+    inline_keyboard: [
+      row1,
+      [
+        { text: opts.saved ? "⭐ Saved" : "☆ Bookmark", callback_data: cb("s") },
+        { text: "📰 Read now", callback_data: cb("r") },
+      ],
+    ],
+  };
+}
+
 /** Where papers go right now (owner chat or channel). One KV read. */
 export async function getDeliveryTarget(env: Env): Promise<DeliveryTarget | null> {
   return resolveDeliveryTarget(await loadSettings(env), env);
@@ -192,12 +244,7 @@ export async function sendPaperToChats(
   // crosses midnight UTC still saves its button map under the tag on the buttons.
   const tag = opts.feedbackTag || dayTag();
   const code = shortCode(paper.id);
-  const keyboard = {
-    inline_keyboard: [[
-      { text: "👍", callback_data: `f|1|${tag}|${code}` },
-      { text: "👎", callback_data: `f|0|${tag}|${code}` },
-    ]],
-  };
+  const keyboard = paperKeyboard(tag, code);
 
   try {
     // Papers arrive silently, so a delivery of many papers doesn't buzz for each one;
@@ -224,23 +271,17 @@ export type ScanStartStatus = "started" | "running" | "no_topics" | "no_target";
 export type ScanStarter = (chatId: number) => Promise<ScanStartStatus>;
 
 
-/** Replace the two buttons with the recorded vote, so a message cannot be voted twice. */
-async function markVote(env: Env, chatId: number, messageId: number, vote: "up" | "down", logger: Logger): Promise<void> {
-  try {
-    await fetch(`${TELEGRAM_API_BASE}${env.TELEGRAM_BOT_TOKEN}/editMessageReplyMarkup`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        chat_id: chatId,
-        message_id: messageId,
-        reply_markup: {
-          inline_keyboard: [[{ text: vote === "up" ? "👍 logged" : "👎 logged", callback_data: "noop" }]],
-        },
-      }),
-    });
-  } catch (e) {
-    logger.error(`editMessageReplyMarkup failed: ${e}`);
-  }
+/** Re-render the buttons under a paper post after a tap (vote / ➕ menu / ⭐). */
+async function refreshPaperKeyboard(
+  env: Env,
+  query: any,
+  tag: string,
+  code: string,
+  opts: { expanded?: boolean; saved?: boolean; voted?: "up" | "down" },
+  logger: Logger
+): Promise<void> {
+  if (!query.message?.message_id) return;
+  await editReplyMarkup(env, query.message.chat.id, query.message.message_id, paperKeyboard(tag, code, opts), logger);
 }
 
 /** Telegram caps a message at 4096 chars; split on line boundaries. */
@@ -372,6 +413,8 @@ async function voteReviewCard(env: Env, query: any, approve: boolean, index: num
   const published = await sendPaperToChats(env, entry, logger);
   if (published.sent > 0) {
     await batchMarkPaperSent(env, sentMarkIds(entry));
+    // So the published post's 👍/👎/➕ buttons resolve like a scanned paper's.
+    await saveFeedbackMap(env, dayTag(), [feedbackRecordForPaper(entry)]);
   }
 
   const taxonomy = await loadTaxonomy(env);
@@ -974,6 +1017,113 @@ async function handleTaxonomyCommand(env: Env, chatId: number, text: string, set
   return false;
 }
 
+
+/** /saved list text (HTML). Newest first, capped so one message stays readable. */
+export function formatSavedList(bookmarks: Bookmark[]): string {
+  if (bookmarks.length === 0) {
+    return "⭐ <b>Saved papers</b>\n\nNothing saved yet — tap ➕ under a delivered paper, then ☆ Bookmark.";
+  }
+  const shown = bookmarks.slice(0, 30);
+  const lines = [`⭐ <b>Saved papers (${bookmarks.length})</b>`, ""];
+  shown.forEach((b, i) => {
+    const title = b.url
+      ? `<a href="${escapeHtml(b.url)}">${escapeHtml(b.title)}</a>`
+      : escapeHtml(b.title);
+    lines.push(`${i + 1}. ${title}`);
+    const meta = [b.venue, (b.publishedAt || "").slice(0, 10), `saved ${b.savedAt.slice(0, 10)}`]
+      .filter(Boolean).join(" · ");
+    lines.push(`<i>${escapeHtml(meta)}</i>`);
+  });
+  if (bookmarks.length > shown.length) {
+    lines.push("", `<i>…and ${bookmarks.length - shown.length} more. Tap ⭐ on a paper post to remove it.</i>`);
+  }
+  return lines.join("\n");
+}
+
+function savedKeyboard(bookmarks: Bookmark[]): InlineKeyboard | undefined {
+  return bookmarks.length
+    ? { inline_keyboard: [[{ text: "🗑 Clear all", callback_data: "sv|clear" }]] }
+    : undefined;
+}
+
+/** 🗑 Clear-all under /saved, with a confirm step so one mis-tap loses nothing. */
+async function handleSavedCallback(env: Env, query: any, parts: string[], logger: Logger): Promise<Response> {
+  const chatId = query.message?.chat?.id;
+  const messageId = query.message?.message_id;
+  if (parts[1] === "clear" && chatId && messageId) {
+    const count = (await getBookmarks(env)).length;
+    await editMessage(env, chatId, messageId,
+      `🗑 Remove all <b>${count}</b> saved paper${count === 1 ? "" : "s"}? This cannot be undone.`,
+      { inline_keyboard: [[
+        { text: "Yes, clear all", callback_data: "sv|clear2" },
+        { text: "Keep them", callback_data: "sv|cancel" },
+      ]] }, logger);
+    await answerCallbackQuery(env, query.id, "", logger);
+    return new Response("OK");
+  }
+  if (parts[1] === "clear2") {
+    const removed = await clearBookmarks(env);
+    if (chatId && messageId) {
+      await editMessage(env, chatId, messageId, formatSavedList([]), undefined, logger);
+    }
+    await answerCallbackQuery(env, query.id, `Cleared ${removed} saved paper${removed === 1 ? "" : "s"}`, logger);
+    return new Response("OK");
+  }
+  // cancel: back to the list
+  if (chatId && messageId) {
+    const bookmarks = await getBookmarks(env);
+    await editMessage(env, chatId, messageId, formatSavedList(bookmarks), savedKeyboard(bookmarks), logger);
+  }
+  await answerCallbackQuery(env, query.id, "", logger);
+  return new Response("OK");
+}
+
+/**
+ * 📰 Read now: that single paper as a rich message in a new post. From a
+ * channel post it goes to the owner's private chat instead — a channel is
+ * for the delivery, not for one reader's reading copy. Falls back to the
+ * classic formatted message if Telegram rejects the rich format.
+ */
+async function sendReadNow(
+  env: Env,
+  query: any,
+  record: FeedbackRecord,
+  logger: Logger
+): Promise<string> {
+  const chat = query.message?.chat;
+  const fromChannel = chat?.type === "channel" || chat?.type === "supergroup" || chat?.type === "group";
+  const targetChatId = fromChannel || !chat?.id ? query.from.id : chat.id;
+  const parts = buildRichPaper(record);
+  let sent = 0;
+  for (const part of parts) {
+    const r = await sendTelegramRichMessage(env.TELEGRAM_BOT_TOKEN, targetChatId, part, logger);
+    if (!r.ok) {
+      logger.warn(`read-now rich message failed: ${r.description}`);
+      break;
+    }
+    sent++;
+  }
+  if (sent === 0) {
+    await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, targetChatId, formatPaperMessage({
+      id: record.id,
+      title: record.title,
+      url: record.url || "",
+      abstract: record.abstract || "",
+      authors: record.authors,
+      journal: record.venue,
+      source: record.source || "",
+      category: record.category,
+      publishedAt: record.publishedAt || "",
+      doi: record.doi,
+      arxivId: record.arxivId,
+    } as any), logger);
+  } else if (sent < parts.length) {
+    await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, targetChatId,
+      "⚠️ The rest of that paper could not be sent — open the title link for the full text.", logger);
+  }
+  return fromChannel ? "📰 Sent to your bot chat" : "";
+}
+
 async function handleCallbackQuery(
   env: Env,
   query: any,
@@ -1005,28 +1155,71 @@ async function handleCallbackQuery(
   if (parts[0] === "rv") return voteReviewCard(env, query, parts[1] === "1", Number(parts[2]), logger);
   if (parts[0] === "ru") return undoEdit(env, query, String(parts[1]), logger);
 
+  if (parts[0] === "sv") return handleSavedCallback(env, query, parts, logger);
+
   if (parts[0] !== "f" || parts.length < 4) {
     await answerCallbackQuery(env, query.id, "Unknown action.", logger);
     return new Response("OK");
   }
 
-  const vote: "up" | "down" = parts[1] === "1" ? "up" : "down";
+  // f|<action><flags>|<tag>|<code> — see paperKeyboard.
+  const action = parts[1][0];
+  const flags = parts[1].slice(1);
+  const voted: "up" | "down" | undefined = flags.includes("u") ? "up" : flags.includes("d") ? "down" : undefined;
   const tag = parts[2];
   const code = parts[3];
 
-  const record: FeedbackRecord | null = await getFeedbackRecord(env, tag, code);
-  if (!record) {
-    await answerCallbackQuery(env, query.id, "Too old — feedback for this paper is no longer stored.", logger);
+  if (action === "-") {
+    // Collapse needs no record: it must work even after the map expired.
+    await refreshPaperKeyboard(env, query, tag, code, { voted }, logger);
+    await answerCallbackQuery(env, query.id, "", logger);
+    return new Response("OK");
+  }
+  if (!"10+sr".includes(action)) {
+    await answerCallbackQuery(env, query.id, "Unknown action.", logger);
     return new Response("OK");
   }
 
-  await recordFeedback(env, tag, code, vote, record);
-  await answerCallbackQuery(env, query.id, vote === "up" ? "Logged 👍" : "Logged 👎", logger);
-
-  if (query.message?.message_id) {
-    await markVote(env, query.message.chat.id, query.message.message_id, vote, logger);
+  const record: FeedbackRecord | null = await getFeedbackRecord(env, tag, code);
+  if (!record) {
+    await answerCallbackQuery(env, query.id, "Too old — this paper is no longer stored.", logger);
+    return new Response("OK");
   }
 
+  if (action === "+") {
+    const saved = await isBookmarked(env, record.id);
+    await refreshPaperKeyboard(env, query, tag, code, { expanded: true, saved, voted }, logger);
+    await answerCallbackQuery(env, query.id, "", logger);
+    return new Response("OK");
+  }
+
+  if (action === "s") {
+    const result = await toggleBookmark(env, record);
+    await refreshPaperKeyboard(env, query, tag, code, { expanded: true, saved: result.saved, voted }, logger);
+    await answerCallbackQuery(env, query.id,
+      result.saved ? "⭐ Saved — /saved lists them"
+        : result.full ? "Bookmark list is full — /saved to clear some"
+        : "Removed from saved", logger);
+    return new Response("OK");
+  }
+
+  if (action === "r") {
+    const toast = await sendReadNow(env, query, record, logger);
+    await answerCallbackQuery(env, query.id, toast, logger);
+    return new Response("OK");
+  }
+
+  // action 1 / 0: a vote. "e" in flags = tapped while the ➕ menu was open,
+  // so the menu (and its ⭐ state) stays as it was.
+  const vote: "up" | "down" = action === "1" ? "up" : "down";
+  await recordFeedback(env, tag, code, vote, record);
+  await answerCallbackQuery(env, query.id, vote === "up" ? "Logged 👍" : "Logged 👎", logger);
+  const expanded = flags.includes("e");
+  await refreshPaperKeyboard(env, query, tag, code, {
+    expanded,
+    saved: expanded ? await isBookmarked(env, record.id) : undefined,
+    voted: vote,
+  }, logger);
   logger.info(`feedback ${vote} | ${record.decision} ${record.score} | ${record.title.slice(0, 70)}`);
   return new Response("OK");
 }
@@ -1188,6 +1381,11 @@ async function handleUpdateInner(
       }
     }
     if (!sent) await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, caption, logger);
+    return new Response("OK");
+  }
+  if (text === "/saved" || text.startsWith("/saved@")) {
+    const bookmarks = await getBookmarks(env);
+    await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, formatSavedList(bookmarks), logger, savedKeyboard(bookmarks));
     return new Response("OK");
   }
   if (text === "/version" || text.startsWith("/version@")) {
@@ -1372,12 +1570,14 @@ async function handleUpdateInner(
     // Send papers from last run (up to limit)
     const papersToSend = lastRun.papers.slice(0, limit);
     let sentCount = 0;
+    const reposted: any[] = [];
 
     for (const paper of papersToSend) {
       try {
         const result = await sendPaperToChats(env, paper, logger);
         if (result.sent > 0) {
           sentCount++;
+          reposted.push(paper);
         }
         // Small delay between messages
         await sleep(MESSAGE_DELAY_MS);
@@ -1386,6 +1586,8 @@ async function handleUpdateInner(
       }
     }
 
+    // So the re-posted papers' 👍/👎/➕ buttons resolve.
+    if (reposted.length) await saveFeedbackMap(env, dayTag(), reposted.map(feedbackRecordForPaper));
     await sendTelegramMessage(
       env.TELEGRAM_BOT_TOKEN,
       chatId,
@@ -1609,12 +1811,14 @@ async function handleUpdateInner(
       "/recent [n] - Re-send papers from the last run (default 5, max 10).\n" +
       "/status - Last run time, papers per source, errors.\n" +
       "/stats - Venue histogram picture and totals for the last 30 runs.\n" +
+      "/saved - ⭐ papers you bookmarked (tap ➕ under a paper, then ☆ Bookmark).\n" +
       "/update - Check for a new version and update in one tap (I send you a backup first).\n" +
       "/backup - Get a backup file of your settings and topics. Send it back to restore.\n" +
       "/version - Show the running version.\n" +
       "/help - Show this message.\n\n" +
       "A digest runs automatically once a day at the time set in /settings.\n" +
-      "Tap 👍/👎 under any paper — votes are kept for two weeks so thresholds can be tuned.";
+      "Tap 👍/👎 under any paper — votes are kept for two weeks so thresholds can be tuned.\n" +
+      "Tap ➕ under a paper for ⭐ Bookmark and 📰 Read now (the full paper as one readable message).";
 
     await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, helpMsg, logger);
     return new Response("OK");

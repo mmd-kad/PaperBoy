@@ -1,16 +1,13 @@
 {
-  "version": "1.6.0",
+  "version": "1.6.1",
   "released": "2026-12-25",
   "notes": [
-    "New: every delivery now ends with a readable digest inside Telegram — all the run's papers on one page, grouped by journal/conference, with each abstract behind a tap-to-open section. The venue histogram picture still comes, silently, just before it; the digest is the one message that makes a sound. If Telegram rejects the new format, the plain report is sent instead.",
-    "Fixed: some Crossref titles and journal names arrived with raw markup in them (like &amp; or <i>). They are cleaned before scoring and sending now, and arXiv titles/abstracts with \"&\" no longer show as \"&amp;\".",
-    "Fixed: tapping 👍/👎 during a long delivery could be ignored because the button map was only saved at the end of the run. It is saved after each batch now, and a run crossing midnight UTC keeps its buttons working.",
-    "Fixed: author names could come out as \"undefined Lee\" when a publisher record was missing a first name."
+    "New: every delivered paper now has a ➕ button beside 👍/👎. Tap it and two more buttons appear under that paper: ☆ Bookmark saves it to your list (/saved shows them, tap again to remove), and 📰 Read now sends that one paper as a single readable message with the full abstract. Reading is per paper now, when you choose it — so the end of a delivery is back to the histogram picture with its caption as the one sounding message, instead of the all-papers digest from 1.6.0."
   ],
   "bundle": "update/bundle.json",
-  "sha256": "1b442d30d64aac7a99bcd959af725af8941dcfdef3a9c2e679d3b2a555778746",
+  "sha256": "e3eb33326b821a34777e689cfeb4b2bf1f87fe272a6242ccccffff2506d57462",
   "worker": "update/worker.js",
-  "worker_sha256": "d7cb4ecc4469bb04cd40dda6e2bae5036489de59a82ada2b6a161cf360126c16",
+  "worker_sha256": "f7e3233aa01f3eb95d08f415efb382c3dcf8997d20f6663d949e6c8e14b218b6",
   "main_module": "worker.js",
   "compatibility_date": "2024-11-01",
   "compatibility_flags": []

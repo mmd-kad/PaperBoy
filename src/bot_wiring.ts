@@ -23,6 +23,7 @@ export const BOT_COMMANDS: BotCommand[] = [
   { command: "import", description: "Send a .txt taxonomy file to replace the current one" },
   { command: "recent", description: "Re-post papers from last run (default 5, max 10)" },
   { command: "stats", description: "Venue histogram and totals for the last 30 runs" },
+  { command: "saved", description: "⭐ Bookmarked papers (tap ➕ under a paper to save it)" },
   { command: "status", description: "Show last run status and statistics" },
   { command: "update", description: "Check for a new Paperboy version and update in one tap" },
   { command: "version", description: "Show the running version" },

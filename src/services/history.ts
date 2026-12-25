@@ -9,6 +9,8 @@ import {
   FEEDBACK_AGG_KEY,
   FEEDBACK_RECENT_CAP,
   REVIEW_LIST_CAP,
+  BOOKMARKS_KEY,
+  BOOKMARKS_CAP,
 } from "../../config/keywords";
 
 export interface ReviewEntry {
@@ -50,6 +52,39 @@ export interface FeedbackRecord {
   decision: string;
   matchedGroups: string[];
   url?: string;
+  // Enough of the paper for the ➕ menu (⭐ bookmark, 📰 read now) to work from
+  // a button tap alone. Absent on records saved before v1.6.1; those degrade
+  // gracefully (title + link only).
+  abstract?: string;
+  authors?: string[];
+  /** Journal/conference name when known (Paper.journal). */
+  venue?: string;
+  source?: string;
+  category?: string;
+  publishedAt?: string;
+  doi?: string;
+  arxivId?: string;
+}
+
+/** Build the button-map record for a delivered paper (any delivery path). */
+export function feedbackRecordForPaper(paper: any): FeedbackRecord {
+  return {
+    code: shortCode(paper.id),
+    id: paper.id,
+    title: paper.title,
+    score: paper.score ?? 0,
+    decision: paper.decision ?? "unknown",
+    matchedGroups: paper.matchedGroups || [],
+    url: paper.url,
+    abstract: paper.abstract || undefined,
+    authors: paper.authors?.length ? paper.authors : undefined,
+    venue: paper.journal || undefined,
+    source: paper.source || undefined,
+    category: paper.category || undefined,
+    publishedAt: paper.publishedAt || undefined,
+    doi: paper.doi || undefined,
+    arxivId: paper.arxivId || undefined,
+  };
 }
 
 export interface FeedbackVote {
@@ -220,4 +255,76 @@ export async function recordFeedback(
     expirationTtl: 86400 * RUN_LOG_TTL_DAYS,
   });
   return summary;
+}
+// ----------------------------------------------------------------- bookmarks
+
+export interface Bookmark {
+  id: string;
+  title: string;
+  url?: string;
+  venue?: string;
+  authors?: string[];
+  publishedAt?: string;
+  doi?: string;
+  arxivId?: string;
+  savedAt: string;
+}
+
+/** Bookmarks, newest first. No TTL: they stay until the owner removes them. */
+export async function getBookmarks(env: any): Promise<Bookmark[]> {
+  const raw = await env.PAPER_KV.get(BOOKMARKS_KEY);
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter(b => b && b.id && b.title) : [];
+  } catch {
+    return [];
+  }
+}
+
+async function saveBookmarks(env: any, bookmarks: Bookmark[]): Promise<void> {
+  await env.PAPER_KV.put(BOOKMARKS_KEY, JSON.stringify(bookmarks.slice(0, BOOKMARKS_CAP)));
+}
+
+export async function isBookmarked(env: any, paperId: string): Promise<boolean> {
+  return (await getBookmarks(env)).some(b => b.id === paperId);
+}
+
+/**
+ * ⭐ toggle. Returns the new state; `full` means the cap was hit and nothing
+ * was saved (the owner clears space via /saved rather than losing the oldest).
+ */
+export async function toggleBookmark(
+  env: any,
+  record: FeedbackRecord
+): Promise<{ saved: boolean; full?: boolean; count: number }> {
+  const bookmarks = await getBookmarks(env);
+  const existing = bookmarks.findIndex(b => b.id === record.id);
+  if (existing >= 0) {
+    bookmarks.splice(existing, 1);
+    await saveBookmarks(env, bookmarks);
+    return { saved: false, count: bookmarks.length };
+  }
+  if (bookmarks.length >= BOOKMARKS_CAP) {
+    return { saved: false, full: true, count: bookmarks.length };
+  }
+  bookmarks.unshift({
+    id: record.id,
+    title: record.title,
+    url: record.url,
+    venue: record.venue,
+    authors: record.authors,
+    publishedAt: record.publishedAt,
+    doi: record.doi,
+    arxivId: record.arxivId,
+    savedAt: new Date().toISOString(),
+  });
+  await saveBookmarks(env, bookmarks);
+  return { saved: true, count: bookmarks.length };
+}
+
+export async function clearBookmarks(env: any): Promise<number> {
+  const count = (await getBookmarks(env)).length;
+  await env.PAPER_KV.delete(BOOKMARKS_KEY);
+  return count;
 }

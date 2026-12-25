@@ -318,6 +318,8 @@ var RUN_LOG_TTL_DAYS = 60;
 var FEEDBACK_MAP_PREFIX = "fbmap:";
 var FEEDBACK_AGG_KEY = "fb_agg";
 var FEEDBACK_RECENT_CAP = 100;
+var BOOKMARKS_KEY = "bookmarks:list";
+var BOOKMARKS_CAP = 200;
 var REVIEW_LIST_CAP = 25;
 var ABSTRACT_MAX_CHARS = 3e3;
 var MAX_RETRIES = 2;
@@ -813,6 +815,17 @@ async function sendTelegramRichMessage(token, chatId, markdown, logger, opts = {
   }
 }
 __name(sendTelegramRichMessage, "sendTelegramRichMessage");
+async function editReplyMarkup(env, chatId, messageId, keyboard, logger) {
+  const result = await callTelegram(env.TELEGRAM_BOT_TOKEN, "editMessageReplyMarkup", {
+    chat_id: chatId,
+    message_id: messageId,
+    reply_markup: keyboard
+  });
+  if (!result?.ok && !String(result?.description || "").includes("not modified")) {
+    logger.error(`editMessageReplyMarkup failed: ${result?.description}`);
+  }
+}
+__name(editReplyMarkup, "editReplyMarkup");
 async function downloadTelegramFileText(token, fileId) {
   try {
     const info = await callTelegram(token, "getFile", { file_id: fileId });
@@ -832,7 +845,7 @@ var BOT_NAME = "Paperboy";
 // package.json
 var package_default = {
   name: "paperboy",
-  version: "1.6.0",
+  version: "1.6.1",
   description: "Self-hosted Telegram paper digest: fetches new papers, filters them with an editable relevance taxonomy, sends the relevant ones to your chat or channel. Runs on Cloudflare Workers (free plan).",
   main: "src/index.ts",
   scripts: {
@@ -2095,6 +2108,26 @@ async function handleBackupCallback(env, query, parts, logger) {
 __name(handleBackupCallback, "handleBackupCallback");
 
 // src/services/history.ts
+function feedbackRecordForPaper(paper) {
+  return {
+    code: shortCode(paper.id),
+    id: paper.id,
+    title: paper.title,
+    score: paper.score ?? 0,
+    decision: paper.decision ?? "unknown",
+    matchedGroups: paper.matchedGroups || [],
+    url: paper.url,
+    abstract: paper.abstract || void 0,
+    authors: paper.authors?.length ? paper.authors : void 0,
+    venue: paper.journal || void 0,
+    source: paper.source || void 0,
+    category: paper.category || void 0,
+    publishedAt: paper.publishedAt || void 0,
+    doi: paper.doi || void 0,
+    arxivId: paper.arxivId || void 0
+  };
+}
+__name(feedbackRecordForPaper, "feedbackRecordForPaper");
 function dayTag(date = /* @__PURE__ */ new Date()) {
   return date.toISOString().slice(0, 10).replace(/-/g, "");
 }
@@ -2224,6 +2257,364 @@ async function recordFeedback(env, tag, code, vote, record) {
   return summary;
 }
 __name(recordFeedback, "recordFeedback");
+async function getBookmarks(env) {
+  const raw = await env.PAPER_KV.get(BOOKMARKS_KEY);
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((b) => b && b.id && b.title) : [];
+  } catch {
+    return [];
+  }
+}
+__name(getBookmarks, "getBookmarks");
+async function saveBookmarks(env, bookmarks) {
+  await env.PAPER_KV.put(BOOKMARKS_KEY, JSON.stringify(bookmarks.slice(0, BOOKMARKS_CAP)));
+}
+__name(saveBookmarks, "saveBookmarks");
+async function isBookmarked(env, paperId) {
+  return (await getBookmarks(env)).some((b) => b.id === paperId);
+}
+__name(isBookmarked, "isBookmarked");
+async function toggleBookmark(env, record) {
+  const bookmarks = await getBookmarks(env);
+  const existing = bookmarks.findIndex((b) => b.id === record.id);
+  if (existing >= 0) {
+    bookmarks.splice(existing, 1);
+    await saveBookmarks(env, bookmarks);
+    return { saved: false, count: bookmarks.length };
+  }
+  if (bookmarks.length >= BOOKMARKS_CAP) {
+    return { saved: false, full: true, count: bookmarks.length };
+  }
+  bookmarks.unshift({
+    id: record.id,
+    title: record.title,
+    url: record.url,
+    venue: record.venue,
+    authors: record.authors,
+    publishedAt: record.publishedAt,
+    doi: record.doi,
+    arxivId: record.arxivId,
+    savedAt: (/* @__PURE__ */ new Date()).toISOString()
+  });
+  await saveBookmarks(env, bookmarks);
+  return { saved: true, count: bookmarks.length };
+}
+__name(toggleBookmark, "toggleBookmark");
+async function clearBookmarks(env) {
+  const count = (await getBookmarks(env)).length;
+  await env.PAPER_KV.delete(BOOKMARKS_KEY);
+  return count;
+}
+__name(clearBookmarks, "clearBookmarks");
+
+// src/services/chart_font.ts
+var GLYPHS = [[10, 0, 0, 0, 0, ""], [14, 4, 6, 6, 22, "/////////+++eeeAA/////A="], [16, 2, 6, 11, 8, "ce49x7j3HuPce48="], [25, 2, 6, 22, 22, "AOHAA4cAHhwAePABw4AHDgP//4///j//+A4cAHhwAePABw4D//+P//4///gOHAA4cAHhwAePABw8AHDgAA=="], [21, 2, 6, 17, 26, "AcAA4ABwAf+D//P/+fc984b5wH7gH/AP/wP/4P/4B/4DvwHPwOf8d///7//h/8AHAAOAAcAA4AA="], [30, 0, 6, 30, 22, "D8AOAH+AeAPPAcAeHA4AeHh4AeHhwAeHjwAeHjgAeHHAAPPPAAH+OPwD8cf4AA888AA48eAB54eABx4eADh4eAHh4eAHA8eAOA88AeAf4AcAPwA="], [26, 1, 6, 24, 22, "AP4AA/+AB/+AD8OAD4CAD4AAD8AAB+AAB/AAD/A+H/g+P/w+fn48fD98fB/8fB/4fA/4fgfwPw/4H//8D//+A/x+"], [9, 2, 6, 5, 8, "c5znOc4="], [14, 2, 5, 10, 27, "B4Ph8HweD4Ph8HwfB8HwfB8HwfB8HwfB8D4PgeB8HwPgeA=="], [14, 2, 5, 10, 27, "eB8DwPg+B8HwfB+D4Pg+D4Pg+D4Pg+H4fB8Hw+D4PB8HgA=="], [16, 0, 6, 16, 14, "AYABgGGEcZ5//h/4B+AP4B/4f75xnmGEAYABgA=="], [25, 3, 9, 19, 19, "AOAAHAADgABwAA4AAcAAOAAHAP////////+AcAAOAAHAADgABwAA4AAcAAOAAA=="], [11, 1, 22, 8, 10, "Pj4+Pj4+fHh4cA=="], [12, 1, 17, 10, 4, "f9/3/f8="], [11, 3, 22, 6, 6, "++++++A="], [11, 0, 6, 11, 25, "AeA8BwDgPAcA4DwHAOA8BwDgPAeA4BwHgOAcB4DgHAeA4AA="], [21, 1, 6, 19, 22, "A/gB/8B//B//w/H4/B+fg/PgfnwH34D78B9+A+/AfPgPnwPz8H5+D8fj8P/+D/+A/+AH8AA="], [21, 3, 6, 16, 22, "H+D/4P/g/+Dn4AfgB+AH4AfgB+AH4AfgB+AH4AfgB+AH4Afg//////////8="], [21, 2, 6, 17, 22, "H/B//j//n//PB/YB+AD8AH4APwAfAB+AH4AfgD+AP4A/gD8APwA//9//7//3//g="], [21, 2, 6, 17, 22, "H/A//h//j//mB/AB+AD8AH4Afgf+A/4B/4D/8AP4APwAP4A/cD+//9//x//A/4A="], [21, 1, 6, 19, 22, "AH4AH8AH+AD/AD/gD/wB74B58B8+A8fA8Pg+HweD4eB8P////////////AD4AB8AA+AAfAA="], [21, 2, 6, 17, 22, "f/4//x//j//HwAPgAfAA/+B//D//H//OD+QD+AD8AH4AP4A/+D+//9//x//Af4A="], [21, 1, 6, 19, 22, "AfwA/+A//g//w/g4fgEPgAP34H//D//x//4/j+fg/PwPn4Hz8D4+D8fj+H/+D/+Af+AH8AA="], [21, 2, 6, 17, 22, "///////////gA/AB+AH4APwA/AB+AD4APwAfAB+AD4APwAfgB+AD8AHwAfgA+AA="], [21, 1, 6, 18, 22, "B/wH/8P/+P/+fx/fg/fg+Px+H/8D/4D/4P/+Px+fg/fAffAffg/fx/f/+P/+H/8B/wA="], [21, 1, 6, 18, 22, "A/AD/wP/4P/8fh+fB+fA+fA/fA/fB/fh/f//P//H//B+/AA+IB+OD8P/8P/4H/gB+AA="], [12, 3, 12, 6, 16, "//////AAAA//////"], [12, 1, 12, 8, 20, "Pz8/Pz8/AAAAAD8/Pz8/Pjx8eHA="], [25, 3, 10, 19, 17, "AABgADwAP4A/8D/4H/gf+Af4APwAH+AB/4AH/gA/+AD/wAP4AA8AAGA="], [25, 3, 14, 19, 9, "/////////4AAAAAAAAA/////////4A=="], [25, 3, 10, 19, 17, "wAAfAAP4AH/gA/+AD/4AP/AA/wAH4AP8A/8D/4P/gf+AP4AHwADAAAA="], [17, 2, 6, 14, 22, "/8P/z/+4foD4A+APgH4D+B/A/gPwH4B+AfAAAAAAfAHwB8AfAHwA"], [30, 2, 6, 26, 26, "AD+AAH/8AH//gD8D+B8AHw8AA8OAAHng+45wf+H4P/h+Hx4fh4eH4cDh+HA4fh4eO4eHnuD//xwf/4cD74DgAAA8ABAHwA4A/A+AH//gAf/gAB/gAA=="], [23, 0, 6, 24, 22, "AP4AAP8AAf8AAf8AAf+AA/+AA++AB+/AB+fAB8fgD8fgD8PgD4PwH4PwH//wP//4P//4P//4fgD8fgD8fAB+/AB+"], [23, 2, 6, 19, 22, "f/wP/+H//j//x8H8+B+fA/Pgfnwfj//x//w//8f//PgfnwH74D98B++B/f//P//n//j//AA="], [22, 1, 6, 20, 22, "AP8AP/4P/+H//j/A4/gCfwAH4AB+AAfgAPwAD8AAfgAH4AB+AAfwAD+AI/wOH//g//4D/+AP8A=="], [25, 2, 6, 22, 22, "f/gB//wH//wf//h8H+HwH8fAP58AfnwB+fAH58AfnwB+fAH58AfnwB+fAP58B/Hwf4f//h//8H//Af/gAA=="], [20, 2, 6, 17, 22, "f/8//5//z//nwAPgAfAA+AB8AD//H/+P/8f/4+AB8AD4AHwAPgAf/8//5//z//g="], [20, 2, 6, 16, 22, "f/9//3//f/98AHwAfAB8AHwAf/5//n/+f/58AHwAfAB8AHwAfAB8AHwAfAA="], [25, 1, 6, 22, 22, "AP+AD//A//+H//4/wHj+AGfwAB+AAH4AAfgAD8B/vwH+fgf5+B/n4A+fwD4/gPj/A+H//4P//gP/8AP+AA=="], [25, 2, 6, 21, 22, "fAHz4A+fAHz4A+fAHz4A+fAHz4A+fAHz//+f//z//+f//z4A+fAHz4A+fAHz4A+fAHz4A+fAHz4A+A=="], [11, 2, 6, 7, 22, "fPnz58+fPnz58+fPnz58+fPnz4A="], [11, -2, 6, 11, 28, "B8D4HwPgfA+B8D4HwPgfA+B8D4HwPgfA+B8D4Hwfg/D+/5/z/H4A"], [23, 2, 6, 23, 22, "fAP4+A/h8D+D4P4Hw/gPj+AfP4A//gB/+AD/4AH/gAP/gAf/gA//gB9/gD5/gHw/gPg/gfA/g+A/h8A/j4A/gA=="], [19, 2, 6, 17, 22, "fAA+AB8AD4AHwAPgAfAA+AB8AD4AHwAPgAfAA+AB8AD4AHwAPgAf/8//5//z//g="], [30, 2, 6, 26, 22, "fwA/n+Af5/gH+f4D/n/A/5/wP+f+H/n3h7598++fPPPnz3z58/8+fH+Pnx/j58Pw+fD8Pnw+D58Hg+fAAPnwAD58AA+fAAPg"], [25, 2, 6, 21, 22, "fgHz+A+fwHz/A+f4Hz/g+f+Hz/w+ffHz74+fPnz58+fH3z4e+fD/z4P+fB/z4H+fA/z4D+fAfz4B+A=="], [26, 1, 6, 23, 22, "AP8AD/+AP//A///D/D+H4D+fgD8/AD9+AH74AP/wAf/gA/fAB+/AD9+AH78Afj8B/H+H8H//4H//gH/8AB/gAA=="], [22, 2, 6, 19, 22, "f/wP/+H//j//58H8+B/fAfvgP3wP74P5//8//8f/8P/4HwAD4AB8AA+AAfAAPgAHwAD4AAA="], [26, 1, 6, 23, 26, "AP8AD/+AP//A///D/D+H4D+fgD8/AD9+AH74AP/wAf/gA/fAB+/AD9+AH78Afj8B/H+H8H//wH//AH/8AB/wAAHwAAHwAAHwAAPw"], [23, 2, 6, 21, 22, "f/wD//gf/+D//wfB/D4H4fA/D4H4fA+D4Pwf/8D//Af/4D//gfD+D4PwfA/D4H4fAfj4D8fAPz4B+A=="], [22, 2, 6, 18, 22, "B/wH/8f/8f/8/g8/AE+AA/AA/wAf/Af/4P/8D/+AH+AB+AA+wA++B+//+//8f/4D/gA="], [20, 0, 6, 21, 22, "///3//+///3//+AfgAD8AAfgAD8AAfgAD8AAfgAD8AAfgAD8AAfgAD8AAfgAD8AAfgAD8AAfgAD8AA=="], [24, 2, 6, 20, 22, "fAP3wD98A/fAP3wD98A/fAP3wD98A/fAP3wD98A/fAP3wD9+A/fgPn4H4/D+P//B//wP/wA/wA=="], [23, 0, 6, 24, 22, "/AB+fAB+fgD8fgD8PgD4PwH4PwH4H4HwH4PwD4PwD8PgD8fgB8fgB+fAB+/AA/+AA/+AAf+AAf8AAf8AAP8AAP4A"], [33, 0, 6, 33, 22, "fAPgHz8D+B+fgfwPx8D+B8PgfwPh+H/D8Pw94fg+HvD4Hw94fA/Hvn4H548/AfPHn4D548+AfvHnwD/wf+Af+D/wB/wf8AP+D/gB/gP8AP8B/gA/gP4AH8B/AA=="], [23, 0, 6, 23, 22, "fgD8fgPw/gfg/B+A/H4A/PwB+/AB/8AB/4AD/gAD+AAH8AAf8AB/8AD/8AP34A/H4B+H4H4PwfgPw/APz8AfgA=="], [22, -1, 6, 23, 22, "fgD+fgH4/gfg/A/A/D8B+PwB+fgB/+AD/8AD/wAD/AAH+AAH4AAPwAAfgAA/AAB+AAD8AAH4AAPwAAfgAA/AAA=="], [22, 1, 6, 20, 22, "f//n//5//+f//gAPwAH4AD+AB/AA/gAPwAH4AD+AB/AA/gAPwAH4AD+AB/AA///v//7//+///g=="], [14, 2, 5, 10, 27, "f9/3/fB8HwfB8HwfB8HwfB8HwfB8HwfB8HwfB8Hwf9/3/A=="], [11, 0, 6, 11, 25, "4B4BwDgHgHAOAeAcA4B4DwDgHAPAOAcA8A4BwDwDgHAPAeA="], [14, 2, 5, 10, 27, "/7/v+D4Pg+D4Pg+D4Pg+D4Pg+D4Pg+D4Pg+D4Pg+/7/v+A=="], [25, 3, 6, 20, 8, "AfAAP4AH/AD/4B+fA+D4fAfPAB4="], [15, 0, 32, 15, 3, "///////4"], [15, 1, 4, 9, 6, "eB4HA8DwOA=="], [20, 1, 12, 17, 16, "P/gf/w//xgPwAfh//P/+//9+D/4P/wf/g/fj+//8/z4/Hw=="], [21, 2, 5, 19, 23, "/AAfgAPwAH4AD8AB+AA/AAfj4P3+H//j/H5/B+/A/fgPvwH34D78B9+B+/g/f4/P//H7/D8fAA=="], [18, 1, 12, 15, 16, "A/gf/P/5+HfgL4A/AH4A/AH4AfAD8BPwZ//D/4H8"], [21, 1, 5, 18, 23, "AAfAAfAAfAAfAAfAAfAAfB8fH+fP//fx/fg/fA//Af/Af/Af/AffA/fg/fx/P//H+fB8fA=="], [20, 1, 12, 18, 16, "A/gD/4P/8fx+fg+fA+/A//////////fAAfACfweP/+D/+A/4"], [13, 0, 5, 14, 23, "A/g/4P+H4B+AfAHwH/5/+f/h8AfAHwB8AfAHwB8AfAHwB8AfAHwB8AA="], [21, 1, 12, 18, 22, "B8fH+fP//fx/fg/fA//A//Af/Af/A/fA/fg/fx/P//H+fB8fAA/IA+OD+P/8P/4D/gA="], [21, 2, 5, 18, 23, "/AA/AA/AA/AA/AA/AA/AA/Hw/f8//8/x+/h+/A+/A+/A+/A+/A+/A+/A+/A+/A+/A+/A+A=="], [10, 2, 5, 6, 23, "/////AA////////////////A"], [10, -1, 5, 9, 29, "H4/H4/H4AAA/H4/H4/H4/H4/H4/H4/H4/H4/H4+/38/A"], [20, 2, 5, 19, 23, "/AAfgAPwAH4AD8AB+AA/AAfg/Pw/H4/D8/B+/A//Af/AP/AH/wD/8B+/A/Pwfj8Pw/H4Pz8D8A=="], [10, 2, 5, 6, 23, "///////////////////////A"], [31, 2, 12, 27, 16, "/PgfH7/P8////38f4//h+H/4Pw//B8D/4Pgf/B8D/4Pgf/B8D/4Pgf/B8D/4Pgf/B8D/4Pgf"], [21, 2, 12, 18, 16, "/Hw/f8//8/x+/h+/A+/A+/A+/A+/A+/A+/A+/A+/A+/A+/A+"], [21, 1, 12, 19, 16, "A/gD/8D//D+Px+D8+B+/AffgPvwH34D58D8/B+fx+H/+B/+AH8A="], [21, 2, 12, 19, 22, "/Hwfv8P//H+Pz+D9+B+/AffgPvwH34D78D9/B+/x+f/+P3+H4+D8AB+AA/AAfgAPwAH4AAA="], [21, 1, 12, 18, 22, "B8fH+fP//fx/fg/fA//Af/Af/Af/AffA/fg/fx/P//H+fB8fAAfAAfAAfAAfAAfAAfA="], [15, 2, 12, 13, 16, "/P/v//////D/A/AfgPwH4D8B+A/AfgPwH4A="], [18, 1, 12, 16, 16, "D/g//H/8fBx4BHwAf8B/+B/+Af4APkA+cD5//n/8H/A="], [14, 0, 7, 14, 21, "HwB8AfAHwB8D//////8fAHwB8AfAHwB8AfAHwB8AfgH/g/4H+A=="], [21, 2, 12, 17, 16, "/A/+B/8D/4H/wP/gf/A/+B/8H/4P/wf/g/fj+//8/z4/Hw=="], [20, 0, 12, 20, 16, "fAPnwH5+B8Pg/D4PgfD4Hx+B+fAPnwD74Af+AH/gB/wAP8AD+AAfgA=="], [28, 1, 12, 26, 16, "+D4P/w/D58Pw+fD8Pnx/H5+f58Pn+fD53nw+874H/P+B/z/gf4/4H+H8A/h/AP4fwD8H8A=="], [19, 0, 12, 19, 16, "fgfHwfh8fg/fgP/gD/gA/wAfwAP4AP+AH/gH34H58H4/D4Pz4D8="], [20, 0, 12, 19, 22, "fAPvgPn4Hx8H4/D4Ph8Hx+B8+A+fAf/AH/gD/wA/wAf4AH4AD8AB+AA+AA/AD/AB/AA/AAA="], [17, 1, 12, 16, 16, "f/5//n/+AP4A/AH4A/gH8A/gH8A/gH8A/gD//v/+//4="], [21, 3, 5, 15, 28, "AP4D/A/4PwB+APgB8APgB8APgB8APgD8D/AfwD/AD8APgB8APgB8APgB8APwB+AH/A/4B/A="], [11, 3, 5, 5, 30, "c5znOc5znOc5znOc5znOc5znOA=="], [21, 3, 5, 15, 28, "fgD/Af8AfgB8APgB8APgB8APgB8APwB/AH/Af4H/B+APwB8APgB8APgB8APgD8D/gf4D8AA="], [25, 3, 15, 19, 7, "AAAD8AX/g////g/9AD4AAAA="]];
+
+// src/services/stats.ts
+var STATS_KEY = "stats:runs";
+var STATS_KEEP_RUNS = 30;
+function venueLabel(paper) {
+  const journal = (paper.journal || "").trim();
+  if (journal && !/^(crossref|semantic scholar|openalex|ieee)$/i.test(journal)) return journal;
+  if (/^arxiv/i.test(paper.source)) return paper.category ? `arXiv ${paper.category}` : "arXiv";
+  return "Other / no venue";
+}
+__name(venueLabel, "venueLabel");
+function countBy(items, label) {
+  const out = {};
+  for (const item of items) {
+    const key = label(item);
+    out[key] = (out[key] || 0) + 1;
+  }
+  return out;
+}
+__name(countBy, "countBy");
+async function loadRunStats(env) {
+  try {
+    const raw = await env.PAPER_KV.get(STATS_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter((r) => r && typeof r === "object") : [];
+  } catch {
+    return [];
+  }
+}
+__name(loadRunStats, "loadRunStats");
+async function recordRunStat(env, stat) {
+  const runs = [...await loadRunStats(env), stat].slice(-STATS_KEEP_RUNS);
+  await env.PAPER_KV.put(STATS_KEY, JSON.stringify(runs));
+  return runs;
+}
+__name(recordRunStat, "recordRunStat");
+function summarizeRuns(runs) {
+  const venues = {};
+  const sources = {};
+  let checked = 0, matched = 0, delivered = 0;
+  for (const run of runs) {
+    checked += run.checked || 0;
+    matched += run.matched || 0;
+    delivered += run.delivered || 0;
+    for (const [k, v] of Object.entries(run.venues || {})) venues[k] = (venues[k] || 0) + v;
+    for (const [k, v] of Object.entries(run.sources || {})) sources[k] = (sources[k] || 0) + v;
+  }
+  const sorted = /* @__PURE__ */ __name((m) => Object.entries(m).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])), "sorted");
+  return { runs: runs.length, checked, matched, delivered, venues: sorted(venues), sources: sorted(sources) };
+}
+__name(summarizeRuns, "summarizeRuns");
+var BG = [255, 255, 255];
+var INK = [31, 41, 55];
+var MUTED = [107, 114, 128];
+var GRID = [229, 231, 235];
+var BAR_COLORS = [
+  [37, 99, 235],
+  [8, 145, 178],
+  [5, 150, 105],
+  [217, 119, 6],
+  [220, 38, 38],
+  [124, 58, 237],
+  [219, 39, 119],
+  [75, 85, 99]
+];
+var Canvas = class {
+  constructor(w, h) {
+    this.w = w;
+    this.h = h;
+    this.px = new Uint8Array(w * h * 3);
+    for (let i = 0; i < w * h; i++) this.px.set(BG, i * 3);
+  }
+  w;
+  h;
+  static {
+    __name(this, "Canvas");
+  }
+  px;
+  set(x, y, c) {
+    if (x < 0 || y < 0 || x >= this.w || y >= this.h) return;
+    this.px.set(c, (y * this.w + x) * 3);
+  }
+  rect(x, y, w, h, c) {
+    for (let yy = Math.max(0, y); yy < Math.min(this.h, y + h); yy++)
+      for (let xx = Math.max(0, x); xx < Math.min(this.w, x + w); xx++) this.set(xx, yy, c);
+  }
+  /** Horizontal bar with rounded right end. */
+  bar(x, y, w, h, c) {
+    const r = Math.min(h / 2, w);
+    this.rect(x, y, Math.max(0, Math.round(w - r)), h, c);
+    for (let yy = 0; yy < h; yy++)
+      for (let xx = 0; xx < Math.ceil(r); xx++) {
+        const dx = xx + 0.5, dy = yy + 0.5 - h / 2;
+        if (dx * dx + dy * dy <= r * r) this.set(x + Math.round(w - r) + xx, y + yy, c);
+      }
+  }
+  text(str, x, y, scale, c) {
+    let cx = x;
+    for (const ch of sanitize(str)) {
+      const g = GLYPHS[ch.charCodeAt(0) - 32];
+      if (!g) continue;
+      const [adv, xo, yo, gw, gh2, b64] = g;
+      if (gw && gh2) {
+        const bits = base64Bytes(b64);
+        for (let yy = 0; yy < gh2; yy++)
+          for (let xx = 0; xx < gw; xx++) {
+            const bit = yy * gw + xx;
+            if (bits[bit >> 3] & 128 >> (bit & 7))
+              this.rect(
+                cx + Math.floor((xo + xx) * scale),
+                y + Math.floor((yo + yy) * scale),
+                Math.max(1, Math.ceil(scale)),
+                Math.max(1, Math.ceil(scale)),
+                c
+              );
+          }
+      }
+      cx += Math.round(adv * scale);
+    }
+    return cx - x;
+  }
+  textWidth(str, scale) {
+    let w = 0;
+    for (const ch of sanitize(str)) {
+      const g = GLYPHS[ch.charCodeAt(0) - 32];
+      if (g) w += Math.round(g[0] * scale);
+    }
+    return w;
+  }
+};
+function sanitize(str) {
+  return str.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/[·•]/g, "-").replace(/→/g, "->").replace(/[–—]/g, "-").replace(/[‘’]/g, "'").replace(/[“”]/g, '"').split("").map((ch) => ch.charCodeAt(0) >= 32 && ch.charCodeAt(0) <= 126 ? ch : "").join("");
+}
+__name(sanitize, "sanitize");
+function base64Bytes(b64) {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+__name(base64Bytes, "base64Bytes");
+async function renderHistogramPng(opts) {
+  const top = opts.venues.slice(0, 8);
+  const rest = opts.venues.slice(8).reduce((n, [, v]) => n + v, 0);
+  if (rest > 0) top.push(["Other venues", rest]);
+  const W = 1e3;
+  const pad = 44;
+  const labelW = 380;
+  const rowH = 62;
+  const headH = 128;
+  const H = headH + top.length * rowH + 56;
+  const c = new Canvas(W, H);
+  c.text(opts.title, pad, 30, 1.25, INK);
+  c.text(opts.subtitle, pad, 82, 0.82, MUTED);
+  const chartX = pad + labelW;
+  const chartW = W - chartX - pad - 64;
+  const max = Math.max(1, ...top.map(([, v]) => v));
+  const step = Math.max(1, Math.ceil(max / 6));
+  for (let v = step; v <= max; v += step) {
+    const x = chartX + Math.round(v / max * chartW);
+    c.rect(x, headH - 8, 1, top.length * rowH + 8, GRID);
+  }
+  c.rect(chartX, headH - 8, 2, top.length * rowH + 8, GRID);
+  top.forEach(([venue, count], i) => {
+    const y = headH + i * rowH;
+    const words = sanitize(venue).split(" ");
+    const lines = [""];
+    for (const word of words) {
+      const trial = lines[lines.length - 1] ? `${lines[lines.length - 1]} ${word}` : word;
+      if (c.textWidth(trial, 0.74) <= labelW - 18 || lines.length >= 2) lines[lines.length - 1] = trial;
+      else lines.push(word);
+    }
+    let last = lines[lines.length - 1];
+    if (c.textWidth(last, 0.74) > labelW - 18) {
+      while (last.length > 4 && c.textWidth(last + "..", 0.74) > labelW - 18) last = last.slice(0, -1).trimEnd();
+      lines[lines.length - 1] = last + "..";
+    }
+    lines.forEach((line, li) => c.text(line, pad, y + (lines.length === 1 ? 9 : -3 + li * 27), 0.74, INK));
+    const bw = Math.max(10, Math.round(count / max * chartW));
+    c.bar(chartX + 6, y + 6, bw, 34, BAR_COLORS[i % BAR_COLORS.length]);
+    c.text(String(count), chartX + 6 + bw + 12, y + 9, 0.9, INK);
+  });
+  c.text("Paperboy", W - pad - c.textWidth("Paperboy", 0.7), H - 42, 0.7, MUTED);
+  return encodePng(c);
+}
+__name(renderHistogramPng, "renderHistogramPng");
+var CRC_TABLE = (() => {
+  const table = new Int32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let v = n;
+    for (let k = 0; k < 8; k++) v = v & 1 ? 3988292384 ^ v >>> 1 : v >>> 1;
+    table[n] = v;
+  }
+  return table;
+})();
+function crc32(bytes) {
+  let crc = 4294967295;
+  for (const b of bytes) crc = CRC_TABLE[(crc ^ b) & 255] ^ crc >>> 8;
+  return (crc ^ 4294967295) >>> 0;
+}
+__name(crc32, "crc32");
+function chunk(type, data) {
+  const out = new Uint8Array(12 + data.length);
+  const view = new DataView(out.buffer);
+  view.setUint32(0, data.length);
+  out.set(new TextEncoder().encode(type), 4);
+  out.set(data, 8);
+  view.setUint32(8 + data.length, crc32(out.subarray(4, 8 + data.length)));
+  return out;
+}
+__name(chunk, "chunk");
+async function encodePng(c) {
+  const raw = new Uint8Array(c.h * (1 + c.w * 3));
+  for (let y = 0; y < c.h; y++) raw.set(c.px.subarray(y * c.w * 3, (y + 1) * c.w * 3), y * (1 + c.w * 3) + 1);
+  const stream = new Blob([raw]).stream().pipeThrough(new CompressionStream("deflate"));
+  const idat = new Uint8Array(await new Response(stream).arrayBuffer());
+  const ihdr = new Uint8Array(13);
+  const view = new DataView(ihdr.buffer);
+  view.setUint32(0, c.w);
+  view.setUint32(4, c.h);
+  ihdr[8] = 8;
+  ihdr[9] = 2;
+  const parts = [
+    new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]),
+    chunk("IHDR", ihdr),
+    chunk("IDAT", idat),
+    chunk("IEND", new Uint8Array(0))
+  ];
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let at = 0;
+  for (const p of parts) {
+    out.set(p, at);
+    at += p.length;
+  }
+  return out;
+}
+__name(encodePng, "encodePng");
+
+// src/services/digest.ts
+var RICH_MESSAGE_LIMIT = 3e4;
+function escapeMarkdown(text) {
+  return text.replace(/\\/g, "\\\\").replace(/([`*_[\]~|<>])/g, "\\$1").replace(/^(\s*)([#>\-+])/gm, "$1\\$2").replace(/^(\s*)(\d+)\./gm, "$1$2\\.");
+}
+__name(escapeMarkdown, "escapeMarkdown");
+function markdownUrl(url) {
+  return url.replace(/\s/g, "%20").replace(/\(/g, "%28").replace(/\)/g, "%29").replace(/</g, "%3C").replace(/>/g, "%3E");
+}
+__name(markdownUrl, "markdownUrl");
+function link(label, url) {
+  return url ? `[${escapeMarkdown(label)}](${markdownUrl(url)})` : escapeMarkdown(label);
+}
+__name(link, "link");
+function buildRichPaper(paper) {
+  const title = paper.title.replace(/\s+/g, " ").trim() || "Untitled paper";
+  const head = [`# \u{1F4F0} ${link(title, paper.url)}`];
+  const authors = (paper.authors || []).filter(Boolean);
+  if (authors.length) {
+    const shown = authors.length <= 20 ? authors.join(", ") : `${authors.slice(0, 20).join(", ")} et al.`;
+    head.push(escapeMarkdown(shown));
+  }
+  const meta = [];
+  const venue = venueLabel({ journal: paper.venue, source: paper.source || "", category: paper.category });
+  if (venue && venue !== "Other / no venue") meta.push(`\u{1F3DB} ${venue}`);
+  const date = (paper.publishedAt || "").slice(0, 10);
+  if (date) meta.push(date);
+  if (meta.length) head.push(`*${escapeMarkdown(meta.join(" \xB7 "))}*`);
+  const links = [];
+  if (paper.url) links.push(`\u{1F517} ${link("Paper", paper.url)}`);
+  if (paper.doi) links.push(link(`DOI: ${paper.doi}`, `https://doi.org/${paper.doi}`));
+  if (paper.arxivId) links.push(link(`arXiv:${paper.arxivId}`, `https://arxiv.org/abs/${paper.arxivId}`));
+  if (links.length) head.push(links.join(" \xB7 "));
+  const abstract = (paper.abstract || "").replace(/\s+/g, " ").trim();
+  const body = abstract ? ["## Abstract", escapeMarkdown(abstract)] : ["*No abstract available from the publisher \u2014 open the title link.*"];
+  const blocks = [...head, ...body];
+  const continued = `## \u{1F4F0} ${escapeMarkdown(title)} (continued)`;
+  const parts = [];
+  let current = "";
+  for (const block of blocks) {
+    const candidate = current ? current + "\n\n" + block : block;
+    if (candidate.length <= RICH_MESSAGE_LIMIT) {
+      current = candidate;
+      continue;
+    }
+    if (current) parts.push(current);
+    let rest = block;
+    while (rest.length > 0) {
+      const prefix = parts.length ? continued + "\n\n" : "";
+      const room = RICH_MESSAGE_LIMIT - prefix.length;
+      if (rest.length <= room) {
+        current = prefix + rest;
+        rest = "";
+      } else {
+        let cut = rest.lastIndexOf(" ", room);
+        if (cut < room / 2) cut = room;
+        parts.push(prefix + rest.slice(0, cut).trimEnd());
+        rest = rest.slice(cut).trimStart();
+        current = "";
+      }
+    }
+  }
+  if (current) parts.push(current);
+  return parts;
+}
+__name(buildRichPaper, "buildRichPaper");
 
 // config/presets.ts
 var RF_CATEGORY_POLICY = {
@@ -3323,6 +3714,7 @@ var BOT_COMMANDS = [
   { command: "import", description: "Send a .txt taxonomy file to replace the current one" },
   { command: "recent", description: "Re-post papers from last run (default 5, max 10)" },
   { command: "stats", description: "Venue histogram and totals for the last 30 runs" },
+  { command: "saved", description: "\u2B50 Bookmarked papers (tap \u2795 under a paper to save it)" },
   { command: "status", description: "Show last run status and statistics" },
   { command: "update", description: "Check for a new Paperboy version and update in one tap" },
   { command: "version", description: "Show the running version" },
@@ -3919,246 +4311,6 @@ async function updateMenuRows(env) {
 }
 __name(updateMenuRows, "updateMenuRows");
 
-// src/services/chart_font.ts
-var GLYPHS = [[10, 0, 0, 0, 0, ""], [14, 4, 6, 6, 22, "/////////+++eeeAA/////A="], [16, 2, 6, 11, 8, "ce49x7j3HuPce48="], [25, 2, 6, 22, 22, "AOHAA4cAHhwAePABw4AHDgP//4///j//+A4cAHhwAePABw4D//+P//4///gOHAA4cAHhwAePABw8AHDgAA=="], [21, 2, 6, 17, 26, "AcAA4ABwAf+D//P/+fc984b5wH7gH/AP/wP/4P/4B/4DvwHPwOf8d///7//h/8AHAAOAAcAA4AA="], [30, 0, 6, 30, 22, "D8AOAH+AeAPPAcAeHA4AeHh4AeHhwAeHjwAeHjgAeHHAAPPPAAH+OPwD8cf4AA888AA48eAB54eABx4eADh4eAHh4eAHA8eAOA88AeAf4AcAPwA="], [26, 1, 6, 24, 22, "AP4AA/+AB/+AD8OAD4CAD4AAD8AAB+AAB/AAD/A+H/g+P/w+fn48fD98fB/8fB/4fA/4fgfwPw/4H//8D//+A/x+"], [9, 2, 6, 5, 8, "c5znOc4="], [14, 2, 5, 10, 27, "B4Ph8HweD4Ph8HwfB8HwfB8HwfB8HwfB8D4PgeB8HwPgeA=="], [14, 2, 5, 10, 27, "eB8DwPg+B8HwfB+D4Pg+D4Pg+D4Pg+H4fB8Hw+D4PB8HgA=="], [16, 0, 6, 16, 14, "AYABgGGEcZ5//h/4B+AP4B/4f75xnmGEAYABgA=="], [25, 3, 9, 19, 19, "AOAAHAADgABwAA4AAcAAOAAHAP////////+AcAAOAAHAADgABwAA4AAcAAOAAA=="], [11, 1, 22, 8, 10, "Pj4+Pj4+fHh4cA=="], [12, 1, 17, 10, 4, "f9/3/f8="], [11, 3, 22, 6, 6, "++++++A="], [11, 0, 6, 11, 25, "AeA8BwDgPAcA4DwHAOA8BwDgPAeA4BwHgOAcB4DgHAeA4AA="], [21, 1, 6, 19, 22, "A/gB/8B//B//w/H4/B+fg/PgfnwH34D78B9+A+/AfPgPnwPz8H5+D8fj8P/+D/+A/+AH8AA="], [21, 3, 6, 16, 22, "H+D/4P/g/+Dn4AfgB+AH4AfgB+AH4AfgB+AH4AfgB+AH4Afg//////////8="], [21, 2, 6, 17, 22, "H/B//j//n//PB/YB+AD8AH4APwAfAB+AH4AfgD+AP4A/gD8APwA//9//7//3//g="], [21, 2, 6, 17, 22, "H/A//h//j//mB/AB+AD8AH4Afgf+A/4B/4D/8AP4APwAP4A/cD+//9//x//A/4A="], [21, 1, 6, 19, 22, "AH4AH8AH+AD/AD/gD/wB74B58B8+A8fA8Pg+HweD4eB8P////////////AD4AB8AA+AAfAA="], [21, 2, 6, 17, 22, "f/4//x//j//HwAPgAfAA/+B//D//H//OD+QD+AD8AH4AP4A/+D+//9//x//Af4A="], [21, 1, 6, 19, 22, "AfwA/+A//g//w/g4fgEPgAP34H//D//x//4/j+fg/PwPn4Hz8D4+D8fj+H/+D/+Af+AH8AA="], [21, 2, 6, 17, 22, "///////////gA/AB+AH4APwA/AB+AD4APwAfAB+AD4APwAfgB+AD8AHwAfgA+AA="], [21, 1, 6, 18, 22, "B/wH/8P/+P/+fx/fg/fg+Px+H/8D/4D/4P/+Px+fg/fAffAffg/fx/f/+P/+H/8B/wA="], [21, 1, 6, 18, 22, "A/AD/wP/4P/8fh+fB+fA+fA/fA/fB/fh/f//P//H//B+/AA+IB+OD8P/8P/4H/gB+AA="], [12, 3, 12, 6, 16, "//////AAAA//////"], [12, 1, 12, 8, 20, "Pz8/Pz8/AAAAAD8/Pz8/Pjx8eHA="], [25, 3, 10, 19, 17, "AABgADwAP4A/8D/4H/gf+Af4APwAH+AB/4AH/gA/+AD/wAP4AA8AAGA="], [25, 3, 14, 19, 9, "/////////4AAAAAAAAA/////////4A=="], [25, 3, 10, 19, 17, "wAAfAAP4AH/gA/+AD/4AP/AA/wAH4AP8A/8D/4P/gf+AP4AHwADAAAA="], [17, 2, 6, 14, 22, "/8P/z/+4foD4A+APgH4D+B/A/gPwH4B+AfAAAAAAfAHwB8AfAHwA"], [30, 2, 6, 26, 26, "AD+AAH/8AH//gD8D+B8AHw8AA8OAAHng+45wf+H4P/h+Hx4fh4eH4cDh+HA4fh4eO4eHnuD//xwf/4cD74DgAAA8ABAHwA4A/A+AH//gAf/gAB/gAA=="], [23, 0, 6, 24, 22, "AP4AAP8AAf8AAf8AAf+AA/+AA++AB+/AB+fAB8fgD8fgD8PgD4PwH4PwH//wP//4P//4P//4fgD8fgD8fAB+/AB+"], [23, 2, 6, 19, 22, "f/wP/+H//j//x8H8+B+fA/Pgfnwfj//x//w//8f//PgfnwH74D98B++B/f//P//n//j//AA="], [22, 1, 6, 20, 22, "AP8AP/4P/+H//j/A4/gCfwAH4AB+AAfgAPwAD8AAfgAH4AB+AAfwAD+AI/wOH//g//4D/+AP8A=="], [25, 2, 6, 22, 22, "f/gB//wH//wf//h8H+HwH8fAP58AfnwB+fAH58AfnwB+fAH58AfnwB+fAP58B/Hwf4f//h//8H//Af/gAA=="], [20, 2, 6, 17, 22, "f/8//5//z//nwAPgAfAA+AB8AD//H/+P/8f/4+AB8AD4AHwAPgAf/8//5//z//g="], [20, 2, 6, 16, 22, "f/9//3//f/98AHwAfAB8AHwAf/5//n/+f/58AHwAfAB8AHwAfAB8AHwAfAA="], [25, 1, 6, 22, 22, "AP+AD//A//+H//4/wHj+AGfwAB+AAH4AAfgAD8B/vwH+fgf5+B/n4A+fwD4/gPj/A+H//4P//gP/8AP+AA=="], [25, 2, 6, 21, 22, "fAHz4A+fAHz4A+fAHz4A+fAHz4A+fAHz//+f//z//+f//z4A+fAHz4A+fAHz4A+fAHz4A+fAHz4A+A=="], [11, 2, 6, 7, 22, "fPnz58+fPnz58+fPnz58+fPnz4A="], [11, -2, 6, 11, 28, "B8D4HwPgfA+B8D4HwPgfA+B8D4HwPgfA+B8D4Hwfg/D+/5/z/H4A"], [23, 2, 6, 23, 22, "fAP4+A/h8D+D4P4Hw/gPj+AfP4A//gB/+AD/4AH/gAP/gAf/gA//gB9/gD5/gHw/gPg/gfA/g+A/h8A/j4A/gA=="], [19, 2, 6, 17, 22, "fAA+AB8AD4AHwAPgAfAA+AB8AD4AHwAPgAfAA+AB8AD4AHwAPgAf/8//5//z//g="], [30, 2, 6, 26, 22, "fwA/n+Af5/gH+f4D/n/A/5/wP+f+H/n3h7598++fPPPnz3z58/8+fH+Pnx/j58Pw+fD8Pnw+D58Hg+fAAPnwAD58AA+fAAPg"], [25, 2, 6, 21, 22, "fgHz+A+fwHz/A+f4Hz/g+f+Hz/w+ffHz74+fPnz58+fH3z4e+fD/z4P+fB/z4H+fA/z4D+fAfz4B+A=="], [26, 1, 6, 23, 22, "AP8AD/+AP//A///D/D+H4D+fgD8/AD9+AH74AP/wAf/gA/fAB+/AD9+AH78Afj8B/H+H8H//4H//gH/8AB/gAA=="], [22, 2, 6, 19, 22, "f/wP/+H//j//58H8+B/fAfvgP3wP74P5//8//8f/8P/4HwAD4AB8AA+AAfAAPgAHwAD4AAA="], [26, 1, 6, 23, 26, "AP8AD/+AP//A///D/D+H4D+fgD8/AD9+AH74AP/wAf/gA/fAB+/AD9+AH78Afj8B/H+H8H//wH//AH/8AB/wAAHwAAHwAAHwAAPw"], [23, 2, 6, 21, 22, "f/wD//gf/+D//wfB/D4H4fA/D4H4fA+D4Pwf/8D//Af/4D//gfD+D4PwfA/D4H4fAfj4D8fAPz4B+A=="], [22, 2, 6, 18, 22, "B/wH/8f/8f/8/g8/AE+AA/AA/wAf/Af/4P/8D/+AH+AB+AA+wA++B+//+//8f/4D/gA="], [20, 0, 6, 21, 22, "///3//+///3//+AfgAD8AAfgAD8AAfgAD8AAfgAD8AAfgAD8AAfgAD8AAfgAD8AAfgAD8AAfgAD8AA=="], [24, 2, 6, 20, 22, "fAP3wD98A/fAP3wD98A/fAP3wD98A/fAP3wD98A/fAP3wD9+A/fgPn4H4/D+P//B//wP/wA/wA=="], [23, 0, 6, 24, 22, "/AB+fAB+fgD8fgD8PgD4PwH4PwH4H4HwH4PwD4PwD8PgD8fgB8fgB+fAB+/AA/+AA/+AAf+AAf8AAf8AAP8AAP4A"], [33, 0, 6, 33, 22, "fAPgHz8D+B+fgfwPx8D+B8PgfwPh+H/D8Pw94fg+HvD4Hw94fA/Hvn4H548/AfPHn4D548+AfvHnwD/wf+Af+D/wB/wf8AP+D/gB/gP8AP8B/gA/gP4AH8B/AA=="], [23, 0, 6, 23, 22, "fgD8fgPw/gfg/B+A/H4A/PwB+/AB/8AB/4AD/gAD+AAH8AAf8AB/8AD/8AP34A/H4B+H4H4PwfgPw/APz8AfgA=="], [22, -1, 6, 23, 22, "fgD+fgH4/gfg/A/A/D8B+PwB+fgB/+AD/8AD/wAD/AAH+AAH4AAPwAAfgAA/AAB+AAD8AAH4AAPwAAfgAA/AAA=="], [22, 1, 6, 20, 22, "f//n//5//+f//gAPwAH4AD+AB/AA/gAPwAH4AD+AB/AA/gAPwAH4AD+AB/AA///v//7//+///g=="], [14, 2, 5, 10, 27, "f9/3/fB8HwfB8HwfB8HwfB8HwfB8HwfB8HwfB8Hwf9/3/A=="], [11, 0, 6, 11, 25, "4B4BwDgHgHAOAeAcA4B4DwDgHAPAOAcA8A4BwDwDgHAPAeA="], [14, 2, 5, 10, 27, "/7/v+D4Pg+D4Pg+D4Pg+D4Pg+D4Pg+D4Pg+D4Pg+/7/v+A=="], [25, 3, 6, 20, 8, "AfAAP4AH/AD/4B+fA+D4fAfPAB4="], [15, 0, 32, 15, 3, "///////4"], [15, 1, 4, 9, 6, "eB4HA8DwOA=="], [20, 1, 12, 17, 16, "P/gf/w//xgPwAfh//P/+//9+D/4P/wf/g/fj+//8/z4/Hw=="], [21, 2, 5, 19, 23, "/AAfgAPwAH4AD8AB+AA/AAfj4P3+H//j/H5/B+/A/fgPvwH34D78B9+B+/g/f4/P//H7/D8fAA=="], [18, 1, 12, 15, 16, "A/gf/P/5+HfgL4A/AH4A/AH4AfAD8BPwZ//D/4H8"], [21, 1, 5, 18, 23, "AAfAAfAAfAAfAAfAAfAAfB8fH+fP//fx/fg/fA//Af/Af/Af/AffA/fg/fx/P//H+fB8fA=="], [20, 1, 12, 18, 16, "A/gD/4P/8fx+fg+fA+/A//////////fAAfACfweP/+D/+A/4"], [13, 0, 5, 14, 23, "A/g/4P+H4B+AfAHwH/5/+f/h8AfAHwB8AfAHwB8AfAHwB8AfAHwB8AA="], [21, 1, 12, 18, 22, "B8fH+fP//fx/fg/fA//A//Af/Af/A/fA/fg/fx/P//H+fB8fAA/IA+OD+P/8P/4D/gA="], [21, 2, 5, 18, 23, "/AA/AA/AA/AA/AA/AA/AA/Hw/f8//8/x+/h+/A+/A+/A+/A+/A+/A+/A+/A+/A+/A+/A+A=="], [10, 2, 5, 6, 23, "/////AA////////////////A"], [10, -1, 5, 9, 29, "H4/H4/H4AAA/H4/H4/H4/H4/H4/H4/H4/H4/H4+/38/A"], [20, 2, 5, 19, 23, "/AAfgAPwAH4AD8AB+AA/AAfg/Pw/H4/D8/B+/A//Af/AP/AH/wD/8B+/A/Pwfj8Pw/H4Pz8D8A=="], [10, 2, 5, 6, 23, "///////////////////////A"], [31, 2, 12, 27, 16, "/PgfH7/P8////38f4//h+H/4Pw//B8D/4Pgf/B8D/4Pgf/B8D/4Pgf/B8D/4Pgf/B8D/4Pgf"], [21, 2, 12, 18, 16, "/Hw/f8//8/x+/h+/A+/A+/A+/A+/A+/A+/A+/A+/A+/A+/A+"], [21, 1, 12, 19, 16, "A/gD/8D//D+Px+D8+B+/AffgPvwH34D58D8/B+fx+H/+B/+AH8A="], [21, 2, 12, 19, 22, "/Hwfv8P//H+Pz+D9+B+/AffgPvwH34D78D9/B+/x+f/+P3+H4+D8AB+AA/AAfgAPwAH4AAA="], [21, 1, 12, 18, 22, "B8fH+fP//fx/fg/fA//Af/Af/Af/AffA/fg/fx/P//H+fB8fAAfAAfAAfAAfAAfAAfA="], [15, 2, 12, 13, 16, "/P/v//////D/A/AfgPwH4D8B+A/AfgPwH4A="], [18, 1, 12, 16, 16, "D/g//H/8fBx4BHwAf8B/+B/+Af4APkA+cD5//n/8H/A="], [14, 0, 7, 14, 21, "HwB8AfAHwB8D//////8fAHwB8AfAHwB8AfAHwB8AfgH/g/4H+A=="], [21, 2, 12, 17, 16, "/A/+B/8D/4H/wP/gf/A/+B/8H/4P/wf/g/fj+//8/z4/Hw=="], [20, 0, 12, 20, 16, "fAPnwH5+B8Pg/D4PgfD4Hx+B+fAPnwD74Af+AH/gB/wAP8AD+AAfgA=="], [28, 1, 12, 26, 16, "+D4P/w/D58Pw+fD8Pnx/H5+f58Pn+fD53nw+874H/P+B/z/gf4/4H+H8A/h/AP4fwD8H8A=="], [19, 0, 12, 19, 16, "fgfHwfh8fg/fgP/gD/gA/wAfwAP4AP+AH/gH34H58H4/D4Pz4D8="], [20, 0, 12, 19, 22, "fAPvgPn4Hx8H4/D4Ph8Hx+B8+A+fAf/AH/gD/wA/wAf4AH4AD8AB+AA+AA/AD/AB/AA/AAA="], [17, 1, 12, 16, 16, "f/5//n/+AP4A/AH4A/gH8A/gH8A/gH8A/gD//v/+//4="], [21, 3, 5, 15, 28, "AP4D/A/4PwB+APgB8APgB8APgB8APgD8D/AfwD/AD8APgB8APgB8APgB8APwB+AH/A/4B/A="], [11, 3, 5, 5, 30, "c5znOc5znOc5znOc5znOc5znOA=="], [21, 3, 5, 15, 28, "fgD/Af8AfgB8APgB8APgB8APgB8APwB/AH/Af4H/B+APwB8APgB8APgB8APgD8D/gf4D8AA="], [25, 3, 15, 19, 7, "AAAD8AX/g////g/9AD4AAAA="]];
-
-// src/services/stats.ts
-var STATS_KEY = "stats:runs";
-var STATS_KEEP_RUNS = 30;
-function venueLabel(paper) {
-  const journal = (paper.journal || "").trim();
-  if (journal && !/^(crossref|semantic scholar|openalex|ieee)$/i.test(journal)) return journal;
-  if (/^arxiv/i.test(paper.source)) return paper.category ? `arXiv ${paper.category}` : "arXiv";
-  return "Other / no venue";
-}
-__name(venueLabel, "venueLabel");
-function countBy(items, label) {
-  const out = {};
-  for (const item of items) {
-    const key = label(item);
-    out[key] = (out[key] || 0) + 1;
-  }
-  return out;
-}
-__name(countBy, "countBy");
-async function loadRunStats(env) {
-  try {
-    const raw = await env.PAPER_KV.get(STATS_KEY);
-    const parsed = raw ? JSON.parse(raw) : [];
-    return Array.isArray(parsed) ? parsed.filter((r) => r && typeof r === "object") : [];
-  } catch {
-    return [];
-  }
-}
-__name(loadRunStats, "loadRunStats");
-async function recordRunStat(env, stat) {
-  const runs = [...await loadRunStats(env), stat].slice(-STATS_KEEP_RUNS);
-  await env.PAPER_KV.put(STATS_KEY, JSON.stringify(runs));
-  return runs;
-}
-__name(recordRunStat, "recordRunStat");
-function summarizeRuns(runs) {
-  const venues = {};
-  const sources = {};
-  let checked = 0, matched = 0, delivered = 0;
-  for (const run of runs) {
-    checked += run.checked || 0;
-    matched += run.matched || 0;
-    delivered += run.delivered || 0;
-    for (const [k, v] of Object.entries(run.venues || {})) venues[k] = (venues[k] || 0) + v;
-    for (const [k, v] of Object.entries(run.sources || {})) sources[k] = (sources[k] || 0) + v;
-  }
-  const sorted = /* @__PURE__ */ __name((m) => Object.entries(m).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])), "sorted");
-  return { runs: runs.length, checked, matched, delivered, venues: sorted(venues), sources: sorted(sources) };
-}
-__name(summarizeRuns, "summarizeRuns");
-var BG = [255, 255, 255];
-var INK = [31, 41, 55];
-var MUTED = [107, 114, 128];
-var GRID = [229, 231, 235];
-var BAR_COLORS = [
-  [37, 99, 235],
-  [8, 145, 178],
-  [5, 150, 105],
-  [217, 119, 6],
-  [220, 38, 38],
-  [124, 58, 237],
-  [219, 39, 119],
-  [75, 85, 99]
-];
-var Canvas = class {
-  constructor(w, h) {
-    this.w = w;
-    this.h = h;
-    this.px = new Uint8Array(w * h * 3);
-    for (let i = 0; i < w * h; i++) this.px.set(BG, i * 3);
-  }
-  w;
-  h;
-  static {
-    __name(this, "Canvas");
-  }
-  px;
-  set(x, y, c) {
-    if (x < 0 || y < 0 || x >= this.w || y >= this.h) return;
-    this.px.set(c, (y * this.w + x) * 3);
-  }
-  rect(x, y, w, h, c) {
-    for (let yy = Math.max(0, y); yy < Math.min(this.h, y + h); yy++)
-      for (let xx = Math.max(0, x); xx < Math.min(this.w, x + w); xx++) this.set(xx, yy, c);
-  }
-  /** Horizontal bar with rounded right end. */
-  bar(x, y, w, h, c) {
-    const r = Math.min(h / 2, w);
-    this.rect(x, y, Math.max(0, Math.round(w - r)), h, c);
-    for (let yy = 0; yy < h; yy++)
-      for (let xx = 0; xx < Math.ceil(r); xx++) {
-        const dx = xx + 0.5, dy = yy + 0.5 - h / 2;
-        if (dx * dx + dy * dy <= r * r) this.set(x + Math.round(w - r) + xx, y + yy, c);
-      }
-  }
-  text(str, x, y, scale, c) {
-    let cx = x;
-    for (const ch of sanitize(str)) {
-      const g = GLYPHS[ch.charCodeAt(0) - 32];
-      if (!g) continue;
-      const [adv, xo, yo, gw, gh2, b64] = g;
-      if (gw && gh2) {
-        const bits = base64Bytes(b64);
-        for (let yy = 0; yy < gh2; yy++)
-          for (let xx = 0; xx < gw; xx++) {
-            const bit = yy * gw + xx;
-            if (bits[bit >> 3] & 128 >> (bit & 7))
-              this.rect(
-                cx + Math.floor((xo + xx) * scale),
-                y + Math.floor((yo + yy) * scale),
-                Math.max(1, Math.ceil(scale)),
-                Math.max(1, Math.ceil(scale)),
-                c
-              );
-          }
-      }
-      cx += Math.round(adv * scale);
-    }
-    return cx - x;
-  }
-  textWidth(str, scale) {
-    let w = 0;
-    for (const ch of sanitize(str)) {
-      const g = GLYPHS[ch.charCodeAt(0) - 32];
-      if (g) w += Math.round(g[0] * scale);
-    }
-    return w;
-  }
-};
-function sanitize(str) {
-  return str.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/[·•]/g, "-").replace(/→/g, "->").replace(/[–—]/g, "-").replace(/[‘’]/g, "'").replace(/[“”]/g, '"').split("").map((ch) => ch.charCodeAt(0) >= 32 && ch.charCodeAt(0) <= 126 ? ch : "").join("");
-}
-__name(sanitize, "sanitize");
-function base64Bytes(b64) {
-  const bin = atob(b64);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
-}
-__name(base64Bytes, "base64Bytes");
-async function renderHistogramPng(opts) {
-  const top = opts.venues.slice(0, 8);
-  const rest = opts.venues.slice(8).reduce((n, [, v]) => n + v, 0);
-  if (rest > 0) top.push(["Other venues", rest]);
-  const W = 1e3;
-  const pad = 44;
-  const labelW = 380;
-  const rowH = 62;
-  const headH = 128;
-  const H = headH + top.length * rowH + 56;
-  const c = new Canvas(W, H);
-  c.text(opts.title, pad, 30, 1.25, INK);
-  c.text(opts.subtitle, pad, 82, 0.82, MUTED);
-  const chartX = pad + labelW;
-  const chartW = W - chartX - pad - 64;
-  const max = Math.max(1, ...top.map(([, v]) => v));
-  const step = Math.max(1, Math.ceil(max / 6));
-  for (let v = step; v <= max; v += step) {
-    const x = chartX + Math.round(v / max * chartW);
-    c.rect(x, headH - 8, 1, top.length * rowH + 8, GRID);
-  }
-  c.rect(chartX, headH - 8, 2, top.length * rowH + 8, GRID);
-  top.forEach(([venue, count], i) => {
-    const y = headH + i * rowH;
-    const words = sanitize(venue).split(" ");
-    const lines = [""];
-    for (const word of words) {
-      const trial = lines[lines.length - 1] ? `${lines[lines.length - 1]} ${word}` : word;
-      if (c.textWidth(trial, 0.74) <= labelW - 18 || lines.length >= 2) lines[lines.length - 1] = trial;
-      else lines.push(word);
-    }
-    let last = lines[lines.length - 1];
-    if (c.textWidth(last, 0.74) > labelW - 18) {
-      while (last.length > 4 && c.textWidth(last + "..", 0.74) > labelW - 18) last = last.slice(0, -1).trimEnd();
-      lines[lines.length - 1] = last + "..";
-    }
-    lines.forEach((line, li) => c.text(line, pad, y + (lines.length === 1 ? 9 : -3 + li * 27), 0.74, INK));
-    const bw = Math.max(10, Math.round(count / max * chartW));
-    c.bar(chartX + 6, y + 6, bw, 34, BAR_COLORS[i % BAR_COLORS.length]);
-    c.text(String(count), chartX + 6 + bw + 12, y + 9, 0.9, INK);
-  });
-  c.text("Paperboy", W - pad - c.textWidth("Paperboy", 0.7), H - 42, 0.7, MUTED);
-  return encodePng(c);
-}
-__name(renderHistogramPng, "renderHistogramPng");
-var CRC_TABLE = (() => {
-  const table = new Int32Array(256);
-  for (let n = 0; n < 256; n++) {
-    let v = n;
-    for (let k = 0; k < 8; k++) v = v & 1 ? 3988292384 ^ v >>> 1 : v >>> 1;
-    table[n] = v;
-  }
-  return table;
-})();
-function crc32(bytes) {
-  let crc = 4294967295;
-  for (const b of bytes) crc = CRC_TABLE[(crc ^ b) & 255] ^ crc >>> 8;
-  return (crc ^ 4294967295) >>> 0;
-}
-__name(crc32, "crc32");
-function chunk(type, data) {
-  const out = new Uint8Array(12 + data.length);
-  const view = new DataView(out.buffer);
-  view.setUint32(0, data.length);
-  out.set(new TextEncoder().encode(type), 4);
-  out.set(data, 8);
-  view.setUint32(8 + data.length, crc32(out.subarray(4, 8 + data.length)));
-  return out;
-}
-__name(chunk, "chunk");
-async function encodePng(c) {
-  const raw = new Uint8Array(c.h * (1 + c.w * 3));
-  for (let y = 0; y < c.h; y++) raw.set(c.px.subarray(y * c.w * 3, (y + 1) * c.w * 3), y * (1 + c.w * 3) + 1);
-  const stream = new Blob([raw]).stream().pipeThrough(new CompressionStream("deflate"));
-  const idat = new Uint8Array(await new Response(stream).arrayBuffer());
-  const ihdr = new Uint8Array(13);
-  const view = new DataView(ihdr.buffer);
-  view.setUint32(0, c.w);
-  view.setUint32(4, c.h);
-  ihdr[8] = 8;
-  ihdr[9] = 2;
-  const parts = [
-    new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]),
-    chunk("IHDR", ihdr),
-    chunk("IDAT", idat),
-    chunk("IEND", new Uint8Array(0))
-  ];
-  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-  let at = 0;
-  for (const p of parts) {
-    out.set(p, at);
-    at += p.length;
-  }
-  return out;
-}
-__name(encodePng, "encodePng");
-
 // src/handlers/telegram.ts
 var warnedNoOperators = false;
 function isAuthorizedUser(env, userId, logger, ownerId) {
@@ -4197,6 +4349,29 @@ function botCommandList() {
   return BOT_COMMANDS.map((c) => ({ command: c.command, description: c.description }));
 }
 __name(botCommandList, "botCommandList");
+function paperKeyboard(tag, code, opts = {}) {
+  const voteFlag = opts.voted === "up" ? "u" : opts.voted === "down" ? "d" : "";
+  const cb = /* @__PURE__ */ __name((action, flags = voteFlag) => `f|${action}${flags}|${tag}|${code}`, "cb");
+  const row1 = opts.voted ? [
+    { text: opts.voted === "up" ? "\u{1F44D} logged" : "\u{1F44E} logged", callback_data: "noop" },
+    opts.expanded ? { text: "\u2796", callback_data: cb("-") } : { text: "\u2795", callback_data: cb("+") }
+  ] : [
+    { text: "\u{1F44D}", callback_data: cb("1", opts.expanded ? "e" : "") },
+    { text: "\u{1F44E}", callback_data: cb("0", opts.expanded ? "e" : "") },
+    opts.expanded ? { text: "\u2796", callback_data: cb("-", "") } : { text: "\u2795", callback_data: cb("+", "") }
+  ];
+  if (!opts.expanded) return { inline_keyboard: [row1] };
+  return {
+    inline_keyboard: [
+      row1,
+      [
+        { text: opts.saved ? "\u2B50 Saved" : "\u2606 Bookmark", callback_data: cb("s") },
+        { text: "\u{1F4F0} Read now", callback_data: cb("r") }
+      ]
+    ]
+  };
+}
+__name(paperKeyboard, "paperKeyboard");
 async function getDeliveryTarget(env) {
   return resolveDeliveryTarget(await loadSettings(env), env);
 }
@@ -4213,12 +4388,7 @@ async function sendPaperToChats(env, paper, logger, target, opts = {}) {
   let failed = 0;
   const tag = opts.feedbackTag || dayTag();
   const code = shortCode(paper.id);
-  const keyboard = {
-    inline_keyboard: [[
-      { text: "\u{1F44D}", callback_data: `f|1|${tag}|${code}` },
-      { text: "\u{1F44E}", callback_data: `f|0|${tag}|${code}` }
-    ]]
-  };
+  const keyboard = paperKeyboard(tag, code);
   try {
     const result = await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, message, logger, keyboard, { silent: true });
     if (result.ok) {
@@ -4235,24 +4405,11 @@ async function sendPaperToChats(env, paper, logger, target, opts = {}) {
   return { sent, failed };
 }
 __name(sendPaperToChats, "sendPaperToChats");
-async function markVote(env, chatId, messageId, vote, logger) {
-  try {
-    await fetch(`${TELEGRAM_API_BASE}${env.TELEGRAM_BOT_TOKEN}/editMessageReplyMarkup`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        chat_id: chatId,
-        message_id: messageId,
-        reply_markup: {
-          inline_keyboard: [[{ text: vote === "up" ? "\u{1F44D} logged" : "\u{1F44E} logged", callback_data: "noop" }]]
-        }
-      })
-    });
-  } catch (e) {
-    logger.error(`editMessageReplyMarkup failed: ${e}`);
-  }
+async function refreshPaperKeyboard(env, query, tag, code, opts, logger) {
+  if (!query.message?.message_id) return;
+  await editReplyMarkup(env, query.message.chat.id, query.message.message_id, paperKeyboard(tag, code, opts), logger);
 }
-__name(markVote, "markVote");
+__name(refreshPaperKeyboard, "refreshPaperKeyboard");
 async function sendChunked(env, chatId, text, logger) {
   const LIMIT = 3800;
   const parts = [];
@@ -4360,6 +4517,7 @@ Nothing in the taxonomy was changed \u2014 rejection never removes a term.`,
   const published = await sendPaperToChats(env, entry, logger);
   if (published.sent > 0) {
     await batchMarkPaperSent(env, sentMarkIds(entry));
+    await saveFeedbackMap(env, dayTag(), [feedbackRecordForPaper(entry)]);
   }
   const taxonomy = await loadTaxonomy(env);
   const candidates = extractCandidateTerms(entry, taxonomy, 1);
@@ -4904,6 +5062,102 @@ Or use /export, edit the file and send it back.`, logger);
   return false;
 }
 __name(handleTaxonomyCommand, "handleTaxonomyCommand");
+function formatSavedList(bookmarks) {
+  if (bookmarks.length === 0) {
+    return "\u2B50 <b>Saved papers</b>\n\nNothing saved yet \u2014 tap \u2795 under a delivered paper, then \u2606 Bookmark.";
+  }
+  const shown = bookmarks.slice(0, 30);
+  const lines = [`\u2B50 <b>Saved papers (${bookmarks.length})</b>`, ""];
+  shown.forEach((b, i) => {
+    const title = b.url ? `<a href="${escapeHtml(b.url)}">${escapeHtml(b.title)}</a>` : escapeHtml(b.title);
+    lines.push(`${i + 1}. ${title}`);
+    const meta = [b.venue, (b.publishedAt || "").slice(0, 10), `saved ${b.savedAt.slice(0, 10)}`].filter(Boolean).join(" \xB7 ");
+    lines.push(`<i>${escapeHtml(meta)}</i>`);
+  });
+  if (bookmarks.length > shown.length) {
+    lines.push("", `<i>\u2026and ${bookmarks.length - shown.length} more. Tap \u2B50 on a paper post to remove it.</i>`);
+  }
+  return lines.join("\n");
+}
+__name(formatSavedList, "formatSavedList");
+function savedKeyboard(bookmarks) {
+  return bookmarks.length ? { inline_keyboard: [[{ text: "\u{1F5D1} Clear all", callback_data: "sv|clear" }]] } : void 0;
+}
+__name(savedKeyboard, "savedKeyboard");
+async function handleSavedCallback(env, query, parts, logger) {
+  const chatId = query.message?.chat?.id;
+  const messageId = query.message?.message_id;
+  if (parts[1] === "clear" && chatId && messageId) {
+    const count = (await getBookmarks(env)).length;
+    await editMessage(
+      env,
+      chatId,
+      messageId,
+      `\u{1F5D1} Remove all <b>${count}</b> saved paper${count === 1 ? "" : "s"}? This cannot be undone.`,
+      { inline_keyboard: [[
+        { text: "Yes, clear all", callback_data: "sv|clear2" },
+        { text: "Keep them", callback_data: "sv|cancel" }
+      ]] },
+      logger
+    );
+    await answerCallbackQuery(env, query.id, "", logger);
+    return new Response("OK");
+  }
+  if (parts[1] === "clear2") {
+    const removed = await clearBookmarks(env);
+    if (chatId && messageId) {
+      await editMessage(env, chatId, messageId, formatSavedList([]), void 0, logger);
+    }
+    await answerCallbackQuery(env, query.id, `Cleared ${removed} saved paper${removed === 1 ? "" : "s"}`, logger);
+    return new Response("OK");
+  }
+  if (chatId && messageId) {
+    const bookmarks = await getBookmarks(env);
+    await editMessage(env, chatId, messageId, formatSavedList(bookmarks), savedKeyboard(bookmarks), logger);
+  }
+  await answerCallbackQuery(env, query.id, "", logger);
+  return new Response("OK");
+}
+__name(handleSavedCallback, "handleSavedCallback");
+async function sendReadNow(env, query, record, logger) {
+  const chat = query.message?.chat;
+  const fromChannel = chat?.type === "channel" || chat?.type === "supergroup" || chat?.type === "group";
+  const targetChatId = fromChannel || !chat?.id ? query.from.id : chat.id;
+  const parts = buildRichPaper(record);
+  let sent = 0;
+  for (const part of parts) {
+    const r = await sendTelegramRichMessage(env.TELEGRAM_BOT_TOKEN, targetChatId, part, logger);
+    if (!r.ok) {
+      logger.warn(`read-now rich message failed: ${r.description}`);
+      break;
+    }
+    sent++;
+  }
+  if (sent === 0) {
+    await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, targetChatId, formatPaperMessage({
+      id: record.id,
+      title: record.title,
+      url: record.url || "",
+      abstract: record.abstract || "",
+      authors: record.authors,
+      journal: record.venue,
+      source: record.source || "",
+      category: record.category,
+      publishedAt: record.publishedAt || "",
+      doi: record.doi,
+      arxivId: record.arxivId
+    }), logger);
+  } else if (sent < parts.length) {
+    await sendTelegramMessage(
+      env.TELEGRAM_BOT_TOKEN,
+      targetChatId,
+      "\u26A0\uFE0F The rest of that paper could not be sent \u2014 open the title link for the full text.",
+      logger
+    );
+  }
+  return fromChannel ? "\u{1F4F0} Sent to your bot chat" : "";
+}
+__name(sendReadNow, "sendReadNow");
 async function handleCallbackQuery(env, query, logger, startScan) {
   const userId = query.from?.id;
   const data = String(query.data || "");
@@ -4924,23 +5178,61 @@ async function handleCallbackQuery(env, query, logger, startScan) {
   if (parts[0] === "rc") return renderReviewCard(env, query, Number(parts[1]), logger);
   if (parts[0] === "rv") return voteReviewCard(env, query, parts[1] === "1", Number(parts[2]), logger);
   if (parts[0] === "ru") return undoEdit(env, query, String(parts[1]), logger);
+  if (parts[0] === "sv") return handleSavedCallback(env, query, parts, logger);
   if (parts[0] !== "f" || parts.length < 4) {
     await answerCallbackQuery(env, query.id, "Unknown action.", logger);
     return new Response("OK");
   }
-  const vote = parts[1] === "1" ? "up" : "down";
+  const action = parts[1][0];
+  const flags = parts[1].slice(1);
+  const voted = flags.includes("u") ? "up" : flags.includes("d") ? "down" : void 0;
   const tag = parts[2];
   const code = parts[3];
-  const record = await getFeedbackRecord(env, tag, code);
-  if (!record) {
-    await answerCallbackQuery(env, query.id, "Too old \u2014 feedback for this paper is no longer stored.", logger);
+  if (action === "-") {
+    await refreshPaperKeyboard(env, query, tag, code, { voted }, logger);
+    await answerCallbackQuery(env, query.id, "", logger);
     return new Response("OK");
   }
+  if (!"10+sr".includes(action)) {
+    await answerCallbackQuery(env, query.id, "Unknown action.", logger);
+    return new Response("OK");
+  }
+  const record = await getFeedbackRecord(env, tag, code);
+  if (!record) {
+    await answerCallbackQuery(env, query.id, "Too old \u2014 this paper is no longer stored.", logger);
+    return new Response("OK");
+  }
+  if (action === "+") {
+    const saved = await isBookmarked(env, record.id);
+    await refreshPaperKeyboard(env, query, tag, code, { expanded: true, saved, voted }, logger);
+    await answerCallbackQuery(env, query.id, "", logger);
+    return new Response("OK");
+  }
+  if (action === "s") {
+    const result = await toggleBookmark(env, record);
+    await refreshPaperKeyboard(env, query, tag, code, { expanded: true, saved: result.saved, voted }, logger);
+    await answerCallbackQuery(
+      env,
+      query.id,
+      result.saved ? "\u2B50 Saved \u2014 /saved lists them" : result.full ? "Bookmark list is full \u2014 /saved to clear some" : "Removed from saved",
+      logger
+    );
+    return new Response("OK");
+  }
+  if (action === "r") {
+    const toast = await sendReadNow(env, query, record, logger);
+    await answerCallbackQuery(env, query.id, toast, logger);
+    return new Response("OK");
+  }
+  const vote = action === "1" ? "up" : "down";
   await recordFeedback(env, tag, code, vote, record);
   await answerCallbackQuery(env, query.id, vote === "up" ? "Logged \u{1F44D}" : "Logged \u{1F44E}", logger);
-  if (query.message?.message_id) {
-    await markVote(env, query.message.chat.id, query.message.message_id, vote, logger);
-  }
+  const expanded = flags.includes("e");
+  await refreshPaperKeyboard(env, query, tag, code, {
+    expanded,
+    saved: expanded ? await isBookmarked(env, record.id) : void 0,
+    voted: vote
+  }, logger);
   logger.info(`feedback ${vote} | ${record.decision} ${record.score} | ${record.title.slice(0, 70)}`);
   return new Response("OK");
 }
@@ -5057,6 +5349,11 @@ Delivered by source: ${sourceLine}` : "");
       }
     }
     if (!sent) await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, caption, logger);
+    return new Response("OK");
+  }
+  if (text === "/saved" || text.startsWith("/saved@")) {
+    const bookmarks = await getBookmarks(env);
+    await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, formatSavedList(bookmarks), logger, savedKeyboard(bookmarks));
     return new Response("OK");
   }
   if (text === "/version" || text.startsWith("/version@")) {
@@ -5222,17 +5519,20 @@ Nothing was changed.`,
     }
     const papersToSend = lastRun.papers.slice(0, limit);
     let sentCount = 0;
+    const reposted = [];
     for (const paper of papersToSend) {
       try {
         const result = await sendPaperToChats(env, paper, logger);
         if (result.sent > 0) {
           sentCount++;
+          reposted.push(paper);
         }
         await sleep(MESSAGE_DELAY_MS);
       } catch (e) {
         logger.error(`Failed to re-send paper: ${e}`);
       }
     }
+    if (reposted.length) await saveFeedbackMap(env, dayTag(), reposted.map(feedbackRecordForPaper));
     await sendTelegramMessage(
       env.TELEGRAM_BOT_TOKEN,
       chatId,
@@ -5425,7 +5725,7 @@ Nothing was changed.`,
     return new Response("OK");
   }
   if (text === "/help" || text.startsWith("/help@")) {
-    const helpMsg = "\u{1F916} <b>Paperboy Commands</b>\n\n/scan - Scan now: query the sources and deliver new papers.\n/settings - Topics, where papers go (this chat or a channel), schedule, papers per delivery, updates.\n/review [list] - Borderline papers (score 3.0-5.0) that were not sent; \u{1F44D} publishes.\n/report [days] - Run history: fetched -> relevant -> sent (default 14 days).\n/feedback - Tally of the \u{1F44D}/\u{1F44E} buttons under delivered papers.\n/topics [section] - Show the topic list.\n/export - Get your topic list as a .txt. Add your own keywords under [include.keywords], then send the file back.\n/add, /remove <section> <term> - Edit one term, e.g. /add keywords graph neural network.\n/reset - Restore your field's preset topic list.\n/recent [n] - Re-send papers from the last run (default 5, max 10).\n/status - Last run time, papers per source, errors.\n/stats - Venue histogram picture and totals for the last 30 runs.\n/update - Check for a new version and update in one tap (I send you a backup first).\n/backup - Get a backup file of your settings and topics. Send it back to restore.\n/version - Show the running version.\n/help - Show this message.\n\nA digest runs automatically once a day at the time set in /settings.\nTap \u{1F44D}/\u{1F44E} under any paper \u2014 votes are kept for two weeks so thresholds can be tuned.";
+    const helpMsg = "\u{1F916} <b>Paperboy Commands</b>\n\n/scan - Scan now: query the sources and deliver new papers.\n/settings - Topics, where papers go (this chat or a channel), schedule, papers per delivery, updates.\n/review [list] - Borderline papers (score 3.0-5.0) that were not sent; \u{1F44D} publishes.\n/report [days] - Run history: fetched -> relevant -> sent (default 14 days).\n/feedback - Tally of the \u{1F44D}/\u{1F44E} buttons under delivered papers.\n/topics [section] - Show the topic list.\n/export - Get your topic list as a .txt. Add your own keywords under [include.keywords], then send the file back.\n/add, /remove <section> <term> - Edit one term, e.g. /add keywords graph neural network.\n/reset - Restore your field's preset topic list.\n/recent [n] - Re-send papers from the last run (default 5, max 10).\n/status - Last run time, papers per source, errors.\n/stats - Venue histogram picture and totals for the last 30 runs.\n/saved - \u2B50 papers you bookmarked (tap \u2795 under a paper, then \u2606 Bookmark).\n/update - Check for a new version and update in one tap (I send you a backup first).\n/backup - Get a backup file of your settings and topics. Send it back to restore.\n/version - Show the running version.\n/help - Show this message.\n\nA digest runs automatically once a day at the time set in /settings.\nTap \u{1F44D}/\u{1F44E} under any paper \u2014 votes are kept for two weeks so thresholds can be tuned.\nTap \u2795 under a paper for \u2B50 Bookmark and \u{1F4F0} Read now (the full paper as one readable message).";
     await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, helpMsg, logger);
     return new Response("OK");
   }
@@ -6240,84 +6540,6 @@ async function fetchFromSemanticScholar(options, logger, apiKey) {
 }
 __name(fetchFromSemanticScholar, "fetchFromSemanticScholar");
 
-// src/services/digest.ts
-var RICH_DIGEST_LIMIT = 3e4;
-var DIGEST_ABSTRACT_CHARS = 1200;
-var DIGEST_TITLE_CHARS = 500;
-function escapeMarkdown(text) {
-  return text.replace(/\\/g, "\\\\").replace(/([`*_[\]~|<>])/g, "\\$1").replace(/^(\s*)([#>\-+])/gm, "$1\\$2").replace(/^(\s*)(\d+)\./gm, "$1$2\\.");
-}
-__name(escapeMarkdown, "escapeMarkdown");
-function markdownUrl(url) {
-  return url.replace(/\s/g, "%20").replace(/\(/g, "%28").replace(/\)/g, "%29").replace(/</g, "%3C").replace(/>/g, "%3E");
-}
-__name(markdownUrl, "markdownUrl");
-function paperBlock(paper) {
-  const title = paper.title.replace(/\s+/g, " ").trim().slice(0, DIGEST_TITLE_CHARS) || "Untitled paper";
-  const lines = [`### [${escapeMarkdown(title)}](${markdownUrl(paper.url)})`];
-  const meta = [];
-  const authors = (paper.authors || []).filter(Boolean);
-  if (authors.length) {
-    meta.push(authors.length <= 3 ? authors.join(", ") : `${authors[0]} et al.`);
-  }
-  const venue = venueLabel(paper);
-  if (venue && venue !== "Other / no venue") meta.push(venue);
-  const date = (paper.publishedAt || "").slice(0, 10);
-  if (date) meta.push(date);
-  if (meta.length) lines.push(`*${escapeMarkdown(meta.join(" \xB7 "))}*`);
-  const abstract = (paper.abstract || "").replace(/\s+/g, " ").trim();
-  if (abstract) {
-    const shown = abstract.length > DIGEST_ABSTRACT_CHARS ? abstract.slice(0, DIGEST_ABSTRACT_CHARS).trimEnd() + "\u2026" : abstract;
-    lines.push(`<details><summary>Abstract</summary>
-
-${escapeMarkdown(shown)}
-
-</details>`);
-  } else {
-    lines.push("*No abstract available from the publisher \u2014 open the title link.*");
-  }
-  return lines.join("\n\n");
-}
-__name(paperBlock, "paperBlock");
-function buildRichDigest(input) {
-  const delivered = input.papers.length;
-  const header = [
-    `# \u{1F4EC} Paperboy digest \u2014 ${input.date}`,
-    `**${delivered} new paper${delivered === 1 ? "" : "s"}** \xB7 checked ${input.checked} \u2192 matched ${input.matched} \u2192 not sent before ${input.notSentBefore} \u2192 delivered ${delivered}`,
-    ...(input.notes || []).map((n) => escapeMarkdown(n))
-  ].join("\n\n");
-  const groups = /* @__PURE__ */ new Map();
-  for (const paper of input.papers) {
-    const venue = venueLabel(paper);
-    if (!groups.has(venue)) groups.set(venue, []);
-    groups.get(venue).push(paper);
-  }
-  const ordered = [...groups.entries()].sort((a, b) => b[1].length - a[1].length);
-  const table = ordered.length > 1 ? ["| Venue | Papers |", "|---|---:|", ...ordered.map(([v, ps]) => `| ${escapeMarkdown(v)} | ${ps.length} |`)].join("\n") : "";
-  const blocks = [header];
-  if (table) blocks.push(table);
-  for (const [venue, papers] of ordered) {
-    if (ordered.length > 1) blocks.push(`## ${escapeMarkdown(venue)} (${papers.length})`);
-    for (const paper of papers) blocks.push(paperBlock(paper));
-  }
-  const continued = `## \u{1F4EC} Paperboy digest \u2014 ${input.date} (continued)`;
-  const parts = [];
-  let current = "";
-  for (const block of blocks) {
-    const candidate = current ? current + "\n\n" + block : block;
-    if (candidate.length <= RICH_DIGEST_LIMIT) {
-      current = candidate;
-      continue;
-    }
-    if (current) parts.push(current);
-    current = (parts.length ? continued + "\n\n" : "") + block;
-    if (current.length > RICH_DIGEST_LIMIT) current = current.slice(0, RICH_DIGEST_LIMIT);
-  }
-  if (current) parts.push(current);
-  return parts;
-}
-__name(buildRichDigest, "buildRichDigest");
-
 // src/services/scan_job.ts
 var SCAN_JOB_KEY = "scan:job";
 var JOB_TTL_SECONDS = 2 * 86400;
@@ -6363,15 +6585,7 @@ function jobFeedbackTag(job) {
 }
 __name(jobFeedbackTag, "jobFeedbackTag");
 function feedbackRecords(papers) {
-  return papers.map((p) => ({
-    code: shortCode(p.id),
-    id: p.id,
-    title: p.title,
-    score: p.score ?? 0,
-    decision: p.decision ?? "unknown",
-    matchedGroups: p.matchedGroups || [],
-    url: p.url
-  }));
+  return papers.map(feedbackRecordForPaper);
 }
 __name(feedbackRecords, "feedbackRecords");
 function planSteps(chunks, categories, fromDate, toDate, opts) {
@@ -6792,43 +7006,9 @@ async function finalize(env, job, logger, opts, save) {
           subtitle: `${deliveredCount} paper${deliveredCount === 1 ? "" : "s"} delivered - checked ${job.found}, matched ${job.accepted.length}`,
           venues: Object.entries(venues).sort((a, b) => b[1] - a[1])
         });
-        const caption = `\u{1F4CA} Where this run's papers came from \u2014 checked ${job.found} \u2192 matched ${job.accepted.length} \u2192 <b>${deliveredCount} delivered</b>.` + (runsKept > 0 ? ` <i>Run ${runsKept} of the last ${STATS_KEEP_RUNS} kept \u2014 /stats shows all of them.</i>` : "");
-        await sendTelegramPhoto(env.TELEGRAM_BOT_TOKEN, job.reportChatId, png, caption, { silent: true });
+        sent = (await sendTelegramPhoto(env.TELEGRAM_BOT_TOKEN, job.reportChatId, png, text)).ok;
       } catch (e) {
-        logger.warn(`scan job: histogram failed (digest still goes): ${e}`);
-      }
-      const notes = [];
-      if (opts.stoppedEarly) notes.push("\u26A0\uFE0F The scan stopped early; these papers were delivered before it stopped.");
-      if (job.newCount > job.queue.length) notes.push(`${job.newCount - job.queue.length} more will come with the next delivery (papers per delivery: ${job.maxPapers}).`);
-      if (job.errors.length) notes.push(`Problems: ${job.errors.slice(0, 3).join("; ")}${job.errors.length > 3 ? `; \u2026and ${job.errors.length - 3} more` : ""}`);
-      const parts = buildRichDigest({
-        date: new Date(job.createdAt).toISOString().slice(0, 10),
-        checked: job.found,
-        matched: job.accepted.length,
-        notSentBefore: job.newCount,
-        papers: delivered,
-        notes
-      });
-      let partsSent = 0;
-      for (let i = 0; i < parts.length; i++) {
-        const r = await sendTelegramRichMessage(env.TELEGRAM_BOT_TOKEN, job.reportChatId, parts[i], logger, {
-          silent: i < parts.length - 1
-        });
-        if (!r.ok) {
-          logger.warn(`scan job: rich digest part ${i + 1}/${parts.length} failed: ${r.description}`);
-          break;
-        }
-        partsSent++;
-      }
-      sent = partsSent === parts.length;
-      if (!sent && partsSent > 0) {
-        const r = await sendTelegramMessage(
-          env.TELEGRAM_BOT_TOKEN,
-          job.reportChatId,
-          `\u26A0\uFE0F The digest above is incomplete (${partsSent} of ${parts.length} parts). All ${deliveredCount} papers were still delivered as individual posts.`,
-          logger
-        );
-        sent = !!r?.ok;
+        logger.warn(`scan job: histogram failed, sending text report: ${e}`);
       }
     }
     if (!sent) {

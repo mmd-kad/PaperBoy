@@ -213,6 +213,24 @@ export async function sendTelegramRichMessage(
   }
 }
 
+/** Replace only the inline keyboard under a message (the ➕ paper menu). */
+export async function editReplyMarkup(
+  env: Env,
+  chatId: number | string,
+  messageId: number,
+  keyboard: InlineKeyboard,
+  logger: Logger
+): Promise<void> {
+  const result = await callTelegram(env.TELEGRAM_BOT_TOKEN, "editMessageReplyMarkup", {
+    chat_id: chatId,
+    message_id: messageId,
+    reply_markup: keyboard,
+  });
+  if (!result?.ok && !String(result?.description || "").includes("not modified")) {
+    logger.error(`editMessageReplyMarkup failed: ${result?.description}`);
+  }
+}
+
 /** Download a file the user sent (getFile → file URL) as text; null on any failure. */
 export async function downloadTelegramFileText(token: string, fileId: string): Promise<string | null> {
   try {

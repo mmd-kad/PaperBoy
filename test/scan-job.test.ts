@@ -100,8 +100,8 @@ async function drain(env: any, fetchers: FetcherMap, max = 40) {
   throw new Error("job did not finish");
 }
 
-const texts = () => tg.map(c => String(c.body.text ?? c.body.caption ?? c.body.rich_message?.markdown ?? ""));
-const report = () => texts().find(t => /Scan finished|No new papers|couldn't finish|stopped early|That's all|Paperboy digest/.test(t));
+const texts = () => tg.map(c => String(c.body.text ?? c.body.caption ?? ""));
+const report = () => texts().find(t => /Scan finished|No new papers|couldn't finish|stopped early|That's all/.test(t));
 
 describe("planning", () => {
   it("one source request per step; arXiv pages are separate steps", () => {
@@ -136,8 +136,8 @@ describe("a scan job", () => {
     expect(maxSub).toBeGreaterThan(0);
     const papers = tg.filter(c => c.method === "sendMessage" && String(c.body.text).includes("Wideband"));
     expect(papers.length).toBeGreaterThan(0);
-    expect(report()).toContain("Paperboy digest");
-    expect(report()).toContain(`**${papers.length} new paper`);
+    expect(report()).toContain("Scan finished");
+    expect(report()).toContain(`<b>${papers.length}</b> new paper`);
     expect((await loadJob(env))!.phase).toBe("done");
   });
 
@@ -149,17 +149,18 @@ describe("a scan job", () => {
     const papers = sends.filter(c => String(c.body.text).includes("Wideband"));
     expect(papers.length).toBeGreaterThan(0);
     expect(papers.every(c => c.body.disable_notification === true)).toBe(true);
-    // The histogram photo is silent; the rich digest is the sounding report.
+    // The histogram photo with the funnel caption is the one sounding report;
+    // no end-of-run rich digest (reading is per paper via ➕ → 📰).
     const photo = tg.find(c => c.method === "sendPhoto")!;
     expect(photo).toBeDefined();
-    expect(String(photo.body.caption)).toMatch(/checked \d+ .* matched \d+ .* delivered/);
-    // FormData carries the flag as the string "true".
-    expect(String(photo.body.disable_notification)).toBe("true");
-    const digest = tg.filter(c => c.method === "sendRichMessage");
-    expect(digest.length).toBeGreaterThan(0);
-    expect(digest.at(-1)!.body.disable_notification).toBeFalsy();
-    expect(String(digest[0].body.rich_message.markdown)).toContain("Paperboy digest");
-    expect(String(digest[0].body.rich_message.markdown)).toContain("<details>");
+    expect(String(photo.body.caption)).toMatch(/Checked \d+[\s\S]*\d+ matched[\s\S]*delivered/);
+    expect(photo.body.disable_notification).toBeFalsy();
+    expect(tg.some(c => c.method === "sendRichMessage")).toBe(false);
+    // Every paper post carries 👍 👎 ➕.
+    for (const p of papers) {
+      const row = p.body.reply_markup.inline_keyboard[0];
+      expect(row.map((b: any) => b.text)).toEqual(["👍", "👎", "➕"]);
+    }
   });
 
   it("always reports, also when nothing matches", async () => {

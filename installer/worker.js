@@ -4,7 +4,7 @@ var __name = (target, value) => __defProp(target, "name", { value, configurable:
 // ../package.json
 var package_default = {
   name: "paperboy",
-  version: "1.6.0",
+  version: "1.6.1",
   description: "Self-hosted Telegram paper digest: fetches new papers, filters them with an editable relevance taxonomy, sends the relevant ones to your chat or channel. Runs on Cloudflare Workers (free plan).",
   main: "src/index.ts",
   scripts: {
@@ -253,6 +253,7 @@ var BOT_COMMANDS = [
   { command: "import", description: "Send a .txt taxonomy file to replace the current one" },
   { command: "recent", description: "Re-post papers from last run (default 5, max 10)" },
   { command: "stats", description: "Venue histogram and totals for the last 30 runs" },
+  { command: "saved", description: "\u2B50 Bookmarked papers (tap \u2795 under a paper to save it)" },
   { command: "status", description: "Show last run status and statistics" },
   { command: "update", description: "Check for a new Paperboy version and update in one tap" },
   { command: "version", description: "Show the running version" },

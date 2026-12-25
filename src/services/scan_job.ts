@@ -29,10 +29,9 @@ import { buildFetchPlan, loadQueryState, saveQueryState, QueryState } from "./qu
 import { loadSettings, resolveDeliveryTarget, operatorIds, DeliveryTarget } from "./settings";
 import { categoryPolicyFor, FieldId } from "../../config/presets";
 import { compileTaxonomy, scorePaper, isSendable, ScoredPaper } from "./relevance";
-import { saveReviewList, saveRunLog, saveFeedbackMap, shortCode, dayTag, ReviewEntry } from "./history";
+import { saveReviewList, saveRunLog, saveFeedbackMap, feedbackRecordForPaper, dayTag, ReviewEntry } from "./history";
 import { batchIsPaperSent, markPaperSent, normalizeArxivId, saveLastRun, saveLastRunStatus, sleep, escapeHtml, Logger } from "../utils/helpers";
-import { sendTelegramMessage, sendTelegramPhoto, sendTelegramRichMessage } from "./telegram_api";
-import { buildRichDigest } from "./digest";
+import { sendTelegramMessage, sendTelegramPhoto } from "./telegram_api";
 import { recordRunStat, renderHistogramPng, venueLabel, countBy, STATS_KEEP_RUNS } from "./stats";
 import { sendPaperToChats } from "../handlers/telegram";
 import {
@@ -179,15 +178,7 @@ export function jobFeedbackTag(job: ScanJob): string {
 }
 
 function feedbackRecords(papers: CompactPaper[]) {
-  return papers.map(p => ({
-    code: shortCode(p.id),
-    id: p.id,
-    title: p.title,
-    score: p.score ?? 0,
-    decision: p.decision ?? "unknown",
-    matchedGroups: p.matchedGroups || [],
-    url: p.url,
-  }));
+  return papers.map(feedbackRecordForPaper);
 }
 
 // ── Planning ────────────────────────────────────────────────────────────────
@@ -696,8 +687,10 @@ async function finalize(
   await save();
 
   // Remember this run for /stats (last 30 runs), then report. With papers
-  // delivered: silent histogram picture, then the rich digest as the sounding
-  // report; any failure falls back to the plain text report.
+  // delivered, the report is the venue histogram picture with the funnel as
+  // its caption (the one sounding message); if the picture fails for any
+  // reason, the plain text goes. Reading a paper in full is per paper, via
+  // the ➕ → 📰 button under its post.
   const venues = countBy(delivered, venueLabel);
   let runsKept = 0;
   try {
@@ -716,53 +709,15 @@ async function finalize(
     const text = formatReport(job, deliveredCount, !!opts.stoppedEarly, runsKept);
     let sent = false;
     if (deliveredCount > 0) {
-      // The histogram picture goes silently; the rich digest below is the one
-      // sounding message of the delivery. Its caption stays short — the
-      // funnel and the papers themselves are in the digest.
       try {
         const png = await renderHistogramPng({
           title: "Where this run's papers came from",
           subtitle: `${deliveredCount} paper${deliveredCount === 1 ? "" : "s"} delivered - checked ${job.found}, matched ${job.accepted.length}`,
           venues: Object.entries(venues).sort((a, b) => b[1] - a[1]),
         });
-        const caption = `\u{1F4CA} Where this run's papers came from — checked ${job.found} \u2192 matched ${job.accepted.length} \u2192 <b>${deliveredCount} delivered</b>.` +
-          (runsKept > 0 ? ` <i>Run ${runsKept} of the last ${STATS_KEEP_RUNS} kept \u2014 /stats shows all of them.</i>` : "");
-        await sendTelegramPhoto(env.TELEGRAM_BOT_TOKEN, job.reportChatId, png, caption, { silent: true });
+        sent = (await sendTelegramPhoto(env.TELEGRAM_BOT_TOKEN, job.reportChatId, png, text)).ok;
       } catch (e) {
-        logger.warn(`scan job: histogram failed (digest still goes): ${e}`);
-      }
-      // Rich digest: every delivered paper on one readable page in the chat,
-      // abstracts collapsible. Only the last part makes a sound. If Telegram
-      // rejects the rich format, fall back to the plain text report below.
-      const notes: string[] = [];
-      if (opts.stoppedEarly) notes.push("⚠️ The scan stopped early; these papers were delivered before it stopped.");
-      if (job.newCount > job.queue.length) notes.push(`${job.newCount - job.queue.length} more will come with the next delivery (papers per delivery: ${job.maxPapers}).`);
-      if (job.errors.length) notes.push(`Problems: ${job.errors.slice(0, 3).join("; ")}${job.errors.length > 3 ? `; …and ${job.errors.length - 3} more` : ""}`);
-      const parts = buildRichDigest({
-        date: new Date(job.createdAt).toISOString().slice(0, 10),
-        checked: job.found,
-        matched: job.accepted.length,
-        notSentBefore: job.newCount,
-        papers: delivered,
-        notes,
-      });
-      let partsSent = 0;
-      for (let i = 0; i < parts.length; i++) {
-        const r = await sendTelegramRichMessage(env.TELEGRAM_BOT_TOKEN, job.reportChatId, parts[i], logger, {
-          silent: i < parts.length - 1,
-        });
-        if (!r.ok) {
-          logger.warn(`scan job: rich digest part ${i + 1}/${parts.length} failed: ${r.description}`);
-          break;
-        }
-        partsSent++;
-      }
-      sent = partsSent === parts.length;
-      if (!sent && partsSent > 0) {
-        // Part of the digest arrived; say so plainly instead of repeating it.
-        const r = await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, job.reportChatId,
-          `⚠️ The digest above is incomplete (${partsSent} of ${parts.length} parts). All ${deliveredCount} papers were still delivered as individual posts.`, logger);
-        sent = !!r?.ok;
+        logger.warn(`scan job: histogram failed, sending text report: ${e}`);
       }
     }
     if (!sent) {
