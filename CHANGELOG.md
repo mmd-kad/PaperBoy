@@ -5,6 +5,12 @@ the owner is told an update is available. Keep them short and in plain English.
 Bullets under a "### Manual wrangler steps" heading are shown as a manual step
 (an update never changes your wrangler.toml).
 
+## 1.6.7 — 2026-12-25
+
+- 📰 Read now goes straight to rich reading again: tap it and the whole paper arrives as rich messages, no choice step. The 🌐 HTML file option is removed — anyone who wants HTML can open the paper's arXiv/Crossref link.
+- Fixed: tables in rich reading showed only their caption — arXiv wraps tables in a figure element and the table body was skipped. Tables render now (including merged cells and math in cells); very wide ones become readable key-value rows instead of losing columns.
+- Fixed: invisible soft hyphens from publisher markup showed as "?" inside words ("three?dimensional", "More?over"). They are cleaned now: "three-dimensional", "Moreover".
+
 ## 1.6.6 — 2026-12-25
 
 - Hardened: 📰 Read now conversion is about 3× faster, and very large papers (over about 1.2 MB of full text, or with an extreme number of equations) now degrade gracefully to the abstract plus a full-text link, with a clear note — instead of risking the Cloudflare free plan's CPU limit and failing. Oversized downloads are refused before they are even read into memory. Normal papers, including long equation-heavy ones, still convert in full.

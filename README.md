@@ -397,13 +397,11 @@ topics file, which is sent as a `.txt`.
 vote buttons are replaced with the recorded choice so a message cannot be voted twice; ➕
 stays). Votes are kept for two weeks and summarised by `/feedback`. **➕** expands a second
 row: **☆ Bookmark** saves the paper to `/saved` (tap again to remove; ⭐ shows it is saved)
-and **📰 Read now** first asks how you want that single paper: **📖 Read in Telegram**
-(the **whole paper** as readable rich messages — table of contents, sections, figures
-including SVG vector figures, tables, equations, references; a long paper is split
-across a few messages) or **🌐 HTML file** (the same whole paper as one standalone
-`.html` document with a clickable table of contents and equations rendered as real
-MathML by the browser, to keep and open in a browser).
-Both work whenever an open full text exists (arXiv HTML version, Europe PMC open
+and **📰 Read now** sends that single paper straight away as readable rich
+messages — the **whole paper**: table of contents, sections, figures
+including SVG vector figures, tables, equations, references; a long paper is
+split across a few messages. (Want HTML? Open the paper's arXiv/Crossref
+link.) It works whenever an open full text exists (arXiv HTML version, Europe PMC open
 access, publisher open copy); paywalled papers fall back to the abstract with all
 links (plus an open-access PDF link when known). One honest limit: converting a
 whole paper is the most CPU-heavy thing Paperboy does, and the Workers free plan
@@ -411,9 +409,9 @@ caps CPU per request — so a very large paper (over about 1.2 MB of full text, 
 with an extreme equation count) is not converted; you get the abstract plus a
 clear note and the full-text link instead of a failed request. Long
 equation-heavy papers under that size still convert in full, and the result is
-cached. The choice message and the reading
-copy go to the tapper's private chat when tapped in a channel, so the channel stays
-clean, and the fetched paper is cached, so either choice is instant the second time.
+cached. The reading copy goes to the tapper's private chat when tapped in a
+channel, so the channel stays clean, and the fetched paper is cached, so the
+second tap is instant.
 ➖ collapses the row again. **Buttons work for the owner and allowed users only**:
 channel subscribers can see 👍 👎 ➕ under a paper, but only taps from the owner or
 someone the owner added (👥 Allowed users) do anything — anyone else tapping gets no
@@ -515,7 +513,6 @@ src/
     update.ts              Version check, bundle verification, update plan, GitHub commits
     digest.ts              Rich-message header/chunking for 📰 Read now
     fulltext.ts            Whole-paper fetch + HTML/XML → rich Markdown conversion
-    html_file.ts           Whole paper as one standalone .html document (🌐 choice)
     telegram_api.ts        Low-level Telegram Bot API calls
   version.ts               The running version (from package.json)
   brand.ts                 Product name + installer address

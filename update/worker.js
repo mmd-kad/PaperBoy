@@ -369,9 +369,43 @@ var MAX_RETRIES = 2;
 var RETRY_BASE_DELAY_MS = 1e3;
 
 // src/utils/helpers.ts
+var COMPOUND_LEFT = /* @__PURE__ */ new Set([
+  "anti",
+  "co",
+  "complex",
+  "cross",
+  "first",
+  "four",
+  "geometry",
+  "high",
+  "inter",
+  "intra",
+  "large",
+  "low",
+  "multi",
+  "non",
+  "post",
+  "pre",
+  "re",
+  "second",
+  "semi",
+  "small",
+  "sub",
+  "super",
+  "third",
+  "three",
+  "two",
+  "well"
+]);
+var INVISIBLE_RE = /[\u00ad\u200b\u2060\ufeff\u2010\u2011]/;
+function cleanInvisibleChars(str) {
+  if (!INVISIBLE_RE.test(str)) return str;
+  return str.replace(/([A-Za-z]+)\u00ad([A-Za-z]+)/g, (m, left, right) => COMPOUND_LEFT.has(left.toLowerCase()) ? `${left}-${right}` : left + right).replace(/([0-9])\u00ad(?=[0-9A-Za-z])/g, "$1-").replace(/([A-Za-z])\u00ad(?=[0-9])/g, "$1-").replace(/\u00ad/g, "").replace(/[\u200b\u2060\ufeff]/g, "").replace(/[\u2010\u2011]/g, "-");
+}
+__name(cleanInvisibleChars, "cleanInvisibleChars");
 function decodeHtmlEntities(str) {
-  if (!str.includes("&")) return str;
-  return str.replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(parseInt(dec, 10))).replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCodePoint(parseInt(hex, 16))).replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&nbsp;/g, " ").replace(/&rsquo;/g, "'").replace(/&lsquo;/g, "'").replace(/&rdquo;/g, '"').replace(/&ldquo;/g, '"').replace(/&ndash;/g, "\u2013").replace(/&mdash;/g, "\u2014").replace(/&bull;/g, "\u2022").replace(/&hellip;/g, "\u2026").replace(/&copy;/g, "\xA9").replace(/&reg;/g, "\xAE").replace(/&trade;/g, "\u2122").replace(/&amp;/g, "&");
+  if (!str.includes("&")) return cleanInvisibleChars(str);
+  return cleanInvisibleChars(str.replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(parseInt(dec, 10))).replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCodePoint(parseInt(hex, 16))).replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&nbsp;/g, " ").replace(/&rsquo;/g, "'").replace(/&lsquo;/g, "'").replace(/&rdquo;/g, '"').replace(/&ldquo;/g, '"').replace(/&ndash;/g, "\u2013").replace(/&mdash;/g, "\u2014").replace(/&bull;/g, "\u2022").replace(/&hellip;/g, "\u2026").replace(/&copy;/g, "\xA9").replace(/&reg;/g, "\xAE").replace(/&trade;/g, "\u2122").replace(/&shy;/g, "\xAD").replace(/&amp;/g, "&"));
 }
 __name(decodeHtmlEntities, "decodeHtmlEntities");
 function cleanMarkupText(text) {
@@ -500,7 +534,7 @@ function escapeHtml(text) {
 __name(escapeHtml, "escapeHtml");
 function cleanAbstract(text) {
   if (!text) return "";
-  return text.replace(/<[^>]*>/g, " ").replace(/</g, "&#60;").replace(/>/g, "&#62;").replace(/&/g, "&#38;").replace(/"/g, '"').replace(/'/g, "'").replace(/&nbsp;/g, " ").replace(/\s+/g, " ").trim();
+  return cleanInvisibleChars(text).replace(/<[^>]*>/g, " ").replace(/</g, "&#60;").replace(/>/g, "&#62;").replace(/&/g, "&#38;").replace(/"/g, '"').replace(/'/g, "'").replace(/&nbsp;/g, " ").replace(/\s+/g, " ").trim();
 }
 __name(cleanAbstract, "cleanAbstract");
 function formatPaperMessage(paper) {
@@ -889,7 +923,7 @@ var BOT_NAME = "Paperboy";
 // package.json
 var package_default = {
   name: "paperboy",
-  version: "1.6.6",
+  version: "1.6.7",
   description: "Self-hosted Telegram paper digest: fetches new papers, filters them with an editable relevance taxonomy, sends the relevant ones to your chat or channel. Runs on Cloudflare Workers (free plan).",
   main: "src/index.ts",
   scripts: {
@@ -2629,6 +2663,7 @@ function utf8Bytes(text) {
 __name(utf8Bytes, "utf8Bytes");
 var NEEDS_ESCAPE = /[\\`*_[\]~|<>]|^\s*[#>\-+]|^\s*\d+\./m;
 function escapeMarkdown(text) {
+  text = cleanInvisibleChars(text);
   if (!NEEDS_ESCAPE.test(text)) return text;
   return text.replace(/\\/g, "\\\\").replace(/([`*_[\]~|<>])/g, "\\$1").replace(/^(\s*)([#>\-+])/gm, "$1\\$2").replace(/^(\s*)(\d+)\./gm, "$1$2\\.");
 }
@@ -2733,11 +2768,6 @@ var MAX_BODY_CHARS = 24e4;
 var CACHE_PREFIX = "fulltext:";
 var CACHE_TTL_SECONDS = 30 * 86400;
 var CACHE_MAX_BYTES = 5e5;
-var MATH_MARKER = /⟦math:(\d+)⟧(\$\$?[\s\S]*?\$\$?)⟦\/math⟧/g;
-function toRichParts(parts) {
-  return parts.map((part) => part.replace(MATH_MARKER, "$2"));
-}
-__name(toRichParts, "toRichParts");
 var VOID_TAGS = /* @__PURE__ */ new Set(["img", "br", "hr", "meta", "link", "input", "graphic", "inline-graphic", "col", "embed"]);
 var TOKEN_RE = /<!--[\s\S]*?-->|<!\[CDATA\[([\s\S]*?)\]\]>|<!DOCTYPE[^>]*>|<\?[\s\S]*?\?>|<(\/?)([a-zA-Z][\w:.-]*)((?:\s+[\w:.-]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?)*)\s*(\/?)>|([^<]+)|</g;
 var ATTR_RE = /([\w:.-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
@@ -2828,78 +2858,9 @@ function plainText(node) {
     }
   }, "collect");
   collect(node);
-  return parts.join("").replace(/\s+/g, " ").trim();
+  return cleanInvisibleChars(parts.join("")).replace(/\s+/g, " ").trim();
 }
 __name(plainText, "plainText");
-var MAX_MATHML_TOTAL = 35e4;
-var MAX_MATHML_ONE = 2e4;
-var MATH_ATTRS = /* @__PURE__ */ new Set([
-  "display",
-  "mathvariant",
-  "mathsize",
-  "mathcolor",
-  "mathbackground",
-  "stretchy",
-  "fence",
-  "separator",
-  "lspace",
-  "rspace",
-  "movablelimits",
-  "symmetric",
-  "maxsize",
-  "minsize",
-  "largeop",
-  "accent",
-  "accentunder",
-  "linethickness",
-  "numalign",
-  "denomalign",
-  "bevelled",
-  "notation",
-  "width",
-  "height",
-  "depth",
-  "voffset",
-  "columnalign",
-  "rowalign",
-  "columnspan",
-  "rowspan",
-  "columnlines",
-  "rowlines",
-  "frame",
-  "framespacing",
-  "equalrows",
-  "equalcolumns",
-  "displaystyle",
-  "scriptlevel",
-  "scriptsizemultiplier",
-  "scriptminsize",
-  "infixlinebreakstyle",
-  "decimalpoint",
-  "form",
-  "close",
-  "open",
-  "separators"
-]);
-function serializeMathMl(node, display) {
-  const tag = node.tag.replace(/^mml:/, "");
-  if (tag === "annotation" || tag === "annotation-xml") return "";
-  if (tag === "semantics") return node.children.map((c) => typeof c === "string" ? escapeHtml(c) : serializeMathMl(c, display)).join("");
-  if (!/^m[a-z]+$/.test(tag) && tag !== "none") return "";
-  const attrs = [];
-  for (const [name, value] of Object.entries(node.attrs)) {
-    const clean2 = name.replace(/^mml:/, "");
-    if (clean2 === "href" || name === "xlink:href") {
-      if (/^(#|https?:\/\/)/i.test(value)) attrs.push(`href="${escapeHtml(value)}"`);
-    } else if (MATH_ATTRS.has(clean2)) {
-      attrs.push(`${clean2}="${escapeHtml(value)}"`);
-    }
-  }
-  if (tag === "math" && display && !node.attrs.display) attrs.push('display="block"');
-  const inner = node.children.map((c) => typeof c === "string" ? escapeHtml(c) : serializeMathMl(c, display)).join("");
-  return `<${tag}${attrs.length ? " " + attrs.join(" ") : ""}>${inner}</${tag}>`;
-}
-__name(serializeMathMl, "serializeMathMl");
 function mathMarkdown(node, ctx, display) {
   let mathNode = node.tag === "math" || node.tag === "mml:math" ? node : null;
   let annotation = null;
@@ -2915,24 +2876,13 @@ function mathMarkdown(node, ctx, display) {
     }
   }, "scan");
   scan(node);
-  const tex = (node.attrs.alttext || mathNode?.attrs.alttext || (annotation ? plainText(annotation) : "") || (texMath ? plainText(texMath) : "") || (mathNode ? plainText(mathNode) : "")).replace(/\s+/g, " ").trim().slice(0, 500);
-  let mathml;
-  if (mathNode && ctx.mathMlBytes < MAX_MATHML_TOTAL) {
-    const serialized = serializeMathMl(mathNode, display);
-    const hasContent = serialized.replace(/<\/?math[^>]*>/g, "").trim().length > 0;
-    if (hasContent && serialized.length <= MAX_MATHML_ONE) {
-      mathml = serialized;
-      ctx.mathMlBytes += serialized.length;
-    }
-  }
-  if (!tex && !mathml) return "";
-  const index = ctx.math.length;
-  ctx.math.push({ tex, mathml, display: display || void 0 });
+  const tex = cleanInvisibleChars(node.attrs.alttext || mathNode?.attrs.alttext || (annotation ? plainText(annotation) : "") || (texMath ? plainText(texMath) : "") || (mathNode ? plainText(mathNode) : "")).replace(/\s+/g, " ").trim().slice(0, 500);
+  if (!tex) return "";
   return display ? `
 
-\u27E6math:${index}\u27E7$$${tex}$$\u27E6/math\u27E7
+$$${tex}$$
 
-` : `\u27E6math:${index}\u27E7$${tex}$\u27E6/math\u27E7`;
+` : `$${tex}$`;
 }
 __name(mathMarkdown, "mathMarkdown");
 function resolveUrl(href, baseUrl) {
@@ -3009,7 +2959,7 @@ function figureBlocks(node, ctx) {
     const url = resolveUrl(src, ctx.baseUrl);
     if (ctx.figures < MAX_FIGURES) {
       ctx.figures++;
-      const alt = caption.replace(MATH_MARKER, "$2").replace(/\$/g, "").replace(/\\(.)/g, "$1").replace(/[\[\]]/g, "").slice(0, 200);
+      const alt = caption.replace(/\$/g, "").replace(/\\(.)/g, "$1").replace(/[\[\]]/g, "").slice(0, 200);
       blocks.push(`![${alt || "Figure"}](${markdownUrl(url)})`);
       if (/\.svg(\?|#|$)/i.test(url) || (img.attrs.type || "").includes("svg")) svgLinks.push(url);
     }
@@ -3038,29 +2988,67 @@ function tableBlock(node, ctx) {
     return maths.map((m) => mathMarkdown(m, ctx, true).trim()).filter(Boolean);
   }
   const rows = [];
+  const carried = /* @__PURE__ */ new Map();
   const collectRows = /* @__PURE__ */ __name((n) => {
     if (n.tag === "tr") {
       const cells = [];
-      for (const c of n.children) {
-        if (typeof c !== "string" && (c.tag === "td" || c.tag === "th")) {
-          cells.push(inlineText(c, ctx).replace(/\|/g, "\\|").replace(/\n/g, " ") || " ");
+      let col = 0;
+      const fillCarried = /* @__PURE__ */ __name(() => {
+        while ((carried.get(col) || 0) > 0) {
+          cells[col] = " ";
+          col++;
         }
+      }, "fillCarried");
+      for (const c of n.children) {
+        if (typeof c === "string" || c.tag !== "td" && c.tag !== "th") continue;
+        fillCarried();
+        const colspan = Math.min(Math.max(parseInt(c.attrs.colspan || "1", 10) || 1, 1), 12);
+        const rowspan = Math.min(Math.max(parseInt(c.attrs.rowspan || "1", 10) || 1, 1), 60);
+        cells[col] = inlineText(c, ctx).replace(/\|/g, "\\|").replace(/\n/g, " ") || " ";
+        for (let k = 1; k < colspan; k++) cells[col + k] = " ";
+        if (rowspan > 1) {
+          for (let k = 0; k < colspan; k++) carried.set(col + k, rowspan);
+        }
+        col += colspan;
+      }
+      fillCarried();
+      for (const [c, left] of carried) {
+        if (left <= 1) carried.delete(c);
+        else carried.set(c, left - 1);
       }
       if (cells.length) rows.push(cells);
       return;
     }
+    if (n !== node && n.tag === "table") return;
     for (const c of n.children) if (typeof c !== "string") collectRows(c);
   }, "collectRows");
   collectRows(node);
   if (!rows.length) return [];
-  const width = Math.min(Math.max(...rows.map((r) => r.length)), 8);
-  const capped = rows.slice(0, 60).map((r) => [...r, ...Array(width).fill(" ")].slice(0, width));
+  const width = Math.max(...rows.map((r) => r.length));
+  const grid = rows.map((r) => [...r, ...Array(width).fill(" ")].slice(0, width));
+  const header = grid[0].map((h) => h.trim() || " ");
+  if (width > 8) {
+    const blocks = [];
+    for (const row of grid.slice(1, 61)) {
+      const lines2 = [];
+      row.forEach((cell, i) => {
+        const value = cell.trim();
+        if (!value) return;
+        const key = header[i].trim();
+        lines2.push(key && key !== value ? `- **${key}:** ${value}` : `- ${value}`);
+      });
+      if (lines2.length) blocks.push(lines2.join("\n"));
+    }
+    if (grid.length > 61) blocks.push("*Table trimmed \u2014 full table in the original paper.*");
+    return blocks.length ? blocks : [];
+  }
+  const capped = grid.slice(0, 60);
   const lines = [
-    `| ${capped[0].join(" | ")} |`,
+    `| ${header.join(" | ")} |`,
     `| ${Array(width).fill("---").join(" | ")} |`,
     ...capped.slice(1).map((r) => `| ${r.join(" | ")} |`)
   ];
-  if (rows.length > 60 || Math.max(...rows.map((r) => r.length)) > 8) {
+  if (rows.length > 60) {
     lines.push("", "*Table trimmed \u2014 full table in the original paper.*");
   }
   return [lines.join("\n")];
@@ -3105,9 +3093,9 @@ function walk(node, ctx, blocks, secDepth) {
       continue;
     }
     if (tag === "figure" || tag === "fig" || hasClass(child, "ltx_figure") || hasClass(child, "ltx_table")) {
-      const table = findFirst(child, (n) => n.tag === "table");
-      if (table && tag !== "figure" && tag !== "fig") blocks.push(...tableBlock(table, ctx));
       blocks.push(...figureBlocks(child, ctx));
+      const table = findFirst(child, (n) => n.tag === "table");
+      if (table) blocks.push(...tableBlock(table, ctx));
       continue;
     }
     if (tag === "table" || tag === "table-wrap") {
@@ -3184,11 +3172,11 @@ __name(walk, "walk");
 function convertFullText(markup, baseUrl) {
   const root = parseMarkup(markup.slice(0, MAX_FULLTEXT_BYTES));
   const article = findFirst(root, (n) => n.tag === "article" || n.tag === "body") || root;
-  const ctx = { baseUrl, toc: [], figures: 0, inReferences: false, referenceChars: 0, math: [], mathMlBytes: 0 };
+  const ctx = { baseUrl, toc: [], figures: 0, inReferences: false, referenceChars: 0 };
   const blocks = [];
   walk(article, ctx, blocks, 0);
   const deduped = blocks.filter((b, i) => b !== blocks[i - 1]);
-  return { blocks: deduped, toc: ctx.toc, figures: ctx.figures, abstract: ctx.abstract, math: ctx.math };
+  return { blocks: deduped, toc: ctx.toc, figures: ctx.figures, abstract: ctx.abstract };
 }
 __name(convertFullText, "convertFullText");
 async function fetchMarkup(url, accept) {
@@ -3345,7 +3333,7 @@ function assemble(paper, converted, sourceNote) {
     used += block.length;
     blocks.push(block);
   }
-  return { parts: chunkRichBlocks(blocks, enriched.title), math: converted.math };
+  return { parts: chunkRichBlocks(blocks, enriched.title) };
 }
 __name(assemble, "assemble");
 async function peekCachedReadNow(env, paperId) {
@@ -3354,7 +3342,7 @@ async function peekCachedReadNow(env, paperId) {
     const cached = await env.PAPER_KV.get(CACHE_PREFIX + paperId);
     if (!cached) return null;
     const parsed = JSON.parse(cached);
-    if (parsed.v !== 2) return null;
+    if (parsed.v !== 3) return null;
     return Array.isArray(parsed.parts) && parsed.parts.length ? parsed : null;
   } catch {
     return null;
@@ -3366,7 +3354,7 @@ async function buildReadNow(env, paper, logger) {
   const cached = await peekCachedReadNow(env, paper.id);
   if (cached) return cached;
   const finish = /* @__PURE__ */ __name(async (result) => {
-    result = { ...result, v: 2 };
+    result = { ...result, v: 3 };
     if (cacheKey && result.source !== "abstract") {
       try {
         const value = JSON.stringify(result);
@@ -3483,194 +3471,6 @@ function pickMeta(e) {
   return out;
 }
 __name(pickMeta, "pickMeta");
-
-// src/services/html_file.ts
-function safeUrl(url) {
-  const decoded = url.replace(/%20/g, " ").replace(/%28/g, "(").replace(/%29/g, ")");
-  return /^(https?:\/\/|mailto:|#)/i.test(decoded) ? escapeHtml(decoded) : "#";
-}
-__name(safeUrl, "safeUrl");
-function slugify(text) {
-  return text.toLowerCase().replace(/\\(.)/g, "$1").replace(/[*`]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80) || "section";
-}
-__name(slugify, "slugify");
-function htmlFilename(paper) {
-  if (paper.arxivId) return `paperboy-${paper.arxivId.replace(/v\d+$/, "")}.html`;
-  if (paper.doi) return `paperboy-${slugify(paper.doi)}.html`;
-  return `paperboy-${slugify(paper.title).slice(0, 60)}.html`;
-}
-__name(htmlFilename, "htmlFilename");
-function mathHtml(entry, tex) {
-  if (entry?.mathml) return entry.mathml;
-  const clean2 = (entry?.tex || tex).replace(/^\$+|\$+$/g, "").trim();
-  return clean2 ? `<span class="math">${escapeHtml(clean2)}</span>` : "";
-}
-__name(mathHtml, "mathHtml");
-function inlineHtml(md, math = []) {
-  let out = "";
-  let i = 0;
-  const plain = /* @__PURE__ */ __name((s) => escapeHtml(s.replace(/\\(.)/g, "$1")), "plain");
-  while (i < md.length) {
-    const rest = md.slice(i);
-    let m;
-    if (m = rest.match(/^⟦math:(\d+)⟧\s*(\$\$?[\s\S]*?\$\$?)\s*⟦\/math⟧/)) {
-      out += mathHtml(math[Number(m[1])], m[2]);
-    } else if (m = rest.match(/^!\[([^\]]*)\]\(([^)\s]+)\)/)) {
-      out += `<img src="${safeUrl(m[2])}" alt="${escapeHtml(m[1])}" loading="lazy">`;
-    } else if (m = rest.match(/^\[([^\]]+)\]\(([^)\s]+)\)/)) {
-      out += `<a href="${safeUrl(m[2])}">${inlineHtml(m[1], math)}</a>`;
-    } else if (m = rest.match(/^\*\*([^*]+)\*\*/)) {
-      out += `<strong>${inlineHtml(m[1], math)}</strong>`;
-    } else if (m = rest.match(/^\*([^*]+)\*/)) {
-      out += `<em>${inlineHtml(m[1], math)}</em>`;
-    } else if (m = rest.match(/^`([^`]+)`/)) {
-      out += `<code>${escapeHtml(m[1])}</code>`;
-    } else if ((m = rest.match(/^\$\$([^$]+)\$\$/)) || (m = rest.match(/^\$([^$\n]+)\$/))) {
-      out += `<span class="math">${escapeHtml(m[1].trim())}</span>`;
-    } else if (m = rest.match(/^\\(.)/)) {
-      out += escapeHtml(m[1]);
-    } else {
-      const next = rest.slice(1).search(/[!\[*`$\\⟦]/);
-      const take = next === -1 ? rest.length : next + 1;
-      out += plain(rest.slice(0, take));
-      i += take;
-      continue;
-    }
-    i += m[0].length;
-  }
-  return out;
-}
-__name(inlineHtml, "inlineHtml");
-var CSS = `
-:root{color-scheme:light dark}
-body{font-family:Georgia,'Times New Roman',serif;line-height:1.65;margin:0 auto;max-width:46rem;padding:2rem 1.25rem 4rem;color:#1a1a1a;background:#fdfdfa}
-h1{font-size:1.7rem;line-height:1.3}h2{font-size:1.35rem;margin-top:2.2rem}h3{font-size:1.15rem;margin-top:1.8rem}h4{font-size:1.02rem}
-a{color:#0b5cad}figure{margin:1.5rem 0;text-align:center}figure img{max-width:100%;height:auto;background:#fff}
-figcaption,.caption{font-size:.9rem;color:#555;margin-top:.5rem;text-align:left}
-.table-wrap{overflow-x:auto}table{border-collapse:collapse;font-size:.92rem;margin:1rem 0}
-th,td{border:1px solid #bbb;padding:.35rem .6rem;text-align:left}
-code{font-family:ui-monospace,monospace;font-size:.9em}pre{overflow-x:auto;background:#f0f0ea;padding:1rem}
-.math{font-family:'Times New Roman',serif;font-style:italic}math{font-size:1.02em}.math-block{text-align:center;margin:1.1rem 0;overflow-x:auto;padding:.2rem 0}.math-block math{font-size:1.12em}
-nav.toc{background:#f4f4ee;border:1px solid #ddd;border-radius:.5rem;padding:.5rem 1.5rem;margin:1.5rem 0}
-blockquote{border-left:3px solid #ccc;margin-left:0;padding-left:1rem;color:#444}
-footer{margin-top:3rem;font-size:.85rem;color:#777;border-top:1px solid #ddd;padding-top:1rem}
-@media (prefers-color-scheme:dark){body{color:#e6e6e0;background:#17181a}a{color:#7db8f0}
-nav.toc{background:#1f2023;border-color:#333}th,td{border-color:#444}pre{background:#222}
-figcaption,.caption{color:#aaa}blockquote{color:#bbb;border-color:#444}footer{color:#999;border-color:#333}}
-`.trim();
-function renderPaperHtml(paper, parts, math = []) {
-  const blocks = [];
-  for (const part of parts) {
-    for (const block of part.split(/\n\n+/)) {
-      const b = block.trim();
-      if (!b || /^##\s+📰.*\(continued\)$/.test(b)) continue;
-      blocks.push(b);
-    }
-  }
-  const anchors = /* @__PURE__ */ new Map();
-  const used = /* @__PURE__ */ new Set();
-  for (const b of blocks) {
-    const h = b.match(/^(#{2,4})\s+(.+)$/s);
-    if (!h) continue;
-    const text = h[2].replace(/\s+/g, " ").trim();
-    let id = slugify(text);
-    for (let n = 2; used.has(id); n++) id = `${slugify(text)}-${n}`;
-    used.add(id);
-    if (!anchors.has(slugify(text))) anchors.set(slugify(text), id);
-  }
-  const out = [];
-  let inToc = false;
-  for (let i = 0; i < blocks.length; i++) {
-    const b = blocks[i];
-    const heading = b.match(/^(#{1,4})\s+(.+)$/s);
-    if (heading) {
-      const level = heading[1].length;
-      const text = heading[2].replace(/\s+/g, " ").trim();
-      inToc = level === 2 && /^Contents$/i.test(text);
-      if (level === 1) {
-        out.push(`<h1>${inlineHtml(text.replace(/^📰\s*/, ""), math)}</h1>`);
-      } else {
-        out.push(`<h${level} id="${anchors.get(slugify(text)) || slugify(text)}">${inlineHtml(text, math)}</h${level}>`);
-      }
-      continue;
-    }
-    if (b === "---") {
-      out.push("<hr>");
-      inToc = false;
-      continue;
-    }
-    if (/^```/.test(b)) {
-      out.push(`<pre>${escapeHtml(b.replace(/^```\n?/, "").replace(/\n?```$/, ""))}</pre>`);
-      inToc = false;
-      continue;
-    }
-    const displayMath = b.match(/^⟦math:(\d+)⟧\s*(\$\$[\s\S]*\$\$)\s*⟦\/math⟧$/);
-    if (displayMath || /^\$\$[\s\S]+\$\$$/.test(b)) {
-      const inner = displayMath ? mathHtml(math[Number(displayMath[1])], displayMath[2]) : `<span class="math">${escapeHtml(b.slice(2, -2).trim())}</span>`;
-      out.push(`<div class="math-block">${inner}</div>`);
-      inToc = false;
-      continue;
-    }
-    const image = b.match(/^!\[([^\]]*)\]\(([^)\s]+)\)$/);
-    if (image) {
-      let caption = "";
-      const next = blocks[i + 1] || "";
-      if (/^\*[^*][\s\S]*\*$/.test(next) && !next.startsWith("**")) {
-        caption = `<figcaption>${inlineHtml(next.slice(1, -1), math)}</figcaption>`;
-        i++;
-      }
-      out.push(`<figure><img src="${safeUrl(image[2])}" alt="${escapeHtml(image[1])}" loading="lazy">${caption}</figure>`);
-      inToc = false;
-      continue;
-    }
-    const lines = b.split("\n");
-    if (lines.length >= 2 && lines[0].startsWith("|") && /^\|[\s:|-]+\|$/.test(lines[1])) {
-      const cells = /* @__PURE__ */ __name((line) => line.replace(/^\||\|$/g, "").split("|").map((c) => c.trim()), "cells");
-      const head = cells(lines[0]).map((c) => `<th>${inlineHtml(c, math)}</th>`).join("");
-      const rows = lines.slice(2).filter((l) => l.startsWith("|")).map((l) => `<tr>${cells(l).map((c) => `<td>${inlineHtml(c, math)}</td>`).join("")}</tr>`).join("");
-      out.push(`<div class="table-wrap"><table><thead><tr>${head}</tr></thead><tbody>${rows}</tbody></table></div>`);
-      inToc = false;
-      continue;
-    }
-    if (lines.every((l) => /^\s*(-|\d+\.)\s+/.test(l))) {
-      const ordered = /^\s*\d+\./.test(lines[0]);
-      const items = lines.map((l) => {
-        const indent = l.match(/^\s*/)[0].length / 2 || 0;
-        const text = l.replace(/^\s*(-|\d+\.)\s+/, "");
-        const anchor = inToc ? anchors.get(slugify(text)) : void 0;
-        const inner = anchor ? `<a href="#${anchor}">${inlineHtml(text, math)}</a>` : inlineHtml(text, math);
-        return `<li${indent ? ` style="margin-left:${indent * 1.2}rem"` : ""}>${inner}</li>`;
-      }).join("");
-      const list = `<${ordered ? "ol" : "ul"}>${items}</${ordered ? "ol" : "ul"}>`;
-      out.push(inToc ? `<nav class="toc">${list}</nav>` : list);
-      inToc = false;
-      continue;
-    }
-    if (lines.every((l) => l.startsWith("> "))) {
-      out.push(`<blockquote>${inlineHtml(lines.map((l) => l.slice(2)).join(" "), math)}</blockquote>`);
-      inToc = false;
-      continue;
-    }
-    inToc = false;
-    out.push(`<p>${inlineHtml(b.replace(/\n/g, " "), math)}</p>`);
-  }
-  const title = paper.title.replace(/\s+/g, " ").trim() || "Paper";
-  return `<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${escapeHtml(title)}</title>
-<style>${CSS}</style>
-</head>
-<body>
-${out.join("\n")}
-<footer>Saved with Paperboy. Figures are loaded from the original paper's site; links above go to the publisher / arXiv record.</footer>
-</body>
-</html>
-`;
-}
-__name(renderPaperHtml, "renderPaperHtml");
 
 // config/presets.ts
 var RF_CATEGORY_POLICY = {
@@ -6301,53 +6101,9 @@ function readTarget(query) {
   return { chatId: fromChannel || !chat?.id ? query.from.id : chat.id, fromChannel };
 }
 __name(readTarget, "readTarget");
-function formatReadChoice(record, cachedParts) {
-  const title = record.url ? `<a href="${escapeHtml(record.url)}">${escapeHtml(record.title)}</a>` : escapeHtml(record.title);
-  const lines = [`\u{1F4F0} <b>${title}</b>`];
-  const authors = (record.authors || []).filter(Boolean);
-  if (authors.length) {
-    lines.push(escapeHtml(authors.length <= 6 ? authors.join(", ") : `${authors.slice(0, 6).join(", ")} et al.`));
-  }
-  const meta = [record.venue, (record.publishedAt || "").slice(0, 10), record.category].filter(Boolean).join(" \xB7 ");
-  if (meta) lines.push(`<i>${escapeHtml(meta)}</i>`);
-  lines.push(
-    "",
-    "How do you want to read it?",
-    "\u{1F4D6} <b>Read in Telegram</b> \u2014 the whole paper as rich messages here. A long paper is split across a few messages.",
-    "\u{1F310} <b>HTML file</b> \u2014 the whole paper as one .html document to keep and open in a browser."
-  );
-  if (cachedParts) {
-    lines.push("", cachedParts === 1 ? "<i>Already fetched \u2014 it fits in one Telegram message.</i>" : `<i>Already fetched \u2014 ${cachedParts} messages in Telegram.</i>`);
-  }
-  return lines.join("\n");
-}
-__name(formatReadChoice, "formatReadChoice");
-function readChoiceKeyboard(tag, code, flags = "") {
-  return {
-    inline_keyboard: [[
-      { text: "\u{1F4D6} Read in Telegram", callback_data: `f|t${flags}|${tag}|${code}` },
-      { text: "\u{1F310} HTML file", callback_data: `f|h${flags}|${tag}|${code}` }
-    ]]
-  };
-}
-__name(readChoiceKeyboard, "readChoiceKeyboard");
-async function sendReadChoice(env, query, record, tag, code, flags, logger) {
-  const { chatId } = readTarget(query);
-  const cached = await peekCachedReadNow(env, record.id);
-  const sent = await sendTelegramMessage(
-    env.TELEGRAM_BOT_TOKEN,
-    chatId,
-    formatReadChoice(record, cached?.parts.length),
-    logger,
-    readChoiceKeyboard(tag, code, flags)
-  );
-  return !!sent.ok;
-}
-__name(sendReadChoice, "sendReadChoice");
 async function sendReadNow(env, query, record, logger) {
   const { chatId: targetChatId } = readTarget(query);
-  const { parts: marked } = await buildReadNow(env, record, logger);
-  const parts = toRichParts(marked);
+  const { parts } = await buildReadNow(env, record, logger);
   let sent = 0;
   for (const part of parts) {
     const r = await sendTelegramRichMessage(env.TELEGRAM_BOT_TOKEN, targetChatId, part, logger);
@@ -6358,7 +6114,7 @@ async function sendReadNow(env, query, record, logger) {
     sent++;
   }
   if (sent === 0) {
-    await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, targetChatId, formatPaperMessage({
+    const fallback = await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, targetChatId, formatPaperMessage({
       id: record.id,
       title: record.title,
       url: record.url || "",
@@ -6371,7 +6127,9 @@ async function sendReadNow(env, query, record, logger) {
       doi: record.doi,
       arxivId: record.arxivId
     }), logger);
-  } else if (sent < parts.length) {
+    return !!fallback.ok;
+  }
+  if (sent < parts.length) {
     await sendTelegramMessage(
       env.TELEGRAM_BOT_TOKEN,
       targetChatId,
@@ -6379,31 +6137,9 @@ async function sendReadNow(env, query, record, logger) {
       logger
     );
   }
+  return true;
 }
 __name(sendReadNow, "sendReadNow");
-async function sendReadHtml(env, query, record, logger) {
-  const { chatId: targetChatId } = readTarget(query);
-  const { parts, source, math } = await buildReadNow(env, record, logger);
-  const html = renderPaperHtml(record, parts, math || []);
-  const sent = await sendTelegramDocument(
-    env.TELEGRAM_BOT_TOKEN,
-    targetChatId,
-    htmlFilename(record),
-    html,
-    `\u{1F310} <b>${escapeHtml(record.title)}</b>${source === "abstract" ? "\n<i>No open full text found \u2014 abstract and links inside.</i>" : source === "too-large" ? "\n<i>Very large paper \u2014 abstract and full-text link inside (Worker CPU limit).</i>" : ""}`,
-    "text/html"
-  );
-  if (!sent.ok) {
-    logger.warn(`read-now HTML document failed: ${sent.description}`);
-    await sendTelegramMessage(
-      env.TELEGRAM_BOT_TOKEN,
-      targetChatId,
-      "\u26A0\uFE0F The HTML file could not be sent \u2014 try \u{1F4D6} Read in Telegram instead.",
-      logger
-    );
-  }
-}
-__name(sendReadHtml, "sendReadHtml");
 async function handleCallbackQuery(env, query, logger, startScan) {
   const userId = query.from?.id;
   const data = String(query.data || "");
@@ -6445,7 +6181,7 @@ async function handleCallbackQuery(env, query, logger, startScan) {
     await answerCallbackQuery(env, query.id, "", logger);
     return new Response("OK");
   }
-  if (!"10+srth".includes(action)) {
+  if (!"10+sr".includes(action)) {
     await answerCallbackQuery(env, query.id, "Unknown action.", logger);
     return new Response("OK");
   }
@@ -6473,29 +6209,29 @@ async function handleCallbackQuery(env, query, logger, startScan) {
   }
   if (action === "r") {
     const { fromChannel } = readTarget(query);
-    const delivered = await sendReadChoice(env, query, record, tag, code, voted ? flags : "", logger);
-    await answerCallbackQuery(
-      env,
-      query.id,
-      !delivered && fromChannel ? "Open the bot chat and press Start first, then tap \u{1F4F0} again" : fromChannel ? "\u{1F4F0} Choose how to read it in your bot chat" : "",
-      logger
-    );
-    return new Response("OK");
-  }
-  if (action === "t" || action === "h") {
-    await answerCallbackQuery(
-      env,
-      query.id,
-      action === "t" ? "\u{1F4D6} Fetching the full paper\u2026" : "\u{1F310} Preparing the HTML file\u2026",
-      logger
-    );
-    const chatId = query.message?.chat?.id;
-    const messageId = query.message?.message_id;
-    if (chatId && messageId) {
-      await editReplyMarkup(env, chatId, messageId, { inline_keyboard: [] }, logger);
+    if (fromChannel) {
+      const probe = await callTelegram(
+        env.TELEGRAM_BOT_TOKEN,
+        "sendChatAction",
+        { chat_id: query.from.id, action: "typing" }
+      );
+      if (!probe?.ok) {
+        await answerCallbackQuery(
+          env,
+          query.id,
+          "Open the bot chat and press Start first, then tap \u{1F4F0} again",
+          logger
+        );
+        return new Response("OK");
+      }
     }
-    if (action === "t") await sendReadNow(env, query, record, logger);
-    else await sendReadHtml(env, query, record, logger);
+    await answerCallbackQuery(
+      env,
+      query.id,
+      fromChannel ? "\u{1F4F0} Fetching the full paper to your bot chat\u2026" : "\u{1F4F0} Fetching the full paper\u2026",
+      logger
+    );
+    await sendReadNow(env, query, record, logger);
     return new Response("OK");
   }
   const vote = action === "1" ? "up" : "down";

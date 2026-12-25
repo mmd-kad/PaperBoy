@@ -16,6 +16,34 @@ import {
   } from "../../config/keywords";
 
 /**
+ * Invisible / odd hyphen characters from publisher markup. LaTeXML emits
+ * soft hyphens (U+00AD) inside words ("three­dimensional", "More­over");
+ * Telegram renders them as "?", so they must never reach a message. A soft
+ * hyphen between a known compound part and the rest becomes a real hyphen
+ * (three-dimensional, complex-linear); anywhere else it just joins the
+ * split word (Moreover). Zero-width chars are dropped; U+2010/U+2011
+ * hyphens become plain "-".
+ */
+const COMPOUND_LEFT = new Set([
+  "anti", "co", "complex", "cross", "first", "four", "geometry", "high",
+  "inter", "intra", "large", "low", "multi", "non", "post", "pre", "re",
+  "second", "semi", "small", "sub", "super", "third", "three", "two",
+  "well",
+]);
+const INVISIBLE_RE = /[\u00ad\u200b\u2060\ufeff\u2010\u2011]/;
+export function cleanInvisibleChars(str: string): string {
+  if (!INVISIBLE_RE.test(str)) return str;
+  return str
+    .replace(/([A-Za-z]+)\u00ad([A-Za-z]+)/g, (m, left: string, right: string) =>
+      COMPOUND_LEFT.has(left.toLowerCase()) ? `${left}-${right}` : left + right)
+    .replace(/([0-9])\u00ad(?=[0-9A-Za-z])/g, "$1-")
+    .replace(/([A-Za-z])\u00ad(?=[0-9])/g, "$1-")
+    .replace(/\u00ad/g, "")
+    .replace(/[\u200b\u2060\ufeff]/g, "")
+    .replace(/[\u2010\u2011]/g, "-");
+}
+
+/**
  * Decode HTML/XML entities (&amp; &lt; &quot; &#39; &#x27; &nbsp; …).
  * &amp; is decoded LAST among the named ones: decoding it first would turn
  * "&amp;lt;" (a literal "&lt;" in the source) into "<".
@@ -24,8 +52,8 @@ export function decodeHtmlEntities(str: string): string {
   // Fast path: most text nodes carry no entities. This runs per text node
   // when converting a full paper, where 18 regex passes each was the single
   // biggest CPU cost inside the Worker's per-request budget.
-  if (!str.includes("&")) return str;
-  return str
+  if (!str.includes("&")) return cleanInvisibleChars(str);
+  return cleanInvisibleChars(str
     .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(parseInt(dec, 10)))
     .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
     .replace(/&lt;/g, "<")
@@ -44,7 +72,8 @@ export function decodeHtmlEntities(str: string): string {
     .replace(/&copy;/g, "\u00a9")
     .replace(/&reg;/g, "\u00ae")
     .replace(/&trade;/g, "\u2122")
-    .replace(/&amp;/g, "&");
+    .replace(/&shy;/g, "\u00ad")
+    .replace(/&amp;/g, "&"));
 }
 
 /**
@@ -267,7 +296,7 @@ export function cleanAbstract(text: string | undefined | null): string {
   // Defensive: a handler that throws inside ctx.waitUntil fails silently, so a
   // partial object (e.g. a stored review entry) must not blow up the whole command.
   if (!text) return "";
-  return text
+  return cleanInvisibleChars(text)
     .replace(/<[^>]*>/g, " ")
     .replace(/</g, "&#60;")
     .replace(/>/g, "&#62;")

@@ -1,13 +1,15 @@
 {
-  "version": "1.6.6",
+  "version": "1.6.7",
   "released": "2026-12-25",
   "notes": [
-    "Hardened: 📰 Read now conversion is about 3× faster, and very large papers (over about 1.2 MB of full text, or with an extreme number of equations) now degrade gracefully to the abstract plus a full-text link, with a clear note — instead of risking the Cloudflare free plan's CPU limit and failing. Oversized downloads are refused before they are even read into memory. Normal papers, including long equation-heavy ones, still convert in full."
+    "📰 Read now goes straight to rich reading again: tap it and the whole paper arrives as rich messages, no choice step. The 🌐 HTML file option is removed — anyone who wants HTML can open the paper's arXiv/Crossref link.",
+    "Fixed: tables in rich reading showed only their caption — arXiv wraps tables in a figure element and the table body was skipped. Tables render now (including merged cells and math in cells); very wide ones become readable key-value rows instead of losing columns.",
+    "Fixed: invisible soft hyphens from publisher markup showed as \"?\" inside words (\"three?dimensional\", \"More?over\"). They are cleaned now: \"three-dimensional\", \"Moreover\"."
   ],
   "bundle": "update/bundle.json",
-  "sha256": "d2c44b9180becaf047e2dc276bfab85987a9d25d2b40d1f4988d3f7b76ef91cc",
+  "sha256": "eca603571ed8c456ce787f7985e8dedb2207973e986c86a47eedde7c048b1cbe",
   "worker": "update/worker.js",
-  "worker_sha256": "50f2189e6ebe9fc9dbea89ed12fa7abd29fd81319fd94c874b8792167be26aa3",
+  "worker_sha256": "55873cc0d13995de86263baddec12c01d21ced8aa06528d6b1c5a32cae093842",
   "main_module": "worker.js",
   "compatibility_date": "2024-11-01",
   "compatibility_flags": []

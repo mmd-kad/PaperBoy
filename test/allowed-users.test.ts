@@ -36,7 +36,7 @@ beforeEach(() => {
       : init?.body ? JSON.parse(init.body) : {};
     tg.push({ method, body });
     const blocked = failPrivateFor !== null && body.chat_id === failPrivateFor &&
-      (method === "sendMessage" || method === "sendRichMessage" || method === "sendDocument");
+      (method === "sendMessage" || method === "sendRichMessage" || method === "sendDocument" || method === "sendChatAction");
     return new Response(JSON.stringify(blocked
       ? { ok: false, error_code: 403, description: "Forbidden: bot can't initiate conversation with a user" }
       : { ok: true, result: { message_id: tg.length, username: "paperboy_bot" } }),
@@ -103,7 +103,7 @@ describe("roles", () => {
 });
 
 describe("allowed user: paper buttons", () => {
-  it("vote, ➕, bookmark, read choice + delivery — in their own list/chat", async () => {
+  it("vote, ➕, bookmark, read now — in their own list/chat", async () => {
     const env = await makeEnv();
     const { tag, code } = await seedRecord(env);
 
@@ -122,17 +122,10 @@ describe("allowed user: paper buttons", () => {
 
     tg = [];
     await handleTelegramUpdate(env, channelCb(`f|r|${tag}|${code}`), logger, noScan);
-    const choice = tg.find(c => c.method === "sendMessage")!;
-    expect(choice.body.chat_id).toBe(ALLOWED); // their chat, not the owner's
-    expect(tg.find(c => c.method === "answerCallbackQuery")!.body.text).toContain("bot chat");
-
-    tg = [];
-    await handleTelegramUpdate(env, cb(`f|t|${tag}|${code}`, { from: ALLOWED, chatId: ALLOWED }), logger, noScan);
+    // Rich paper straight to their chat, not the owner's, no choice message.
     expect(tg.find(c => c.method === "sendRichMessage")!.body.chat_id).toBe(ALLOWED);
-
-    tg = [];
-    await handleTelegramUpdate(env, cb(`f|h|${tag}|${code}`, { from: ALLOWED, chatId: ALLOWED }), logger, noScan);
-    expect(tg.find(c => c.method === "sendDocument")!.body.chat_id).toBe(ALLOWED);
+    expect(tg.some(c => c.method === "sendDocument")).toBe(false);
+    expect(tg.find(c => c.method === "answerCallbackQuery")!.body.text).toContain("bot chat");
   });
 
   it("📰 from channel before pressing Start: toast says press Start first", async () => {

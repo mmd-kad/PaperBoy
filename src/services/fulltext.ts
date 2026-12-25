@@ -7,7 +7,7 @@
 // Converted parts are cached in KV so re-taps are instant.
 
 import { Env } from "../types";
-import { decodeHtmlEntities, escapeHtml, Logger } from "../utils/helpers";
+import { cleanInvisibleChars, decodeHtmlEntities, Logger } from "../utils/helpers";
 import { buildRichHeader, buildRichPaper, chunkRichBlocks, escapeMarkdown, markdownUrl, RichPaper } from "./digest";
 
 const UA = "paperboy/1.6 (+https://github.com/mmd-kad/PaperBoy)";
@@ -32,31 +32,13 @@ const CACHE_MAX_BYTES = 500_000;
 
 export type FullTextSource = "arxiv-html" | "europepmc" | "crossref-tdm" | "abstract" | "too-large";
 
-/** One equation: TeX for Telegram rich Markdown, original MathML for the
- *  HTML file (browsers render MathML natively — real equations, not TeX
- *  text). In the Markdown parts each equation is wrapped in markers,
- *  ⟦math:N⟧$tex$⟦/math⟧, so the HTML renderer can swap in entry N's MathML
- *  while the Telegram sender just strips the markers. */
-export interface MathEntry {
-  tex: string;
-  mathml?: string;
-  display?: boolean;
-}
-
 export interface ReadNowResult {
   parts: string[];
   source: FullTextSource;
-  math?: MathEntry[];
-  /** Cache format version; entries without it predate MathML and regenerate. */
+  /** Cache format version; older entries (math markers, soft hyphens) regenerate. */
   v?: number;
 }
 
-export const MATH_MARKER = /⟦math:(\d+)⟧(\$\$?[\s\S]*?\$\$?)⟦\/math⟧/g;
-
-/** Rich-Markdown parts ready for Telegram: math markers stripped, $TeX$ kept. */
-export function toRichParts(parts: string[]): string[] {
-  return parts.map(part => part.replace(MATH_MARKER, "$2"));
-}
 
 // ---------------------------------------------------------------------------
 // Tiny DOM (enough for LaTeXML HTML and JATS XML; no parser dependency)
@@ -153,7 +135,7 @@ function plainText(node: Node): string {
     }
   };
   collect(node);
-  return parts.join("").replace(/\s+/g, " ").trim();
+  return cleanInvisibleChars(parts.join("")).replace(/\s+/g, " ").trim();
 }
 
 // ---------------------------------------------------------------------------
@@ -165,7 +147,6 @@ export interface ConvertedPaper {
   toc: Array<{ level: number; text: string }>;
   figures: number;
   abstract?: string;
-  math: MathEntry[];
 }
 
 interface Ctx {
@@ -175,46 +156,9 @@ interface Ctx {
   abstract?: string;
   inReferences: boolean;
   referenceChars: number;
-  math: MathEntry[];
-  mathMlBytes: number;
 }
 
-const MAX_MATHML_TOTAL = 350_000; // cache budget; beyond this, TeX fallback
-const MAX_MATHML_ONE = 20_000;
-
-/** Serialize a MathML subtree for the HTML file, sanitized: math elements
- *  and presentation attributes only — no scripts, event handlers, styles or
- *  javascript: links can ride along from an untrusted publisher page. */
-const MATH_ATTRS = new Set([
-  "display", "mathvariant", "mathsize", "mathcolor", "mathbackground", "stretchy",
-  "fence", "separator", "lspace", "rspace", "movablelimits", "symmetric",
-  "maxsize", "minsize", "largeop", "accent", "accentunder", "linethickness",
-  "numalign", "denomalign", "bevelled", "notation", "width", "height", "depth",
-  "voffset", "columnalign", "rowalign", "columnspan", "rowspan", "columnlines",
-  "rowlines", "frame", "framespacing", "equalrows", "equalcolumns",
-  "displaystyle", "scriptlevel", "scriptsizemultiplier", "scriptminsize",
-  "infixlinebreakstyle", "decimalpoint", "form", "close", "open", "separators",
-]);
-function serializeMathMl(node: Node, display: boolean): string {
-  const tag = node.tag.replace(/^mml:/, "");
-  if (tag === "annotation" || tag === "annotation-xml") return "";
-  if (tag === "semantics") return node.children.map(c => typeof c === "string" ? escapeHtml(c) : serializeMathMl(c, display)).join("");
-  if (!/^m[a-z]+$/.test(tag) && tag !== "none") return "";
-  const attrs: string[] = [];
-  for (const [name, value] of Object.entries(node.attrs)) {
-    const clean = name.replace(/^mml:/, "");
-    if (clean === "href" || name === "xlink:href") {
-      if (/^(#|https?:\/\/)/i.test(value)) attrs.push(`href="${escapeHtml(value)}"`);
-    } else if (MATH_ATTRS.has(clean)) {
-      attrs.push(`${clean}="${escapeHtml(value)}"`);
-    }
-  }
-  if (tag === "math" && display && !node.attrs.display) attrs.push('display="block"');
-  const inner = node.children.map(c => typeof c === "string" ? escapeHtml(c) : serializeMathMl(c, display)).join("");
-  return `<${tag}${attrs.length ? " " + attrs.join(" ") : ""}>${inner}</${tag}>`;
-}
-
-/** Register one equation and return its marked-up Markdown form. */
+/** One equation as Telegram rich Markdown math ($TeX$ / $$TeX$$). */
 function mathMarkdown(node: Node, ctx: Ctx, display: boolean): string {
   // One traversal for all three lookups (was three findFirst scans per
   // equation — hundreds of equations per paper).
@@ -232,28 +176,13 @@ function mathMarkdown(node: Node, ctx: Ctx, display: boolean): string {
     }
   };
   scan(node);
-  const tex = (node.attrs.alttext || mathNode?.attrs.alttext
+  const tex = cleanInvisibleChars(node.attrs.alttext || mathNode?.attrs.alttext
     || (annotation ? plainText(annotation) : "")
     || (texMath ? plainText(texMath) : "")
     || (mathNode ? plainText(mathNode) : ""))
     .replace(/\s+/g, " ").trim().slice(0, 500);
-  let mathml: string | undefined;
-  if (mathNode && ctx.mathMlBytes < MAX_MATHML_TOTAL) {
-    const serialized = serializeMathMl(mathNode, display);
-    const hasContent = serialized.replace(/<\/?math[^>]*>/g, "").trim().length > 0;
-    if (hasContent && serialized.length <= MAX_MATHML_ONE) {
-      mathml = serialized;
-      ctx.mathMlBytes += serialized.length;
-    }
-  }
-  if (!tex && !mathml) return "";
-  const index = ctx.math.length;
-  ctx.math.push({ tex, mathml, display: display || undefined });
-  // Markers hug the $$…$$ so blank-line block splitting (HTML renderer,
-  // chunker) never separates an equation from its MathML entry.
-  return display
-    ? `\n\n⟦math:${index}⟧$$${tex}$$⟦/math⟧\n\n`
-    : `⟦math:${index}⟧$${tex}$⟦/math⟧`;
+  if (!tex) return "";
+  return display ? `\n\n$$${tex}$$\n\n` : `$${tex}$`;
 }
 
 function resolveUrl(href: string, baseUrl: string): string {
@@ -331,9 +260,7 @@ function figureBlocks(node: Node, ctx: Ctx): string[] {
     if (ctx.figures < MAX_FIGURES) {
       ctx.figures++;
       // GFM image syntax; Telegram rich Markdown renders media blocks from it.
-      // Alt text is plain: strip math markers (truncation could split a
-      // marker pair and leak it into the message / HTML attribute).
-      const alt = caption.replace(MATH_MARKER, "$2").replace(/\$/g, "")
+      const alt = caption.replace(/\$/g, "")
         .replace(/\\(.)/g, "$1").replace(/[\[\]]/g, "").slice(0, 200);
       blocks.push(`![${alt || "Figure"}](${markdownUrl(url)})`);
       // Telegram may not render SVG inline; the caption link below guarantees
@@ -361,30 +288,70 @@ function tableBlock(node: Node, ctx: Ctx): string[] {
     collect(node);
     return maths.map(m => mathMarkdown(m, ctx, true).trim()).filter(Boolean);
   }
+  // Grid with colspan/rowspan expansion: a spanned cell's text goes in its
+  // first slot, the covered slots stay blank, so columns never shift.
   const rows: string[][] = [];
+  const carried = new Map<number, number>(); // column -> rows still covered
   const collectRows = (n: Node) => {
     if (n.tag === "tr") {
       const cells: string[] = [];
+      let col = 0;
+      const fillCarried = () => {
+        while ((carried.get(col) || 0) > 0) { cells[col] = " "; col++; }
+      };
       for (const c of n.children) {
-        if (typeof c !== "string" && (c.tag === "td" || c.tag === "th")) {
-          cells.push(inlineText(c, ctx).replace(/\|/g, "\\|").replace(/\n/g, " ") || " ");
+        if (typeof c === "string" || (c.tag !== "td" && c.tag !== "th")) continue;
+        fillCarried();
+        const colspan = Math.min(Math.max(parseInt(c.attrs.colspan || "1", 10) || 1, 1), 12);
+        const rowspan = Math.min(Math.max(parseInt(c.attrs.rowspan || "1", 10) || 1, 1), 60);
+        cells[col] = inlineText(c, ctx).replace(/\|/g, "\\|").replace(/\n/g, " ") || " ";
+        for (let k = 1; k < colspan; k++) cells[col + k] = " ";
+        if (rowspan > 1) {
+          for (let k = 0; k < colspan; k++) carried.set(col + k, rowspan);
         }
+        col += colspan;
+      }
+      fillCarried();
+      for (const [c, left] of carried) {
+        if (left <= 1) carried.delete(c); else carried.set(c, left - 1);
       }
       if (cells.length) rows.push(cells);
       return;
     }
+    // Don't descend into a nested table: its rows are not this table's rows
+    // (its text still flattens into the containing cell via inlineText).
+    if (n !== node && n.tag === "table") return;
     for (const c of n.children) if (typeof c !== "string") collectRows(c);
   };
   collectRows(node);
   if (!rows.length) return [];
-  const width = Math.min(Math.max(...rows.map(r => r.length)), 8);
-  const capped = rows.slice(0, 60).map(r => [...r, ...Array(width).fill(" ")].slice(0, width));
+  const width = Math.max(...rows.map(r => r.length));
+  const grid = rows.map(r => [...r, ...Array(width).fill(" ")].slice(0, width));
+  const header = grid[0].map(h => h.trim() || " ");
+  // Very wide tables render unreadably as pipe tables on a phone; degrade
+  // to one key-value block per row instead of dropping columns.
+  if (width > 8) {
+    const blocks: string[] = [];
+    for (const row of grid.slice(1, 61)) {
+      const lines: string[] = [];
+      row.forEach((cell, i) => {
+        const value = cell.trim();
+        if (!value) return;
+        const key = header[i].trim();
+        lines.push(key && key !== value ? `- **${key}:** ${value}` : `- ${value}`);
+      });
+      if (lines.length) blocks.push(lines.join("\n"));
+    }
+    if (grid.length > 61) blocks.push("*Table trimmed — full table in the original paper.*");
+    return blocks.length ? blocks : [];
+  }
+  const capped = grid.slice(0, 60);
   const lines = [
-    `| ${capped[0].join(" | ")} |`,
+    `| ${header.join(" | ")} |`,
     `| ${Array(width).fill("---").join(" | ")} |`,
     ...capped.slice(1).map(r => `| ${r.join(" | ")} |`),
   ];
-  if (rows.length > 60 || Math.max(...rows.map(r => r.length)) > 8) {
+  if (rows.length > 60) {
     lines.push("", "*Table trimmed — full table in the original paper.*");
   }
   return [lines.join("\n")];
@@ -424,10 +391,12 @@ function walk(node: Node, ctx: Ctx, blocks: string[], secDepth: number): void {
       continue;
     }
     if (tag === "figure" || tag === "fig" || hasClass(child, "ltx_figure") || hasClass(child, "ltx_table")) {
-      // Caption may wrap a table too (ltx_table): emit table then caption.
-      const table = findFirst(child, n => n.tag === "table");
-      if (table && tag !== "figure" && tag !== "fig") blocks.push(...tableBlock(table, ctx));
+      // arXiv tables ARE figures: <figure class="ltx_table"> wrapping
+      // figcaption + a nested flex div + <table>. Emit caption/images,
+      // then the table itself — skipping it left captions with no body.
       blocks.push(...figureBlocks(child, ctx));
+      const table = findFirst(child, n => n.tag === "table");
+      if (table) blocks.push(...tableBlock(table, ctx));
       continue;
     }
     if (tag === "table" || tag === "table-wrap") {
@@ -499,12 +468,12 @@ function walk(node: Node, ctx: Ctx, blocks: string[], secDepth: number): void {
 export function convertFullText(markup: string, baseUrl: string): ConvertedPaper {
   const root = parseMarkup(markup.slice(0, MAX_FULLTEXT_BYTES));
   const article = findFirst(root, n => n.tag === "article" || n.tag === "body") || root;
-  const ctx: Ctx = { baseUrl, toc: [], figures: 0, inReferences: false, referenceChars: 0, math: [], mathMlBytes: 0 };
+  const ctx: Ctx = { baseUrl, toc: [], figures: 0, inReferences: false, referenceChars: 0 };
   const blocks: string[] = [];
   walk(article, ctx, blocks, 0);
   // Dedupe consecutive identical blocks (nested figure wrappers).
   const deduped = blocks.filter((b, i) => b !== blocks[i - 1]);
-  return { blocks: deduped, toc: ctx.toc, figures: ctx.figures, abstract: ctx.abstract, math: ctx.math };
+  return { blocks: deduped, toc: ctx.toc, figures: ctx.figures, abstract: ctx.abstract };
 }
 
 // ---------------------------------------------------------------------------
@@ -655,7 +624,7 @@ async function europePmcFullText(doi: string): Promise<{ xml: string; pmcid: str
   return "tooLarge" in fetched ? { tooLarge: true, pmcid } : { xml: fetched.text, pmcid };
 }
 
-function assemble(paper: RichPaper, converted: ConvertedPaper, sourceNote: string): { parts: string[]; math: MathEntry[] } {
+function assemble(paper: RichPaper, converted: ConvertedPaper, sourceNote: string): { parts: string[] } {
   const enriched: RichPaper = {
     ...paper,
     abstract: paper.abstract || converted.abstract,
@@ -681,7 +650,7 @@ function assemble(paper: RichPaper, converted: ConvertedPaper, sourceNote: strin
     used += block.length;
     blocks.push(block);
   }
-  return { parts: chunkRichBlocks(blocks, enriched.title), math: converted.math };
+  return { parts: chunkRichBlocks(blocks, enriched.title) };
 }
 
 /** Cached read-now result for a paper, if a previous tap already fetched it. */
@@ -691,8 +660,8 @@ export async function peekCachedReadNow(env: Env, paperId?: string): Promise<Rea
     const cached = await env.PAPER_KV.get(CACHE_PREFIX + paperId);
     if (!cached) return null;
     const parsed = JSON.parse(cached);
-    // Pre-1.6.4 entries have no MathML for the HTML file — regenerate them.
-    if (parsed.v !== 2) return null;
+    // Pre-1.6.7 entries carry math markers / soft hyphens — regenerate.
+    if (parsed.v !== 3) return null;
     return Array.isArray(parsed.parts) && parsed.parts.length ? parsed as ReadNowResult : null;
   } catch {
     return null;
@@ -709,7 +678,7 @@ export async function buildReadNow(env: Env, paper: RichPaper & { id?: string },
   if (cached) return cached;
 
   const finish = async (result: ReadNowResult): Promise<ReadNowResult> => {
-    result = { ...result, v: 2 };
+    result = { ...result, v: 3 };
     if (cacheKey && result.source !== "abstract") {
       try {
         const value = JSON.stringify(result);

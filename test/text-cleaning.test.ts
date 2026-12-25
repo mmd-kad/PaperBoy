@@ -3,7 +3,7 @@
 import { describe, it, expect } from "vitest";
 import { parseCrossrefWork } from "../src/services/crossref";
 import { parseArxivEntry } from "../src/services/arxiv";
-import { cleanMarkupText, decodeHtmlEntities } from "../src/utils/helpers";
+import { cleanMarkupText, cleanAbstract, cleanInvisibleChars, decodeHtmlEntities } from "../src/utils/helpers";
 
 function crossrefWork(overrides: any = {}): any {
   return {
@@ -109,5 +109,32 @@ describe("decodeHtmlEntities / cleanMarkupText", () => {
     expect(cleanMarkupText("  a\n <b>b</b>  c ")).toBe("a b c");
     expect(cleanMarkupText(null)).toBe("");
     expect(cleanMarkupText(undefined)).toBe("");
+  });
+});
+
+describe("soft hyphens and invisible chars (LaTeXML)", () => {
+  const SHY = "\u00ad";
+  it("compound parts keep a real hyphen, split words rejoin", () => {
+    expect(cleanInvisibleChars(`three${SHY}dimensional`)).toBe("three-dimensional");
+    expect(cleanInvisibleChars(`complex${SHY}linear`)).toBe("complex-linear");
+    expect(cleanInvisibleChars(`More${SHY}over`)).toBe("Moreover");
+    expect(cleanInvisibleChars(`geometry${SHY}conditioned`)).toBe("geometry-conditioned");
+    expect(cleanInvisibleChars(`excitation${SHY}driven`)).toBe("excitationdriven");
+  });
+  it("digit boundaries hyphenate; stray soft hyphens vanish", () => {
+    expect(cleanInvisibleChars(`3${SHY}D targets`)).toBe("3-D targets");
+    expect(cleanInvisibleChars(`${SHY}word${SHY}`)).toBe("word");
+  });
+  it("zero-width chars drop, unicode hyphens normalize", () => {
+    expect(cleanInvisibleChars("a\u200bb\u2060c\ufeffd")).toBe("abcd");
+    expect(cleanInvisibleChars("well\u2011known \u2010test")).toBe("well-known -test");
+  });
+  it("applies through entity decoding and abstract cleaning", () => {
+    expect(decodeHtmlEntities(`three&shy;dimensional, More${SHY}over`))
+      .toBe("three-dimensional, Moreover");
+    expect(decodeHtmlEntities(`three&#173;dimensional`)).toBe("three-dimensional");
+    expect(cleanAbstract(`three${SHY}dimensional More${SHY}over`))
+      .toBe("three-dimensional Moreover");
+    expect(cleanMarkupText(`Complex${SHY}Linear`)).toBe("Complex-Linear");
   });
 });

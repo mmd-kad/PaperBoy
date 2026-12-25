@@ -30,7 +30,6 @@
   "src/services/digest.ts",
   "src/services/fulltext.ts",
   "src/services/history.ts",
-  "src/services/html_file.ts",
   "src/services/ieee.ts",
   "src/services/openalex.ts",
   "src/services/query.ts",

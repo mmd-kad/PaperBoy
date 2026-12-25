@@ -1,8 +1,7 @@
 // 📰 Read now full paper (v1.6.2): arXiv HTML / Europe PMC OA / Crossref TDM
 // conversion to rich Markdown, source fallback, KV cache. Synthetic fixtures.
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { convertFullText, buildReadNow, peekCachedReadNow, toRichParts, MAX_FULLTEXT_BYTES, MAX_EQUATIONS } from "../src/services/fulltext";
-import { renderPaperHtml, htmlFilename, inlineHtml } from "../src/services/html_file";
+import { convertFullText, buildReadNow, peekCachedReadNow, MAX_FULLTEXT_BYTES, MAX_EQUATIONS } from "../src/services/fulltext";
 import { RICH_MESSAGE_LIMIT } from "../src/services/digest";
 import { createLogger } from "../src/utils/helpers";
 import { fakeEnv } from "./fakes";
@@ -39,15 +38,9 @@ describe("convertFullText", () => {
     const md = c.blocks.join("\n\n");
     expect(c.toc.map(t => t.text)).toEqual(["1 Intro & Setup", "2 Results", "References"]);
     expect(md).toContain("## 1 Intro \\& Setup".replace("\\&", "&"));
-    expect(md).toContain("⟦math:0⟧$G = \\frac{a}{b}$⟦/math⟧");
-    expect(toRichParts([md])[0]).toContain("$G = \\frac{a}{b}$");
-    expect(toRichParts([md])[0]).not.toContain("⟦math:");
-    // MathML retained for the HTML file, sanitized.
-    expect(c.math).toHaveLength(1);
-    expect(c.math[0].mathml).toContain("<math><mrow><mi>G</mi>");
-    expect(c.math[0].mathml).toContain("<mfrac><mi>a</mi><mi>b</mi></mfrac>");
-    expect(c.math[0].mathml).not.toContain("onclick");
-    expect(c.math[0].mathml).not.toContain("annotation");
+    expect(md).toContain("$G = \\frac{a}{b}$");
+    expect(md).not.toContain("⟦math:");
+    expect(md).not.toContain("onclick");
     expect(md).toContain("5 \\< 6 GHz");
     expect(md).toContain("[ref](https://example.org/ref)");
     expect(md).toContain("![");
@@ -74,31 +67,24 @@ describe("convertFullText", () => {
   });
 });
 
-describe("MathML retention (HTML equations)", () => {
-  it("JATS mml:math and display equations keep MathML; unsafe hrefs stripped", () => {
+describe("math as rich Markdown", () => {
+  it("JATS mml:math inline and display equations become $TeX$ / $$TeX$$", () => {
     const jats = `<article><body><sec><title>Methods</title>
     <p>Inline <inline-formula><mml:math><mml:mi>x</mml:mi></mml:math></inline-formula> here.</p>
     <disp-formula><mml:math display="block"><mml:mrow><mml:mi>y</mml:mi><mml:mo>=</mml:mo><mml:mn>2</mml:mn></mml:mrow></mml:math></disp-formula>
-    <p><math alttext="z"><mrow><mi href="javascript:evil()">z</mi></mrow></math></p>
     </sec></body></article>`;
-    const c = convertFullText(jats, "https://europepmc.org/articles/PMC1/bin/");
-    expect(c.math).toHaveLength(3);
-    expect(c.math[0].mathml).toBe("<math><mi>x</mi></math>"); // mml: prefix normalized
-    expect(c.math[1].display).toBe(true);
-    expect(c.math[1].mathml).toContain('display="block"');
-    expect(c.blocks.join("\n\n")).toContain("⟦math:1⟧$$");
-    expect(c.math[2].mathml).not.toContain("javascript:");
-    expect(c.math[2].mathml).not.toContain("href");
+    const md = convertFullText(jats, "https://europepmc.org/articles/PMC1/bin/").blocks.join("\n\n");
+    expect(md).toContain("$x$");
+    expect(md).toContain("$$y=2$$");
+    expect(md).not.toContain("⟦math:");
   });
 
-  it("equation tables (ltx_equation) register display MathML", () => {
+  it("equation tables (ltx_equation) become display math", () => {
     const html = `<article><section><h2>S</h2>
     <table class="ltx_equation"><tr><td><math alttext="a=b"><mrow><mi>a</mi><mo>=</mo><mi>b</mi></mrow></math></td></tr></table>
     </section></article>`;
     const c = convertFullText(html, "https://arxiv.org/html/");
-    expect(c.math).toHaveLength(1);
-    expect(c.math[0].display).toBe(true);
-    expect(c.blocks[1]).toContain("⟦math:0⟧$$a=b$$⟦/math⟧");
+    expect(c.blocks[1]).toContain("$$a=b$$");
   });
 });
 
@@ -283,73 +269,54 @@ describe("object/embed figures (arXiv SVG)", () => {
     const env = fakeEnv();
     expect(await peekCachedReadNow(env, "arxiv:1")).toBeNull();
     await env.PAPER_KV.put("fulltext:arxiv:1", JSON.stringify({ parts: ["a", "b"], source: "arxiv-html" }));
-    expect(await peekCachedReadNow(env, "arxiv:1")).toBeNull(); // pre-MathML entry regenerates
-    await env.PAPER_KV.put("fulltext:arxiv:1", JSON.stringify({ parts: ["a", "b"], source: "arxiv-html", v: 2, math: [] }));
+    expect(await peekCachedReadNow(env, "arxiv:1")).toBeNull(); // pre-1.6.7 entry regenerates
+    await env.PAPER_KV.put("fulltext:arxiv:1", JSON.stringify({ parts: ["a", "b"], source: "arxiv-html", v: 2 }));
+    expect(await peekCachedReadNow(env, "arxiv:1")).toBeNull(); // v2 math markers regenerate
+    await env.PAPER_KV.put("fulltext:arxiv:1", JSON.stringify({ parts: ["a", "b"], source: "arxiv-html", v: 3 }));
     expect((await peekCachedReadNow(env, "arxiv:1"))?.parts).toHaveLength(2);
   });
 });
 
-describe("renderPaperHtml (🌐 HTML file)", () => {
-  const parts = [
-    "# 📰 [A <Paper> & Friends](https://arxiv.org/abs/2401.00001)\n\nJane Lee\n\n*🏛 arXiv: cs.CE · 2026-12-23*",
-    "## Abstract\n\nGain $G = a/b$ at 5 \\< 6 GHz.",
-    "## Contents\n\n- 1 Intro & Setup\n  - 1.1 Details\n- 2 Results",
-    "## 1 Intro & Setup\n\nText with **bold** and [a link](https://example.org/x).",
-    "![Fig. 1: Methods.](https://arxiv.org/html/2401.00001v1/fig1.svg)\n\n*Fig. 1: Methods. — [open figure](https://arxiv.org/html/2401.00001v1/fig1.svg)*",
-    "### 1.1 Details\n\n$$E = mc^2$$",
-    "## 📰 A <Paper> & Friends (continued)\n\n## 2 Results\n\n| Freq | Gain |\n| --- | --- |\n| 5 GHz | 7 dBi |",
-  ];
-  const html = renderPaperHtml(
-    { title: "A <Paper> & Friends", arxivId: "2401.00001v2", url: "https://arxiv.org/abs/2401.00001" }, parts);
 
-  it("standalone document: TOC anchors, figure+caption, table, math, escaping", () => {
-    expect(html).toContain("<!DOCTYPE html>");
-    expect(html).toContain("<title>A &#60;Paper&#62; &#38; Friends</title>");
-    expect(html).toContain('<a href="#1-intro-setup">1 Intro &#38; Setup</a>');
-    expect(html).toContain('<h2 id="1-intro-setup">');
-    expect(html).toContain('<a href="#2-results">2 Results</a>');
-    expect(html).toContain('<figure><img src="https://arxiv.org/html/2401.00001v1/fig1.svg"');
-    expect(html).toContain("<figcaption>Fig. 1: Methods. — <a href=");
-    expect(html).toContain("<th>Freq</th>");
-    expect(html).toContain("<td>7 dBi</td>");
-    expect(html).toContain('<span class="math">E = mc^2</span>');
-    expect(html).toContain("5 &#60; 6 GHz");
-    expect(html).not.toContain("(continued)");
-    // No external CSS/JS — only figure/link URLs leave the file.
-    expect(html).not.toContain("<script");
-    expect(html).not.toContain("<link");
-    expect(html).toContain("@media (prefers-color-scheme:dark)");
+describe("tables in rich reading", () => {
+  it("arXiv ltx_table figure: caption stays, table body renders with math cells", () => {
+    const html = `<article><section><h2>Data</h2>
+    <figure class="ltx_table"><figcaption class="ltx_caption"><span class="ltx_tag">TABLE II: </span>Dataset Settings</figcaption>
+    <div class="ltx_flex_figure"><div class="ltx_flex_cell">
+    <table class="ltx_tabular"><thead><tr><th>Dataset</th><th><math alttext="f"><mi>f</mi></math> (GHz)</th><th>Samples</th></tr></thead>
+    <tbody><tr><td>Basic</td><td>1.0</td><td><math alttext="4\\times 910"><mi>4</mi></math></td></tr></tbody></table>
+    </div></div></figure>
+    <p>After.</p></section></article>`;
+    const md = convertFullText(html, "https://arxiv.org/html/").blocks.join("\n\n");
+    expect(md).toContain("*TABLE II: Dataset Settings*");
+    expect(md).toContain("| Dataset | $f$ (GHz) | Samples |");
+    expect(md).toContain("| Basic | 1\\.0 | $4\\times 910$ |");
+    expect(md.indexOf("TABLE II")).toBeLessThan(md.indexOf("| Dataset |"));
   });
 
-  it("equations render as native MathML; TeX only as fallback", () => {
-    const math = [
-      { tex: "G = \\frac{a}{b}", mathml: "<math><mrow><mi>G</mi><mo>=</mo><mfrac><mi>a</mi><mi>b</mi></mfrac></mrow></math>" },
-      { tex: "E = mc^2", display: true, mathml: '<math display="block"><mi>E</mi><mo>=</mo><mi>m</mi><msup><mi>c</mi><mn>2</mn></msup></math>' },
-      { tex: "x_i" }, // no MathML from source
-    ];
-    const doc = renderPaperHtml({ title: "Eq Paper" }, [
-      "# 📰 Eq Paper",
-      "Gain ⟦math:0⟧$G = \\frac{a}{b}$⟦/math⟧ and ⟦math:2⟧$x_i$⟦/math⟧ inline.",
-      "⟦math:1⟧$$E = mc^2$$⟦/math⟧",
-    ], math);
-    expect(doc).toContain("<math><mrow><mi>G</mi>");
-    expect(doc).toContain("<mfrac><mi>a</mi><mi>b</mi></mfrac>");
-    expect(doc).toContain('<div class="math-block"><math display="block">');
-    expect(doc).toContain('<span class="math">x_i</span>'); // fallback, no $$ mess
-    expect(doc).not.toContain("⟦math:");
-    expect(doc).not.toContain("$$");
-    expect(doc).toContain(".math-block{");
-    expect(doc).toContain("overflow-x:auto");
+  it("colspan/rowspan expand without shifting columns", () => {
+    const html = `<article><section><h2>S</h2><table>
+    <tr><th rowspan="2">Method</th><th colspan="2">Score</th></tr>
+    <tr><th>A</th><th>B</th></tr>
+    <tr><td>X</td><td>1</td><td>2</td></tr>
+    <tr><td colspan="3">note</td></tr></table></section></article>`;
+    const md = convertFullText(html, "https://arxiv.org/html/").blocks.join("\n\n");
+    expect(md).toContain("| Method | Score |   |");
+    expect(md).toContain("|   | A | B |");
+    expect(md).toContain("| X | 1 | 2 |");
+    expect(md).toContain("| note |   |   |");
   });
 
-  it("filename from arXiv id, DOI, or title slug", () => {
-    expect(htmlFilename({ title: "X", arxivId: "2612.38170v1" })).toBe("paperboy-2612.38170.html");
-    expect(htmlFilename({ title: "X", doi: "10.1109/TAP.2026.1" })).toBe("paperboy-10-1109-tap-2026-1.html");
-    expect(htmlFilename({ title: "Wideband Metasurface Antenna!" })).toBe("paperboy-wideband-metasurface-antenna.html");
-  });
-
-  it("inlineHtml escapes untrusted text and refuses javascript: links", () => {
-    expect(inlineHtml("<script>alert(1)</script>")).toContain("&#60;script&#62;");
-    expect(inlineHtml("[x](javascript:alert)")).toContain('href="#"');
+  it("very wide tables degrade to key-value rows, nothing dropped", () => {
+    const head = Array.from({ length: 10 }, (_, i) => `<th>C${i}</th>`).join("");
+    const row = Array.from({ length: 10 }, (_, i) => `<td>v${i}</td>`).join("");
+    const html = `<article><section><h2>S</h2>
+    <figure class="ltx_table"><figcaption>TABLE I: Wide</figcaption>
+    <table><tr>${head}</tr><tr>${row}</tr></table></figure></section></article>`;
+    const md = convertFullText(html, "https://arxiv.org/html/").blocks.join("\n\n");
+    expect(md).toContain("*TABLE I: Wide*");
+    expect(md).toContain("- **C0:** v0");
+    expect(md).toContain("- **C9:** v9");
+    expect(md).not.toContain("| C0 |");
   });
 });

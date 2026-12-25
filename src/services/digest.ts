@@ -6,6 +6,7 @@
 // the caller falls back to the classic formatted message.
 
 import { venueLabel } from "./stats";
+import { cleanInvisibleChars } from "../utils/helpers";
 
 /**
  * Stay safely under Telegram's 32,768 rich-message limit. Counted in UTF-8
@@ -39,6 +40,7 @@ export interface RichPaper {
 /** Escape text for rich Markdown. Paper titles/abstracts are untrusted markup. */
 const NEEDS_ESCAPE = /[\\`*_[\]~|<>]|^\s*[#>\-+]|^\s*\d+\./m;
 export function escapeMarkdown(text: string): string {
+  text = cleanInvisibleChars(text);
   // Fast path: plain prose (the bulk of a full paper) needs no escaping and
   // skipping four regex passes per text node saves real Worker CPU.
   if (!NEEDS_ESCAPE.test(text)) return text;
