@@ -3,7 +3,8 @@
 // file arrived), on /backup, and from Settings → Backup & restore. Sending the file back
 // restores it.
 //
-// What's in it: settings (delivery, schedule, papers per delivery, update method), the
+// What's in it: settings (delivery, schedule, papers per delivery, update method,
+// allowed users), the
 // topic list (with phrases learned from /review), the last review queue and the 👍/👎
 // tally. What's never in it: tokens or keys (Telegram, Cloudflare, GitHub), the owner's
 // Telegram ID, half-finished prompts, and transient data such as the 30-day
@@ -12,7 +13,7 @@
 // Cost: 4 KV reads. A restore writes at most 4 keys.
 
 import { VERSION } from "../version";
-import { SETTINGS_KEY, Settings, loadSettings, saveSettings } from "./settings";
+import { SETTINGS_KEY, Settings, loadSettings, saveSettings, sanitizeAllowedUserIds } from "./settings";
 import { TAXONOMY_KEY } from "../../config/taxonomy";
 import { REVIEW_KEY, FEEDBACK_AGG_KEY, RUN_LOG_TTL_DAYS } from "../../config/keywords";
 import { parseTaxonomy, anchorTermCount } from "./taxonomy";
@@ -47,6 +48,10 @@ export function pickBackupSettings(s: Record<string, unknown>): Partial<Settings
   for (const [k, ok] of Object.entries(SETTING_FIELDS)) {
     if (k in s && ok(s[k])) out[k] = s[k];
   }
+  // Allowed users ride along (they are not secrets), but only as a clean,
+  // de-duplicated, capped list of numeric IDs — a crafted file cannot
+  // smuggle in owners, strings, or hundreds of users.
+  if ("allowedUserIds" in s) out.allowedUserIds = sanitizeAllowedUserIds(s.allowedUserIds);
   return out as Partial<Settings>;
 }
 
@@ -183,6 +188,10 @@ export async function restoreBackup(
 ): Promise<void> {
   const current = await loadSettings(env);
   const patch = { ...backup.settings };
+  if (patch.allowedUserIds) {
+    patch.allowedUserIds = sanitizeAllowedUserIds(patch.allowedUserIds,
+      typeof current.ownerId === "number" ? [current.ownerId] : []);
+  }
   if (patch.updateMethod === "cloudflare" && !connected.cloudflare) delete patch.updateMethod;
   if (patch.updateMethod === "github" && !connected.github) delete patch.updateMethod;
   await saveSettings(env, { ...current, ...patch, ownerId: current.ownerId, awaiting: undefined, onboarded: current.onboarded === false ? true : current.onboarded });

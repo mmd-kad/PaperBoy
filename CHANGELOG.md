@@ -5,6 +5,15 @@ the owner is told an update is available. Keep them short and in plain English.
 Bullets under a "### Manual wrangler steps" heading are shown as a manual step
 (an update never changes your wrangler.toml).
 
+## 1.6.5 — 2026-12-25
+
+- New: 👥 Allowed users. In /settings you can add up to 10 people (by their numeric Telegram ID — @userinfobot tells them theirs) who may use the paper buttons — 👍 👎 ➕ ⭐ bookmark, 📰 read now, in your channel too — and /saved (their own list), /recent, /stats, /version and /help. They cannot change topics or settings, run scans, update, back up, or add people; that stays yours alone, and everyone else still gets no reply at all. Bookmarks are per person now (yours are kept exactly as they were), and 10 people plus you stays comfortably inside the Cloudflare free plan.
+
+## 1.6.4 — 2026-12-25
+
+- Fixed: equations in the 🌐 HTML file looked like a mess of raw TeX. They are now embedded as real MathML from the paper itself, so the browser renders proper equations (fractions, roots, sub/superscripts) inline and centered on their own line. Papers already cached are fetched once more so their equations upgrade too.
+- Channel buttons are owner-only, confirmed and locked in with tests: when papers go to a channel, subscribers see the 👍 👎 ➕ buttons, but only your taps do anything — anyone else tapping gets no reply and changes nothing, exactly as in your private chat.
+
 ## 1.6.3 — 2026-12-25
 
 - 📰 Read now asks first: a short message identifies the paper and offers 📖 Read in Telegram (the whole paper as rich messages — a long paper is split across a few messages) or 🌐 HTML file (the whole paper as one .html document to keep and open in a browser, with a clickable table of contents). Either way it is fetched once and cached, so the second choice is instant too.

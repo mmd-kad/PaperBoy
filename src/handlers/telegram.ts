@@ -33,7 +33,7 @@ import {
   Bookmark,
   FeedbackRecord,
 } from "../services/history";
-import { buildReadNow, peekCachedReadNow } from "../services/fulltext";
+import { buildReadNow, peekCachedReadNow, toRichParts } from "../services/fulltext";
 import { renderPaperHtml, htmlFilename } from "../services/html_file";
 import { buildReviewCard, extractCandidateTerms } from "../services/review";
 import {
@@ -78,6 +78,11 @@ import {
   redeemClaim,
   resolveDeliveryTarget,
   decideChannelEvent,
+  roleOf,
+  isOwner,
+  MAX_ALLOWED_USERS,
+  sanitizeAllowedUserIds,
+  parseTelegramUserId,
   parseUtcOffset,
   formatUtcOffset,
   DeliveryTarget,
@@ -99,6 +104,7 @@ import {
   weekdayScreen,
   maxPapersScreen,
   settingsMenu,
+  allowedUsersScreen,
   doneScreen,
   updatesStepScreen,
   BACK_CLEARS,
@@ -122,9 +128,10 @@ import { BOT_NAME } from "../brand";
 import { loadRunStats, summarizeRuns, renderHistogramPng, STATS_KEEP_RUNS } from "../services/stats";
 
 /**
- * Operators allowed to use commands and buttons: the owner who claimed the bot
- * (stored in KV) plus any IDs in the legacy AUTHORIZED_USER_IDS variable.
- * Fails closed: with neither, nobody is authorised.
+ * Owners (full control): the person who claimed the bot (stored in KV), the
+ * OWNER_ID lock, plus any IDs in the legacy AUTHORIZED_USER_IDS variable.
+ * Fails closed: with none of those, nobody is authorised. Allowed users
+ * (settings.allowedUserIds) are a separate, limited role — see roleOf.
  */
 let warnedNoOperators = false;
 export function isAuthorizedUser(env: Env, userId: unknown, logger?: Logger, ownerId?: number): boolean {
@@ -608,6 +615,10 @@ async function handleSettingsCallback(
     } else if (value === "max") {
       const s = maxPapersScreen(false);
       await editMessage(env, chatId, messageId, s.text, s.keyboard, logger);
+    } else if (value === "users") {
+      if (settings.awaiting) settings = await updateSettings(env, { awaiting: undefined });
+      const s = allowedUsersScreen(settings);
+      await editMessage(env, chatId, messageId, s.text, s.keyboard, logger);
     } else {
       if (settings.awaiting) settings = await updateSettings(env, { awaiting: undefined });
       await showSettingsMenu(env, chatId, settings, logger, "", { messageId });
@@ -801,6 +812,37 @@ async function handleSettingsCallback(
     return new Response("OK");
   }
 
+  if (action === "au") {
+    // 👥 Allowed users (this whole callback family is owner-only).
+    if (value === "add") {
+      const ids = sanitizeAllowedUserIds(settings.allowedUserIds);
+      if (ids.length >= MAX_ALLOWED_USERS) {
+        await answerCallbackQuery(env, query.id, `Already at the maximum of ${MAX_ALLOWED_USERS}.`, logger);
+        return new Response("OK");
+      }
+      await updateSettings(env, { awaiting: "allowed_user" });
+      await answerCallbackQuery(env, query.id, "", logger);
+      await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId,
+        "\u{1F465} <b>Add an allowed user</b>\nSend me their numeric Telegram user ID (just the number).\n\n" +
+        "<i>They can get it by messaging @userinfobot — it replies with their ID. " +
+        "After you add them, they should open this bot and press Start once, so reading copies can reach them.</i>",
+        logger,
+        { inline_keyboard: [[{ text: "Cancel", callback_data: "s|m|users" }]] });
+      return new Response("OK");
+    }
+    if (value === "rm") {
+      const id = Number(parts[3]);
+      const ids = sanitizeAllowedUserIds(settings.allowedUserIds).filter(x => x !== id);
+      const next = await updateSettings(env, { allowedUserIds: ids, awaiting: undefined });
+      await answerCallbackQuery(env, query.id, `Removed ${id}`, logger);
+      const s = allowedUsersScreen(next, `\u2705 Removed <code>${id}</code>. They get no reply from now on.`);
+      await editMessage(env, chatId, messageId, s.text, s.keyboard, logger);
+      return new Response("OK");
+    }
+    await answerCallbackQuery(env, query.id, "Unknown action.", logger);
+    return new Response("OK");
+  }
+
     if (action === "scan") {
     await answerCallbackQuery(env, query.id, "Scanning…", logger);
     await runScan(env, chatId, query.from.id, query.from?.username || "unknown", logger, startScan);
@@ -829,6 +871,42 @@ async function handleOffsetText(env: Env, chatId: number, text: string, settings
   await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, s.text, logger, s.keyboard);
 }
 
+/** Typed answer to Settings → 👥 Allowed users → Add (owner only). */
+async function handleAllowedUserText(env: Env, chatId: number, text: string, settings: Settings, logger: Logger): Promise<void> {
+  const cancel = { inline_keyboard: [[{ text: "Cancel", callback_data: "s|m|users" }]] };
+  const id = parseTelegramUserId(text);
+  if (id === null) {
+    await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId,
+      "That doesn't look like a Telegram user ID. Send just the number (they can get it from @userinfobot), or tap Cancel.",
+      logger, cancel);
+    return;
+  }
+  if (isOwner(env, settings, id)) {
+    await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId,
+      "That's an owner ID — owners already have full control, no need to add it.", logger, cancel);
+    return;
+  }
+  const ids = sanitizeAllowedUserIds(settings.allowedUserIds);
+  if (ids.includes(id)) {
+    await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId,
+      `<code>${id}</code> is already an allowed user.`, logger, cancel);
+    return;
+  }
+  if (ids.length >= MAX_ALLOWED_USERS) {
+    const next = await updateSettings(env, { awaiting: undefined });
+    const screen = allowedUsersScreen(next,
+      `\u26A0\uFE0F Already at the maximum of ${MAX_ALLOWED_USERS} allowed users — remove someone first.`);
+    await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, screen.text, logger, screen.keyboard);
+    return;
+  }
+  const next = await updateSettings(env, { allowedUserIds: [...ids, id], awaiting: undefined });
+  logger.info(`allowed user added: ${id} (${ids.length + 1}/${MAX_ALLOWED_USERS})`);
+  const screen = allowedUsersScreen(next,
+    `\u2705 Added <code>${id}</code>. They can now use the paper buttons and /saved, /recent, /stats. ` +
+    "Ask them to open this bot and press Start once, so reading copies can reach them.");
+  await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, screen.text, logger, screen.keyboard);
+}
+
 /** /start, including the one-time /start claim_<code> deep link from the setup page. */
 async function handleStart(env: Env, message: any, settings: Settings, logger: Logger): Promise<Response> {
   const chatId = message.chat.id;
@@ -836,9 +914,10 @@ async function handleStart(env: Env, message: any, settings: Settings, logger: L
   const payload = String(message.text || "").trim().split(/\s+/)[1] || "";
   const authorized = isAuthorizedUser(env, userId, logger, settings.ownerId);
   const owned = hasOwner(env, settings);
+  const role = roleOf(env, settings, userId);
 
   // Owned bot: strangers get no answer at all.
-  if (owned && !authorized) {
+  if (owned && !role) {
     logger.debug(`ignored /start from user ${userId}`);
     return new Response("OK");
   }
@@ -850,7 +929,7 @@ async function handleStart(env: Env, message: any, settings: Settings, logger: L
       await sendTelegramMessage(
         env.TELEGRAM_BOT_TOKEN,
         chatId,
-        `\u{1F44B} <b>Welcome to ${BOT_NAME}!</b>\nYou are now the owner of this bot; it answers nobody else. Five quick steps and you're done.\n\n` +
+        `\u{1F44B} <b>Welcome to ${BOT_NAME}!</b>\nYou are now the owner of this bot; it answers nobody else unless you add them later in /settings → 👥 Allowed users. Five quick steps and you're done.\n\n` +
           `Your Telegram ID: <code>${userId}</code>\n` +
           "<i>Optional: to lock the bot to you even if its storage is ever reset, add <code>OWNER_ID</code> = this number in Cloudflare → your Worker → Settings → Variables and Secrets (type Secret).</i>",
         logger
@@ -867,6 +946,16 @@ async function handleStart(env: Env, message: any, settings: Settings, logger: L
     return new Response("OK");
   }
 
+  if (role === "allowed") {
+    await sendTelegramMessage(
+      env.TELEGRAM_BOT_TOKEN,
+      chatId,
+      `\u{1F44B} <b>Welcome to ${BOT_NAME}!</b>\nThe owner added you, so you can use the buttons under papers (👍 👎 ➕ ⭐ bookmark, 📰 read now) and these commands: /saved (your own list), /recent, /stats, /version, /help.`,
+      logger
+    );
+    return new Response("OK");
+  }
+
   if (authorized) {
     // Locked with OWNER_ID: there was no claim, so start the first-run questions here.
     if (settings.onboarded === undefined && !settings.field && envOwnerId(env) === userId) {
@@ -874,7 +963,7 @@ async function handleStart(env: Env, message: any, settings: Settings, logger: L
       await sendTelegramMessage(
         env.TELEGRAM_BOT_TOKEN,
         chatId,
-        `\u{1F44B} <b>Welcome to ${BOT_NAME}!</b>\nThis bot is locked to your Telegram ID, so it answers nobody else. Five quick steps and you're done.`,
+        `\u{1F44B} <b>Welcome to ${BOT_NAME}!</b>\nThis bot is locked to your Telegram ID, so it answers nobody else unless you add them later in /settings → 👥 Allowed users. Five quick steps and you're done.`,
         logger
       );
       await sendNextOnboardingScreen(env, chatId, next, logger);
@@ -1050,11 +1139,13 @@ function savedKeyboard(bookmarks: Bookmark[]): InlineKeyboard | undefined {
 }
 
 /** 🗑 Clear-all under /saved, with a confirm step so one mis-tap loses nothing. */
-async function handleSavedCallback(env: Env, query: any, parts: string[], logger: Logger): Promise<Response> {
+async function handleSavedCallback(env: Env, query: any, parts: string[], logger: Logger, migrateLegacy = false): Promise<Response> {
   const chatId = query.message?.chat?.id;
   const messageId = query.message?.message_id;
+  const userId = query.from?.id;
+  const opts = { migrateLegacy };
   if (parts[1] === "clear" && chatId && messageId) {
-    const count = (await getBookmarks(env)).length;
+    const count = (await getBookmarks(env, userId, opts)).length;
     await editMessage(env, chatId, messageId,
       `🗑 Remove all <b>${count}</b> saved paper${count === 1 ? "" : "s"}? This cannot be undone.`,
       { inline_keyboard: [[
@@ -1065,7 +1156,7 @@ async function handleSavedCallback(env: Env, query: any, parts: string[], logger
     return new Response("OK");
   }
   if (parts[1] === "clear2") {
-    const removed = await clearBookmarks(env);
+    const removed = await clearBookmarks(env, userId, opts);
     if (chatId && messageId) {
       await editMessage(env, chatId, messageId, formatSavedList([]), undefined, logger);
     }
@@ -1074,15 +1165,15 @@ async function handleSavedCallback(env: Env, query: any, parts: string[], logger
   }
   // cancel: back to the list
   if (chatId && messageId) {
-    const bookmarks = await getBookmarks(env);
+    const bookmarks = await getBookmarks(env, userId, opts);
     await editMessage(env, chatId, messageId, formatSavedList(bookmarks), savedKeyboard(bookmarks), logger);
   }
   await answerCallbackQuery(env, query.id, "", logger);
   return new Response("OK");
 }
 
-/** Where a reading copy goes: same chat in private, owner's chat from a
- *  channel/group post, so the channel stays clean. */
+/** Where a reading copy goes: same chat in private, the tapper's own chat
+ *  from a channel/group post, so the channel stays clean. */
 function readTarget(query: any): { chatId: number; fromChannel: boolean } {
   const chat = query.message?.chat;
   const fromChannel = chat?.type === "channel" || chat?.type === "supergroup" || chat?.type === "group";
@@ -1128,7 +1219,8 @@ export function readChoiceKeyboard(tag: string, code: string, flags = ""): Inlin
 /**
  * 📰 Read now, step 1: a short choice message (no fetching yet, so it is
  * instant). Step 2 is the 📖/🌐 tap. From a channel post the choice — and
- * then the reading copy — goes to the owner's private chat instead.
+ * then the reading copy — goes to the tapper's private chat instead.
+ * Returns false when Telegram refused (usually: they never pressed Start).
  */
 async function sendReadChoice(
   env: Env,
@@ -1138,12 +1230,13 @@ async function sendReadChoice(
   code: string,
   flags: string,
   logger: Logger
-): Promise<void> {
+): Promise<boolean> {
   const { chatId } = readTarget(query);
   const cached = await peekCachedReadNow(env, record.id);
-  await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId,
+  const sent = await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId,
     formatReadChoice(record, cached?.parts.length), logger,
     readChoiceKeyboard(tag, code, flags));
+  return !!sent.ok;
 }
 
 /** 📖 Read in Telegram: rich messages, classic fallback if rejected. */
@@ -1156,7 +1249,8 @@ async function sendReadNow(
   const { chatId: targetChatId } = readTarget(query);
   // Whole paper when an open full text exists (arXiv HTML / Europe PMC /
   // publisher TDM), abstract + links otherwise. Cached in KV after first tap.
-  const { parts } = await buildReadNow(env, record, logger);
+  const { parts: marked } = await buildReadNow(env, record, logger);
+  const parts = toRichParts(marked); // strip math markers, keep $TeX$
   let sent = 0;
   for (const part of parts) {
     const r = await sendTelegramRichMessage(env.TELEGRAM_BOT_TOKEN, targetChatId, part, logger);
@@ -1194,8 +1288,8 @@ async function sendReadHtml(
   logger: Logger
 ): Promise<void> {
   const { chatId: targetChatId } = readTarget(query);
-  const { parts, source } = await buildReadNow(env, record, logger);
-  const html = renderPaperHtml(record, parts);
+  const { parts, source, math } = await buildReadNow(env, record, logger);
+  const html = renderPaperHtml(record, parts, math || []);
   const sent = await sendTelegramDocument(
     env.TELEGRAM_BOT_TOKEN, targetChatId, htmlFilename(record), html,
     `🌐 <b>${escapeHtml(record.title)}</b>${source === "abstract" ? "\n<i>No open full text found — abstract and links inside.</i>" : ""}`,
@@ -1217,14 +1311,24 @@ async function handleCallbackQuery(
   const data = String(query.data || "");
 
   const settings = await loadSettings(env);
-  if (!isAuthorizedUser(env, userId, logger, settings.ownerId)) {
+  const role = roleOf(env, settings, userId);
+  if (!role) {
     // No answer, no state change: strangers can't tell the bot is alive.
     logger.debug(`ignored callback from user ${userId}`);
     return new Response("OK");
   }
-  logger.info(`callback_query from ${userId}: ${data}`);
+  logger.info(`callback_query from ${userId} (${role}): ${data}`);
 
   const parts = data.split("|");
+
+  // Allowed users may use paper buttons (f|) and their own /saved list (sv|)
+  // only. Settings, updates, backup and the review queue stay owner-only —
+  // silently, exactly as for strangers.
+  if (role === "allowed" && parts[0] !== "f" && parts[0] !== "sv" && parts[0] !== "noop") {
+    logger.debug(`ignored owner-only callback ${parts[0]} from allowed user ${userId}`);
+    return new Response("OK");
+  }
+  const migrateLegacy = role === "owner";
 
   if (parts[0] === "noop") {
     await answerCallbackQuery(env, query.id, "", logger);
@@ -1238,7 +1342,7 @@ async function handleCallbackQuery(
   if (parts[0] === "rv") return voteReviewCard(env, query, parts[1] === "1", Number(parts[2]), logger);
   if (parts[0] === "ru") return undoEdit(env, query, String(parts[1]), logger);
 
-  if (parts[0] === "sv") return handleSavedCallback(env, query, parts, logger);
+  if (parts[0] === "sv") return handleSavedCallback(env, query, parts, logger, migrateLegacy);
 
   if (parts[0] !== "f" || parts.length < 4) {
     await answerCallbackQuery(env, query.id, "Unknown action.", logger);
@@ -1270,14 +1374,14 @@ async function handleCallbackQuery(
   }
 
   if (action === "+") {
-    const saved = await isBookmarked(env, record.id);
+    const saved = await isBookmarked(env, record.id, userId, { migrateLegacy });
     await refreshPaperKeyboard(env, query, tag, code, { expanded: true, saved, voted }, logger);
     await answerCallbackQuery(env, query.id, "", logger);
     return new Response("OK");
   }
 
   if (action === "s") {
-    const result = await toggleBookmark(env, record);
+    const result = await toggleBookmark(env, record, userId, { migrateLegacy });
     await refreshPaperKeyboard(env, query, tag, code, { expanded: true, saved: result.saved, voted }, logger);
     await answerCallbackQuery(env, query.id,
       result.saved ? "⭐ Saved — /saved lists them"
@@ -1290,9 +1394,11 @@ async function handleCallbackQuery(
     // Step 1: the choice message. No fetching yet, so it appears instantly;
     // from a channel it lands in the owner's private chat.
     const { fromChannel } = readTarget(query);
+    const delivered = await sendReadChoice(env, query, record, tag, code, voted ? flags : "", logger);
     await answerCallbackQuery(env, query.id,
-      fromChannel ? "📰 Choose how to read it in your bot chat" : "", logger);
-    await sendReadChoice(env, query, record, tag, code, voted ? flags : "", logger);
+      !delivered && fromChannel
+        ? "Open the bot chat and press Start first, then tap 📰 again"
+        : fromChannel ? "📰 Choose how to read it in your bot chat" : "", logger);
     return new Response("OK");
   }
 
@@ -1316,12 +1422,14 @@ async function handleCallbackQuery(
   // action 1 / 0: a vote. "e" in flags = tapped while the ➕ menu was open,
   // so the menu (and its ⭐ state) stays as it was.
   const vote: "up" | "down" = action === "1" ? "up" : "down";
-  await recordFeedback(env, tag, code, vote, record);
+  // Logged only — a delivered-paper vote never edits the taxonomy (that is
+  // the owner-only /review flow), whoever tapped it.
+  await recordFeedback(env, tag, code, vote, record, userId);
   await answerCallbackQuery(env, query.id, vote === "up" ? "Logged 👍" : "Logged 👎", logger);
   const expanded = flags.includes("e");
   await refreshPaperKeyboard(env, query, tag, code, {
     expanded,
-    saved: expanded ? await isBookmarked(env, record.id) : undefined,
+    saved: expanded ? await isBookmarked(env, record.id, userId, { migrateLegacy }) : undefined,
     voted: vote,
   }, logger);
   logger.info(`feedback ${vote} | ${record.decision} ${record.score} | ${record.title.slice(0, 70)}`);
@@ -1419,25 +1527,26 @@ async function handleUpdateInner(
   const isPrivateChat = message.chat.type === "private";
   const settings = await loadSettings(env);
 
-  // /start (including the one-time claim link) is the only thing a non-owner can use.
+  // /start (including the one-time claim link) is the only thing a stranger can use.
   if (isPrivateChat && (text === "/start" || text.startsWith("/start ") || text.startsWith("/start@"))) {
     return handleStart(env, message, settings, logger);
   }
 
-  const authorized = isAuthorizedUser(env, userId, logger, settings.ownerId);
+  const role = roleOf(env, settings, userId);
+  const isOwnerRole = role === "owner";
 
-  if (!isPrivateChat || !authorized) {
+  if (!isPrivateChat || !role) {
     logger.debug(`ignored message from user ${userId} (private=${isPrivateChat})`);
     return new Response("OK");
   }
   logger.info(
     `Received ${message.document ? "document" : "message"} from ${userId}: ${
-      settings.awaiting === "cloudflare_token" || settings.awaiting === "github_token" ? "[token]" : redactSecrets(text || message.document?.file_name || "")
+      isOwnerRole && (settings.awaiting === "cloudflare_token" || settings.awaiting === "github_token") ? "[token]" : redactSecrets(text || message.document?.file_name || "")
     }`
   );
 
   // A pasted Cloudflare key (asked for by Settings → Updates).
-  if (text && !text.startsWith("/") && settings.awaiting === "cloudflare_token") {
+  if (isOwnerRole && text && !text.startsWith("/") && settings.awaiting === "cloudflare_token") {
     await handleCloudflareTokenMessage(env, message, logger);
     // First-run flow: once the key is connected, carry on to the summary.
     if (settings.onboarded === false && (await loadCfConnection(env))) {
@@ -1449,12 +1558,19 @@ async function handleUpdateInner(
 
   // A pasted GitHub token (asked for by "Update now"). Handled even if the bot was not
   // waiting for one, so a token never sits in the chat.
-  if (text && !text.startsWith("/") && (settings.awaiting === "github_token" || looksLikeGitHubToken(text))) {
+  if (isOwnerRole && text && !text.startsWith("/") && (settings.awaiting === "github_token" || looksLikeGitHubToken(text))) {
     await handleTokenMessage(env, message, logger);
     return new Response("OK");
   }
 
-  if (text === "/update" || text.startsWith("/update@")) {
+  // A typed user ID answers Settings → 👥 Allowed users → Add. Owner only:
+  // an allowed user typing numbers never consumes the owner's prompt.
+  if (isOwnerRole && settings.awaiting === "allowed_user" && text && !text.startsWith("/")) {
+    await handleAllowedUserText(env, chatId, text, settings, logger);
+    return new Response("OK");
+  }
+
+  if (isOwnerRole && (text === "/update" || text.startsWith("/update@"))) {
     await showUpdateCheck(env, chatId, logger);
     return new Response("OK");
   }
@@ -1462,7 +1578,9 @@ async function handleUpdateInner(
     const runs = await loadRunStats(env);
     if (runs.length === 0) {
       await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId,
-        "No run statistics yet \u2014 they start with the next finished scan (/scan to run one now).", logger);
+        isOwnerRole
+          ? "No run statistics yet \u2014 they start with the next finished scan (/scan to run one now)."
+          : "No run statistics yet \u2014 they start with the next finished scan.", logger);
       return new Response("OK");
     }
     const sum = summarizeRuns(runs);
@@ -1488,12 +1606,27 @@ async function handleUpdateInner(
     return new Response("OK");
   }
   if (text === "/saved" || text.startsWith("/saved@")) {
-    const bookmarks = await getBookmarks(env);
+    const bookmarks = await getBookmarks(env, userId, { migrateLegacy: isOwnerRole });
     await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, formatSavedList(bookmarks), logger, savedKeyboard(bookmarks));
     return new Response("OK");
   }
   if (text === "/version" || text.startsWith("/version@")) {
     await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, versionText(env), logger);
+    return new Response("OK");
+  }
+
+  // Allowed users: /recent and /help below are theirs; everything past this
+  // point (settings, topics, scan, review, backup, files, typed answers to
+  // the owner's prompts) is owner-only and changes nothing for them.
+  const allowedCommand =
+    text === "/recent" || text.startsWith("/recent ") || text.startsWith("/recent@") ||
+    text === "/help" || text.startsWith("/help@");
+  if (role === "allowed" && !allowedCommand) {
+    if (text.startsWith("/") || message.document) {
+      await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId,
+        "\u{1F512} That one's owner-only. You can use the paper buttons, /saved, /recent, /stats, /version and /help.",
+        logger);
+    }
     return new Response("OK");
   }
 
@@ -1504,6 +1637,7 @@ async function handleUpdateInner(
   }
 
   if (text === "/settings" || text.startsWith("/settings@")) {
+    if (settings.awaiting === "allowed_user") await updateSettings(env, { awaiting: undefined });
     if (settings.onboarded === false) await sendNextOnboardingScreen(env, chatId, settings, logger);
     else await showSettingsMenu(env, chatId, settings, logger);
     return new Response("OK");
@@ -1678,7 +1812,9 @@ async function handleUpdateInner(
 
     for (const paper of papersToSend) {
       try {
-        const result = await sendPaperToChats(env, paper, logger);
+        // Allowed users get the re-posts in their own chat, never the channel.
+        const result = await sendPaperToChats(env, paper, logger,
+          role === "allowed" ? { chatId: userId, kind: "chat" as const } : undefined);
         if (result.sent > 0) {
           sentCount++;
           reposted.push(paper);
@@ -1902,9 +2038,21 @@ async function handleUpdateInner(
   }
 
   if (text === "/help" || text.startsWith("/help@")) {
+    if (role === "allowed") {
+      await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId,
+        "\u{1F916} <b>Paperboy</b>\n\n" +
+        "The owner added you as an allowed user. Under any paper you can tap 👍 👎, and ➕ for ⭐ Bookmark (your own list) and 📰 Read now (the whole paper, when an open full text exists).\n\n" +
+        "/saved - ⭐ papers you bookmarked.\n" +
+        "/recent [n] - Re-send papers from the last run to this chat (default 5, max 10).\n" +
+        "/stats - Venue histogram and totals for the last 30 runs.\n" +
+        "/version - Show the running version.\n" +
+        "/help - Show this message.",
+        logger);
+      return new Response("OK");
+    }
     const helpMsg = "\u{1F916} <b>Paperboy Commands</b>\n\n" +
       "/scan - Scan now: query the sources and deliver new papers.\n" +
-      "/settings - Topics, where papers go (this chat or a channel), schedule, papers per delivery, updates.\n" +
+      "/settings - Topics, where papers go (this chat or a channel), schedule, papers per delivery, allowed users, updates.\n" +
       "/review [list] - Borderline papers (score 3.0-5.0) that were not sent; 👍 publishes.\n" +
       "/report [days] - Run history: fetched -> relevant -> sent (default 14 days).\n" +
       "/feedback - Tally of the 👍/👎 buttons under delivered papers.\n" +
@@ -1972,14 +2120,16 @@ export async function handleTelegramUpdate(
     const fromId = update?.message?.from?.id ?? update?.callback_query?.from?.id;
     let operator = false;
     try {
-      operator = isAuthorizedUser(env, fromId, logger, (await loadSettings(env)).ownerId);
+      operator = roleOf(env, await loadSettings(env), fromId) !== null;
     } catch {
       operator = false;
     }
-    if (chatId && operator) {
+    const chatType = update?.message?.chat?.type ?? update?.callback_query?.message?.chat?.type;
+    const errorChatId = chatType === "private" ? chatId : fromId;
+    if (errorChatId && operator) {
       await sendTelegramMessage(
         env.TELEGRAM_BOT_TOKEN,
-        chatId,
+        errorChatId,
         `\u26A0\uFE0F That command failed: ${escapeHtml(String(e))}\n<i>Nothing was changed.</i>`,
         logger
       );

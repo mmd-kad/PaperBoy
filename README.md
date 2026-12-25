@@ -51,8 +51,11 @@ You need a **Telegram** account and a free **Cloudflare** account. No terminal, 
 
    Then tap **Run first scan**. Change any of it later with `/settings`.
 
-**Only you.** The bot answers only its owner (your Telegram ID, or whoever opened the claim
-link): messages, commands and buttons from other people are ignored without a reply.
+**Only you — plus people you allow.** The bot answers its owner (your Telegram ID, or
+whoever opened the claim link) with full control. In `/settings` → **👥 Allowed users**
+you can add up to 10 people who may use the paper buttons and a few read commands
+(see [Who can operate the bot](#who-can-operate-the-bot)); messages, commands and
+buttons from everyone else are ignored without a reply.
 
 **Updates, always with your permission.** When a new version is out, the bot tells you
 what's new and asks: **Update now** or **Later**. Nothing changes until you tap. Before
@@ -349,13 +352,15 @@ into every run, and the rest rotate, so every term is searched at least every fe
 
 ## Telegram commands
 
-Private chat only, and only for the bot's owner (plus any IDs in the optional
-`AUTHORIZED_USER_IDS`). Commands sent to a channel are ignored.
+Private chat only. The owner (plus any IDs in the optional `AUTHORIZED_USER_IDS`) can
+use every command; allowed users (added in `/settings` → **👥 Allowed users**, at most
+10) can use `/saved`, `/recent`, `/stats`, `/version` and `/help`. Commands sent to a
+channel are ignored.
 
 | Command | What it does |
 |---|---|
 | `/start` | Claim link target on first run; afterwards shows the current settings. |
-| `/settings` | Topics, where papers go (this chat / a channel), schedule, papers per delivery, updates. |
+| `/settings` | Topics, where papers go (this chat / a channel), schedule, papers per delivery, allowed users, updates. Owner only. |
 | `/scan` | Run the whole pipeline now and deliver new papers. 120 s cooldown. |
 | `/review [n]` | Swipeable cards for papers scored `review` (not delivered), shown in the delivery format. |
 | `/review list` | The same queue as a plain text list. |
@@ -369,7 +374,7 @@ Private chat only, and only for the bot's owner (plus any IDs in the optional
 | `/reset` | Restore the active field's preset list (asks for `/reset confirm`). |
 | `/recent [n]` | Re-send the last run's papers (default 5, max 10). Ignores the dedupe ledger. |
 | `/stats` | Venue histogram picture and totals (checked → matched → delivered) for the last 30 runs. |
-| `/saved` | ⭐ Bookmarked papers (newest first), with a clear-all button. Save via ➕ → ☆ Bookmark under a paper. |
+| `/saved` | ⭐ Your bookmarked papers (newest first, per person), with a clear-all button. Save via ➕ → ☆ Bookmark under a paper. |
 | `/status` | Time of the last run, papers found per source, errors, and how many papers are tracked. |
 | `/update` | Check for a new version; **Update now** installs it after sending you a backup (see [Updating](#updating)). |
 | `/version` | Show the running version. |
@@ -396,13 +401,19 @@ and **📰 Read now** first asks how you want that single paper: **📖 Read in 
 (the **whole paper** as readable rich messages — table of contents, sections, figures
 including SVG vector figures, tables, equations, references; a long paper is split
 across a few messages) or **🌐 HTML file** (the same whole paper as one standalone
-`.html` document with a clickable table of contents, to keep and open in a browser).
+`.html` document with a clickable table of contents and equations rendered as real
+MathML by the browser, to keep and open in a browser).
 Both work whenever an open full text exists (arXiv HTML version, Europe PMC open
 access, publisher open copy); paywalled papers fall back to the abstract with all
 links (plus an open-access PDF link when known). The choice message and the reading
-copy go to your private chat when tapped in a channel, so the channel stays clean,
-and the fetched paper is cached, so either choice is instant the second time.
-➖ collapses the row again.
+copy go to the tapper's private chat when tapped in a channel, so the channel stays
+clean, and the fetched paper is cached, so either choice is instant the second time.
+➖ collapses the row again. **Buttons work for the owner and allowed users only**:
+channel subscribers can see 👍 👎 ➕ under a paper, but only taps from the owner or
+someone the owner added (👥 Allowed users) do anything — anyone else tapping gets no
+reply and changes nothing (no vote, no bookmark, no reading copy). Bookmarks and the
+⭐ state are per person: the label on a shared post shows the last tapper's state,
+and the toast always tells you the truth about your own list.
 
 **On review cards** — `👍 Publish` / `👎 Keep out`, plus `◀ / ▶` navigation:
 - 👍 publishes the paper (to your chat or channel) and adds one taxonomy phrase (`↩ Undo` reverts it).
@@ -579,13 +590,32 @@ and `/webhook` agree without storing anything, and it changes when you rotate th
 
 ### Who can operate the bot
 
-The owner — `OWNER_ID` if set, otherwise whoever claimed the bot on `/setup` — plus anyone in
-`AUTHORIZED_USER_IDS`. When `OWNER_ID` is set it wins over a claimed owner stored in KV, so the
-lock survives a storage reset. The check covers messages, commands and button presses and
-**fails closed**: with no owner and no IDs, every command is ignored. Other people get **no
-reply at all** (no "not authorised", no button answer), group chats are ignored, and the only
-thing a stranger can do with an unowned bot is redeem a valid claim link. Deployments that predate `/setup` and set `AUTHORIZED_USER_IDS` keep working and
-count as already owned, so no claim code is shown.
+Two roles:
+
+- **Owner** (full control) — `OWNER_ID` if set, otherwise whoever claimed the bot on
+  `/setup`, plus anyone in `AUTHORIZED_USER_IDS`. When `OWNER_ID` is set it wins over a
+  claimed owner stored in KV, so the lock survives a storage reset.
+- **Allowed users** (limited) — up to **10** people the owner adds in `/settings` →
+  **👥 Allowed users**, by numeric Telegram ID (they can get theirs from @userinfobot;
+  afterwards they should open the bot and press Start once, so reading copies can reach
+  them). They can tap 👍 👎 ➕ ⭐ 📰 under papers — in the channel too — and use `/saved`
+  (their own bookmark list), `/recent` (re-posts go to their chat, never the channel),
+  `/stats`, `/version` and `/help`. They **cannot** change topics or settings, run
+  `/scan`, update, back up/restore, use `/review`, or add/remove people; their votes are
+  logged like the owner's but never edit the taxonomy. Removing someone in the same
+  screen cuts them off immediately (their saved list stays in KV, unreachable, in case
+  you re-add them).
+
+The cap of 10 is deliberate: each tap or command is only a handful of Worker requests
+and KV operations, so 11 people using the bot heavily is still far under the free
+plan's 100,000 requests/day — the limit mainly prevents abuse and runaway sharing.
+
+The check covers messages, commands and button presses and **fails closed**: with no
+owner and no IDs, every command is ignored. Strangers get **no reply at all** (no "not
+authorised", no button answer), group chats are ignored, and the only thing a stranger
+can do with an unowned bot is redeem a valid claim link. Deployments that predate
+`/setup` and set `AUTHORIZED_USER_IDS` keep working and count as already owned, so no
+claim code is shown.
 
 ---
 
@@ -767,7 +797,8 @@ persisted in `PAPER_KV`:
 | `sent:<paperId>` | Dedupe ledger (DOI / arXiv id / title hash) | 30 days |
 | `last_run` | Last run summary + the accepted papers (for `/recent`) | — |
 | `config:topics` | The live taxonomy | — |
-| `config:settings` | Owner, topics field, delivery mode and channel, schedule, papers per delivery, update method | — |
+| `config:settings` | Owner, allowed users (≤10), topics field, delivery mode and channel, schedule, papers per delivery, update method | — |
+| `bookmarks:<userId>` | ⭐ Saved papers, one list per person (the pre-1.6.5 `bookmarks:list` is adopted as the owner's on first use) | — |
 | `setup:claim` | The one-time claim code (until redeemed) | 1 hour |
 | `setup:origin`, `setup:webhook` | The Worker's address and a marker so `/setup` skips redundant Telegram calls | — |
 | `schedule:last_local_date` | The last delivery slot that ran (local date, or `date@HH` when twice a day) | 9 days |
@@ -859,7 +890,7 @@ The Worker is written to live inside the free tier:
 | `/fetch` always `401` | `RUN_TOKEN` unset or < 16 chars | Optional: set a longer `RUN_TOKEN` to enable it |
 | `/update` says it updated, but the version doesn't change | GitHub method: Worker not linked to the GitHub copy, or the build failed | Cloudflare → your Worker → *Deployments*; or switch to the Cloudflare-key method |
 | Bot went back to an older version | A push or "Retry deployment" in a linked GitHub copy redeployed old code | Tap Update now again (Cloudflare key) |
-| Strangers say the bot doesn't answer them | By design: it only answers its owner | — |
+| Strangers say the bot doesn't answer them | By design: it only answers its owner and allowed users | Add them in `/settings` → 👥 Allowed users |
 | A paper with my keyword wasn't sent | Keyword not under `[include.keywords]`, or an exclusion matched | `/export` and check the file; `/review` shows near misses |
 | Menu shows stale commands | Telegram stores the menu server-side | `POST /setup-commands` after changing the list |
 | `/scan` returns no report | HTTP invocation killed mid-run | It is budgeted now; check `/status` for what completed |
@@ -887,8 +918,9 @@ The Worker is written to live inside the free tier:
   (dashboard → Storage → KV) and open `/setup` again.
 - **Channel posts need admin rights.** The bot can only post where it is an admin with
   *Post messages*.
-- **Single operator by design.** Cooldowns and the allowlist assume one or two users; there is
-  no multi-tenant state.
+- **One owner, a few allowed users.** Settings, topics and the schedule are shared and
+  owner-controlled; only bookmarks are per person. There is no multi-tenant state beyond
+  that, and allowed users are capped at 10 to stay free-plan friendly.
 
 ---
 

@@ -3,9 +3,13 @@
 // Rendered from the rich-Markdown parts buildReadNow already produced (and
 // cached in KV), so both choices share one fetch and one cache — no second
 // copy stored. No external CSS/JS; only figure images are hotlinked.
+// Equations arrive as ⟦math:N⟧$TeX$⟦/math⟧ markers plus a MathEntry list:
+// the original MathML is embedded so the browser renders real equations
+// natively; TeX text is only the fallback when no MathML was available.
 
 import { escapeHtml } from "../utils/helpers";
 import { RichPaper } from "./digest";
+import type { MathEntry } from "./fulltext";
 
 function safeUrl(url: string): string {
   const decoded = url.replace(/%20/g, " ").replace(/%28/g, "(").replace(/%29/g, ")");
@@ -26,21 +30,30 @@ export function htmlFilename(paper: RichPaper): string {
 
 /** Inline rich Markdown -> HTML. Input is our own generated Markdown, but
  *  paper text inside it is untrusted, so everything is escaped by default. */
-export function inlineHtml(md: string): string {
+/** One equation as HTML: native MathML when we have it, styled TeX otherwise. */
+function mathHtml(entry: MathEntry | undefined, tex: string): string {
+  if (entry?.mathml) return entry.mathml;
+  const clean = (entry?.tex || tex).replace(/^\$+|\$+$/g, "").trim();
+  return clean ? `<span class="math">${escapeHtml(clean)}</span>` : "";
+}
+
+export function inlineHtml(md: string, math: MathEntry[] = []): string {
   let out = "";
   let i = 0;
   const plain = (s: string) => escapeHtml(s.replace(/\\(.)/g, "$1"));
   while (i < md.length) {
     const rest = md.slice(i);
     let m: RegExpMatchArray | null;
-    if ((m = rest.match(/^!\[([^\]]*)\]\(([^)\s]+)\)/))) {
+    if ((m = rest.match(/^⟦math:(\d+)⟧\s*(\$\$?[\s\S]*?\$\$?)\s*⟦\/math⟧/))) {
+      out += mathHtml(math[Number(m[1])], m[2]);
+    } else if ((m = rest.match(/^!\[([^\]]*)\]\(([^)\s]+)\)/))) {
       out += `<img src="${safeUrl(m[2])}" alt="${escapeHtml(m[1])}" loading="lazy">`;
     } else if ((m = rest.match(/^\[([^\]]+)\]\(([^)\s]+)\)/))) {
-      out += `<a href="${safeUrl(m[2])}">${inlineHtml(m[1])}</a>`;
+      out += `<a href="${safeUrl(m[2])}">${inlineHtml(m[1], math)}</a>`;
     } else if ((m = rest.match(/^\*\*([^*]+)\*\*/))) {
-      out += `<strong>${inlineHtml(m[1])}</strong>`;
+      out += `<strong>${inlineHtml(m[1], math)}</strong>`;
     } else if ((m = rest.match(/^\*([^*]+)\*/))) {
-      out += `<em>${inlineHtml(m[1])}</em>`;
+      out += `<em>${inlineHtml(m[1], math)}</em>`;
     } else if ((m = rest.match(/^`([^`]+)`/))) {
       out += `<code>${escapeHtml(m[1])}</code>`;
     } else if ((m = rest.match(/^\$\$([^$]+)\$\$/)) || (m = rest.match(/^\$([^$\n]+)\$/))) {
@@ -49,7 +62,7 @@ export function inlineHtml(md: string): string {
       out += escapeHtml(m[1]);
     } else {
       // Plain run up to the next markup character.
-      const next = rest.slice(1).search(/[!\[*`$\\]/);
+      const next = rest.slice(1).search(/[!\[*`$\\⟦]/);
       const take = next === -1 ? rest.length : next + 1;
       out += plain(rest.slice(0, take));
       i += take;
@@ -69,7 +82,7 @@ figcaption,.caption{font-size:.9rem;color:#555;margin-top:.5rem;text-align:left}
 .table-wrap{overflow-x:auto}table{border-collapse:collapse;font-size:.92rem;margin:1rem 0}
 th,td{border:1px solid #bbb;padding:.35rem .6rem;text-align:left}
 code{font-family:ui-monospace,monospace;font-size:.9em}pre{overflow-x:auto;background:#f0f0ea;padding:1rem}
-.math{font-family:'Times New Roman',serif;font-style:italic}.math-block{text-align:center;margin:1rem 0;overflow-x:auto}
+.math{font-family:'Times New Roman',serif;font-style:italic}math{font-size:1.02em}.math-block{text-align:center;margin:1.1rem 0;overflow-x:auto;padding:.2rem 0}.math-block math{font-size:1.12em}
 nav.toc{background:#f4f4ee;border:1px solid #ddd;border-radius:.5rem;padding:.5rem 1.5rem;margin:1.5rem 0}
 blockquote{border-left:3px solid #ccc;margin-left:0;padding-left:1rem;color:#444}
 footer{margin-top:3rem;font-size:.85rem;color:#777;border-top:1px solid #ddd;padding-top:1rem}
@@ -83,7 +96,7 @@ figcaption,.caption{color:#aaa}blockquote{color:#bbb;border-color:#444}footer{co
  * messages from buildReadNow (header, Contents, sections…); continued-part
  * headings are dropped and the Contents list becomes anchor links.
  */
-export function renderPaperHtml(paper: RichPaper, parts: string[]): string {
+export function renderPaperHtml(paper: RichPaper, parts: string[], math: MathEntry[] = []): string {
   const blocks: string[] = [];
   for (const part of parts) {
     for (const block of part.split(/\n\n+/)) {
@@ -116,9 +129,9 @@ export function renderPaperHtml(paper: RichPaper, parts: string[]): string {
       const text = heading[2].replace(/\s+/g, " ").trim();
       inToc = level === 2 && /^Contents$/i.test(text);
       if (level === 1) {
-        out.push(`<h1>${inlineHtml(text.replace(/^📰\s*/, ""))}</h1>`);
+        out.push(`<h1>${inlineHtml(text.replace(/^📰\s*/, ""), math)}</h1>`);
       } else {
-        out.push(`<h${level} id="${anchors.get(slugify(text)) || slugify(text)}">${inlineHtml(text)}</h${level}>`);
+        out.push(`<h${level} id="${anchors.get(slugify(text)) || slugify(text)}">${inlineHtml(text, math)}</h${level}>`);
       }
       continue;
     }
@@ -127,8 +140,12 @@ export function renderPaperHtml(paper: RichPaper, parts: string[]): string {
       out.push(`<pre>${escapeHtml(b.replace(/^```\n?/, "").replace(/\n?```$/, ""))}</pre>`);
       inToc = false; continue;
     }
-    if (/^\$\$[\s\S]+\$\$$/.test(b)) {
-      out.push(`<div class="math-block"><span class="math">${escapeHtml(b.slice(2, -2).trim())}</span></div>`);
+    const displayMath = b.match(/^⟦math:(\d+)⟧\s*(\$\$[\s\S]*\$\$)\s*⟦\/math⟧$/);
+    if (displayMath || /^\$\$[\s\S]+\$\$$/.test(b)) {
+      const inner = displayMath
+        ? mathHtml(math[Number(displayMath[1])], displayMath[2])
+        : `<span class="math">${escapeHtml(b.slice(2, -2).trim())}</span>`;
+      out.push(`<div class="math-block">${inner}</div>`);
       inToc = false; continue;
     }
     const image = b.match(/^!\[([^\]]*)\]\(([^)\s]+)\)$/);
@@ -137,7 +154,7 @@ export function renderPaperHtml(paper: RichPaper, parts: string[]): string {
       let caption = "";
       const next = blocks[i + 1] || "";
       if (/^\*[^*][\s\S]*\*$/.test(next) && !next.startsWith("**")) {
-        caption = `<figcaption>${inlineHtml(next.slice(1, -1))}</figcaption>`;
+        caption = `<figcaption>${inlineHtml(next.slice(1, -1), math)}</figcaption>`;
         i++;
       }
       out.push(`<figure><img src="${safeUrl(image[2])}" alt="${escapeHtml(image[1])}" loading="lazy">${caption}</figure>`);
@@ -146,9 +163,9 @@ export function renderPaperHtml(paper: RichPaper, parts: string[]): string {
     const lines = b.split("\n");
     if (lines.length >= 2 && lines[0].startsWith("|") && /^\|[\s:|-]+\|$/.test(lines[1])) {
       const cells = (line: string) => line.replace(/^\||\|$/g, "").split("|").map(c => c.trim());
-      const head = cells(lines[0]).map(c => `<th>${inlineHtml(c)}</th>`).join("");
+      const head = cells(lines[0]).map(c => `<th>${inlineHtml(c, math)}</th>`).join("");
       const rows = lines.slice(2).filter(l => l.startsWith("|"))
-        .map(l => `<tr>${cells(l).map(c => `<td>${inlineHtml(c)}</td>`).join("")}</tr>`).join("");
+        .map(l => `<tr>${cells(l).map(c => `<td>${inlineHtml(c, math)}</td>`).join("")}</tr>`).join("");
       out.push(`<div class="table-wrap"><table><thead><tr>${head}</tr></thead><tbody>${rows}</tbody></table></div>`);
       inToc = false; continue;
     }
@@ -159,8 +176,8 @@ export function renderPaperHtml(paper: RichPaper, parts: string[]): string {
         const text = l.replace(/^\s*(-|\d+\.)\s+/, "");
         const anchor = inToc ? anchors.get(slugify(text)) : undefined;
         const inner = anchor
-          ? `<a href="#${anchor}">${inlineHtml(text)}</a>`
-          : inlineHtml(text);
+          ? `<a href="#${anchor}">${inlineHtml(text, math)}</a>`
+          : inlineHtml(text, math);
         return `<li${indent ? ` style="margin-left:${indent * 1.2}rem"` : ""}>${inner}</li>`;
       }).join("");
       const list = `<${ordered ? "ol" : "ul"}>${items}</${ordered ? "ol" : "ul"}>`;
@@ -168,11 +185,11 @@ export function renderPaperHtml(paper: RichPaper, parts: string[]): string {
       inToc = false; continue;
     }
     if (lines.every(l => l.startsWith("> "))) {
-      out.push(`<blockquote>${inlineHtml(lines.map(l => l.slice(2)).join(" "))}</blockquote>`);
+      out.push(`<blockquote>${inlineHtml(lines.map(l => l.slice(2)).join(" "), math)}</blockquote>`);
       inToc = false; continue;
     }
     inToc = false;
-    out.push(`<p>${inlineHtml(b.replace(/\n/g, " "))}</p>`);
+    out.push(`<p>${inlineHtml(b.replace(/\n/g, " "), math)}</p>`);
   }
 
   const title = paper.title.replace(/\s+/g, " ").trim() || "Paper";

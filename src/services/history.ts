@@ -89,6 +89,8 @@ export function feedbackRecordForPaper(paper: any): FeedbackRecord {
 
 export interface FeedbackVote {
   vote: "up" | "down";
+  /** Who tapped (owner or an allowed user). Absent on pre-1.6.5 votes. */
+  userId?: number;
   code: string;
   title: string;
   score: number;
@@ -224,12 +226,14 @@ export async function recordFeedback(
   tag: string,
   code: string,
   vote: "up" | "down",
-  record: FeedbackRecord
+  record: FeedbackRecord,
+  userId?: number
 ): Promise<FeedbackSummary> {
   const at = new Date().toISOString();
 
   const voteRecord: FeedbackVote = {
     vote,
+    userId,
     code,
     title: record.title,
     score: record.score,
@@ -270,10 +274,17 @@ export interface Bookmark {
   savedAt: string;
 }
 
-/** Bookmarks, newest first. No TTL: they stay until the owner removes them. */
-export async function getBookmarks(env: any): Promise<Bookmark[]> {
-  const raw = await env.PAPER_KV.get(BOOKMARKS_KEY);
-  if (!raw) return [];
+export interface BookmarkOptions {
+  /** Owner only: adopt the pre-1.6.5 shared list (bookmarks:list) as theirs. */
+  migrateLegacy?: boolean;
+}
+
+export function bookmarksKey(userId?: number): string {
+  return typeof userId === "number" ? `bookmarks:${userId}` : BOOKMARKS_KEY;
+}
+
+function parseBookmarks(raw: string | null): Bookmark[] | null {
+  if (!raw) return null;
   try {
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed.filter(b => b && b.id && b.title) : [];
@@ -282,27 +293,54 @@ export async function getBookmarks(env: any): Promise<Bookmark[]> {
   }
 }
 
-async function saveBookmarks(env: any, bookmarks: Bookmark[]): Promise<void> {
-  await env.PAPER_KV.put(BOOKMARKS_KEY, JSON.stringify(bookmarks.slice(0, BOOKMARKS_CAP)));
+/**
+ * Bookmarks, newest first, per user (bookmarks:<userId>). No TTL: they stay
+ * until that user removes them. The owner's pre-1.6.5 list lived under the
+ * shared bookmarks:list key; on the owner's first access it is moved to
+ * their per-user key (migrateLegacy), so nothing they saved is lost.
+ * Called without a userId it reads the legacy key (older callers/tests).
+ */
+export async function getBookmarks(env: any, userId?: number, opts: BookmarkOptions = {}): Promise<Bookmark[]> {
+  const key = bookmarksKey(userId);
+  const own = parseBookmarks(await env.PAPER_KV.get(key));
+  if (own !== null) return own;
+  if (typeof userId === "number" && opts.migrateLegacy) {
+    const legacy = parseBookmarks(await env.PAPER_KV.get(BOOKMARKS_KEY));
+    if (legacy !== null) {
+      await env.PAPER_KV.put(key, JSON.stringify(legacy.slice(0, BOOKMARKS_CAP)));
+      await env.PAPER_KV.delete(BOOKMARKS_KEY);
+      return legacy;
+    }
+  }
+  return [];
 }
 
-export async function isBookmarked(env: any, paperId: string): Promise<boolean> {
-  return (await getBookmarks(env)).some(b => b.id === paperId);
+async function saveBookmarks(env: any, bookmarks: Bookmark[], userId?: number): Promise<void> {
+  await env.PAPER_KV.put(bookmarksKey(userId), JSON.stringify(bookmarks.slice(0, BOOKMARKS_CAP)));
+}
+
+export async function isBookmarked(
+  env: any, paperId: string, userId?: number, opts: BookmarkOptions = {}
+): Promise<boolean> {
+  return (await getBookmarks(env, userId, opts)).some(b => b.id === paperId);
 }
 
 /**
- * ⭐ toggle. Returns the new state; `full` means the cap was hit and nothing
- * was saved (the owner clears space via /saved rather than losing the oldest).
+ * ⭐ toggle in the tapper's own list. Returns the new state; `full` means
+ * the cap was hit and nothing was saved (they clear space via /saved rather
+ * than losing the oldest).
  */
 export async function toggleBookmark(
   env: any,
-  record: FeedbackRecord
+  record: FeedbackRecord,
+  userId?: number,
+  opts: BookmarkOptions = {}
 ): Promise<{ saved: boolean; full?: boolean; count: number }> {
-  const bookmarks = await getBookmarks(env);
+  const bookmarks = await getBookmarks(env, userId, opts);
   const existing = bookmarks.findIndex(b => b.id === record.id);
   if (existing >= 0) {
     bookmarks.splice(existing, 1);
-    await saveBookmarks(env, bookmarks);
+    await saveBookmarks(env, bookmarks, userId);
     return { saved: false, count: bookmarks.length };
   }
   if (bookmarks.length >= BOOKMARKS_CAP) {
@@ -319,12 +357,14 @@ export async function toggleBookmark(
     arxivId: record.arxivId,
     savedAt: new Date().toISOString(),
   });
-  await saveBookmarks(env, bookmarks);
+  await saveBookmarks(env, bookmarks, userId);
   return { saved: true, count: bookmarks.length };
 }
 
-export async function clearBookmarks(env: any): Promise<number> {
-  const count = (await getBookmarks(env)).length;
-  await env.PAPER_KV.delete(BOOKMARKS_KEY);
+export async function clearBookmarks(env: any, userId?: number, opts: BookmarkOptions = {}): Promise<number> {
+  const count = (await getBookmarks(env, userId, opts)).length;
+  await env.PAPER_KV.delete(bookmarksKey(userId));
+  // Owner clearing also drops any not-yet-migrated legacy list.
+  if (typeof userId === "number" && opts.migrateLegacy) await env.PAPER_KV.delete(BOOKMARKS_KEY);
   return count;
 }

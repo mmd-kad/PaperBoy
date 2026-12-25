@@ -226,14 +226,14 @@ describe("➕ menu callbacks", () => {
 
     tg = [];
     await handleTelegramUpdate(env, cb(`f|s|${tag}|${code}`), logger, noScan);
-    expect((await getBookmarks(env)).map(b => b.id)).toEqual(["doi:10.1/x"]);
+    expect((await getBookmarks(env, 42)).map(b => b.id)).toEqual(["doi:10.1/x"]);
     edit = tg.find(c => c.method === "editMessageReplyMarkup")!;
     expect(edit.body.reply_markup.inline_keyboard[1][0].text).toBe("⭐ Saved");
     expect(tg.find(c => c.method === "answerCallbackQuery")!.body.text).toContain("Saved");
 
     tg = [];
     await handleTelegramUpdate(env, cb(`f|s|${tag}|${code}`), logger, noScan);
-    expect(await getBookmarks(env)).toEqual([]);
+    expect(await getBookmarks(env, 42)).toEqual([]);
     expect(tg.find(c => c.method === "answerCallbackQuery")!.body.text).toContain("Removed");
 
     tg = [];
@@ -294,7 +294,7 @@ describe("➕ menu callbacks", () => {
     const env = await owner();
     const { tag, code, paper } = await seedRecord(env);
     await env.PAPER_KV.put(`fulltext:${paper.id}`,
-      JSON.stringify({ parts: ["a", "b", "c"], source: "arxiv-html" }));
+      JSON.stringify({ parts: ["a", "b", "c"], source: "arxiv-html", v: 2, math: [] }));
     await handleTelegramUpdate(env, cb(`f|r|${tag}|${code}`), logger, noScan);
     expect(String(tg.find(c => c.method === "sendMessage")!.body.text))
       .toContain("Already fetched — 3 messages in Telegram.");
@@ -323,7 +323,7 @@ describe("➕ menu callbacks", () => {
     expect(tg.find(c => c.method === "sendRichMessage")!.body.rich_message.markdown)
       .toContain("No abstract available");
     await handleTelegramUpdate(env, cb(`f|s|${tag}|${code}`), logger, noScan);
-    expect((await getBookmarks(env))[0]).toMatchObject({ id: "old-1", title: "Old Paper" });
+    expect((await getBookmarks(env, 42))[0]).toMatchObject({ id: "old-1", title: "Old Paper" });
   });
 
   it("voting keeps ➕; voting with the menu open keeps it open", async () => {
@@ -347,7 +347,38 @@ describe("➕ menu callbacks", () => {
     await handleTelegramUpdate(env, cb(`f|t|${tag}|${code}`, { from: 999, chatId: 999 }), logger, noScan);
     await handleTelegramUpdate(env, cb(`f|h|${tag}|${code}`, { from: 999, chatId: 999 }), logger, noScan);
     expect(tg).toHaveLength(0);
-    expect(await getBookmarks(env)).toEqual([]);
+    expect(await getBookmarks(env, 42)).toEqual([]);
+  });
+
+  it("channel subscribers: every button is owner-only, strangers get silence", async () => {
+    const env = await owner();
+    const { tag, code } = await seedRecord(env);
+    // Owner saves one first, so a stranger clear-all would be visible.
+    await handleTelegramUpdate(env, cb(`f|s|${tag}|${code}`), logger, noScan);
+    expect(await getBookmarks(env, 42)).toHaveLength(1);
+    tg = [];
+    const kvBefore = new Map(env.PAPER_KV.store);
+    const channel = { from: 999, chatId: -100123, chatType: "channel" };
+    const taps = [
+      // Paper post buttons: 👍 👎 ➕ ➖ ⭐ 📰 and the read choice 📖 🌐
+      `f|1|${tag}|${code}`, `f|0|${tag}|${code}`, `f|+|${tag}|${code}`,
+      `f|-|${tag}|${code}`, `f|s|${tag}|${code}`, `f|r|${tag}|${code}`,
+      `f|t|${tag}|${code}`, `f|h|${tag}|${code}`,
+      // Every other button family the bot sends
+      "sv|clear", "sv|clear2", "sv|cancel",
+      "s|m|menu", "s|d|channel", "s|scan", "s|pr|daily",
+      "u|go", "u|gonb", "u|undo", "u|check", "u|disconnect",
+      "b|ok", "b|send", "b|menu",
+      "rc|1", "rv|1|0", "rv|0|0", "ru|abc", "noop",
+    ];
+    for (const data of taps) {
+      await handleTelegramUpdate(env, cb(data, channel), logger, noScan);
+    }
+    // Zero Telegram calls: no toast, no message, no markup edit, no document.
+    expect(tg).toHaveLength(0);
+    // Zero state change anywhere in KV.
+    expect(env.PAPER_KV.store).toEqual(kvBefore);
+    expect(await getBookmarks(env, 42)).toHaveLength(1);
   });
 
   it("/saved lists bookmarks and clear-all asks first", async () => {
@@ -366,10 +397,10 @@ describe("➕ menu callbacks", () => {
     tg = [];
     await handleTelegramUpdate(env, cb("sv|clear"), logger, noScan);
     expect(String(tg.find(c => c.method === "editMessageText")!.body.text)).toContain("cannot be undone");
-    expect(await getBookmarks(env)).toHaveLength(1); // not yet cleared
+    expect(await getBookmarks(env, 42)).toHaveLength(1); // not yet cleared
 
     await handleTelegramUpdate(env, cb("sv|clear2"), logger, noScan);
-    expect(await getBookmarks(env)).toEqual([]);
+    expect(await getBookmarks(env, 42)).toEqual([]);
   });
 });
 

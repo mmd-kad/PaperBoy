@@ -17,6 +17,9 @@ export type UpdateMethod = "notify" | "cloudflare" | "github";
 export interface Settings {
   /** Telegram user ID of the person who claimed the bot. */
   ownerId?: number;
+  /** Extra people the owner allowed to use paper buttons + a few read-only
+   *  commands (never settings/topics/updates). Capped at MAX_ALLOWED_USERS. */
+  allowedUserIds?: number[];
   /** Which preset the taxonomy came from ("custom" after an import). */
   field?: FieldId;
   delivery?: DeliveryMode;
@@ -37,7 +40,7 @@ export interface Settings {
   /** False until the owner has answered the first-run questions. */
   onboarded?: boolean;
   /** Set while the bot waits for a typed answer (e.g. "+3:30"). */
-  awaiting?: "offset" | "github_token" | "cloudflare_token";
+  awaiting?: "offset" | "github_token" | "cloudflare_token" | "allowed_user";
   /** How updates are installed: notify only (default), Cloudflare API key, or GitHub copy. */
   updateMethod?: UpdateMethod;
   /** The optional first-run "one-tap updates" step was answered (key sent or skipped). */
@@ -60,7 +63,9 @@ export async function loadSettings(env: { PAPER_KV: KVLike }): Promise<Settings>
   if (!raw) return {};
   try {
     const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === "object" ? parsed : {};
+    if (!parsed || typeof parsed !== "object") return {};
+    if ("allowedUserIds" in parsed) parsed.allowedUserIds = sanitizeAllowedUserIds(parsed.allowedUserIds);
+    return parsed;
   } catch {
     return {};
   }
@@ -68,6 +73,7 @@ export async function loadSettings(env: { PAPER_KV: KVLike }): Promise<Settings>
 
 export async function saveSettings(env: { PAPER_KV: KVLike }, settings: Settings): Promise<Settings> {
   const next = { ...settings, updatedAt: new Date().toISOString() };
+  if ("allowedUserIds" in next) next.allowedUserIds = sanitizeAllowedUserIds(next.allowedUserIds);
   await env.PAPER_KV.put(SETTINGS_KEY, JSON.stringify(next));
   return next;
 }
@@ -129,6 +135,58 @@ export function operatorIds(env: OwnerEnv, ownerId?: number): number[] {
 
 export function hasOwner(env: OwnerEnv, settings: Settings): boolean {
   return operatorIds(env, settings.ownerId).length > 0;
+}
+
+// ---------------------------------------------------------------------------
+// Allowed users (owner-granted, limited role)
+// ---------------------------------------------------------------------------
+
+/**
+ * At most this many allowed users, plus the owner. Each tap/command is a
+ * handful of Worker requests and KV operations, so 11 people using the bot
+ * heavily is still far under the free plan's 100k requests/day; the cap is
+ * mainly a guard against abuse and runaway sharing.
+ */
+export const MAX_ALLOWED_USERS = 10;
+
+/** Keep only valid, de-duplicated Telegram user IDs, capped. */
+export function sanitizeAllowedUserIds(value: unknown, exclude: number[] = []): number[] {
+  if (!Array.isArray(value)) return [];
+  const out: number[] = [];
+  for (const v of value) {
+    if (typeof v !== "number" || !Number.isSafeInteger(v) || v <= 0) continue;
+    if (exclude.includes(v) || out.includes(v)) continue;
+    out.push(v);
+    if (out.length >= MAX_ALLOWED_USERS) break;
+  }
+  return out;
+}
+
+/** Parse a typed Telegram user ID ("123456789"), or null. */
+export function parseTelegramUserId(input: string): number | null {
+  const text = String(input || "").trim();
+  if (!/^\d{1,16}$/.test(text)) return null;
+  const id = Number(text);
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
+}
+
+/** Full control: claimed owner / OWNER_ID / legacy AUTHORIZED_USER_IDS. */
+export function isOwner(env: OwnerEnv, settings: Settings, userId: unknown): boolean {
+  return typeof userId === "number" && operatorIds(env, settings.ownerId).includes(userId);
+}
+
+/** Limited role granted by the owner. Owners are not "allowed users". */
+export function isAllowedUser(env: OwnerEnv, settings: Settings, userId: unknown): boolean {
+  if (typeof userId !== "number" || isOwner(env, settings, userId)) return false;
+  return sanitizeAllowedUserIds(settings.allowedUserIds).includes(userId);
+}
+
+export type Role = "owner" | "allowed" | null;
+
+export function roleOf(env: OwnerEnv, settings: Settings, userId: unknown): Role {
+  if (isOwner(env, settings, userId)) return "owner";
+  if (isAllowedUser(env, settings, userId)) return "allowed";
+  return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -203,7 +261,12 @@ export async function redeemClaim(
   }
 
   await env.PAPER_KV.delete(CLAIM_KEY);
-  const saved = await saveSettings(env, { ...settings, ownerId: userId, onboarded: false });
+  const saved = await saveSettings(env, {
+    ...settings,
+    ownerId: userId,
+    allowedUserIds: sanitizeAllowedUserIds(settings.allowedUserIds, [userId]),
+    onboarded: false,
+  });
   return { ok: true, settings: saved };
 }
 

@@ -7,7 +7,7 @@
 // Converted parts are cached in KV so re-taps are instant.
 
 import { Env } from "../types";
-import { decodeHtmlEntities, Logger } from "../utils/helpers";
+import { decodeHtmlEntities, escapeHtml, Logger } from "../utils/helpers";
 import { buildRichHeader, buildRichPaper, chunkRichBlocks, escapeMarkdown, markdownUrl, RichPaper } from "./digest";
 
 const UA = "paperboy/1.6 (+https://github.com/mmd-kad/PaperBoy)";
@@ -20,9 +20,31 @@ const CACHE_TTL_SECONDS = 30 * 86400;
 const CACHE_MAX_BYTES = 500_000;
 
 export type FullTextSource = "arxiv-html" | "europepmc" | "crossref-tdm" | "abstract";
+
+/** One equation: TeX for Telegram rich Markdown, original MathML for the
+ *  HTML file (browsers render MathML natively — real equations, not TeX
+ *  text). In the Markdown parts each equation is wrapped in markers,
+ *  ⟦math:N⟧$tex$⟦/math⟧, so the HTML renderer can swap in entry N's MathML
+ *  while the Telegram sender just strips the markers. */
+export interface MathEntry {
+  tex: string;
+  mathml?: string;
+  display?: boolean;
+}
+
 export interface ReadNowResult {
   parts: string[];
   source: FullTextSource;
+  math?: MathEntry[];
+  /** Cache format version; entries without it predate MathML and regenerate. */
+  v?: number;
+}
+
+export const MATH_MARKER = /⟦math:(\d+)⟧(\$\$?[\s\S]*?\$\$?)⟦\/math⟧/g;
+
+/** Rich-Markdown parts ready for Telegram: math markers stripped, $TeX$ kept. */
+export function toRichParts(parts: string[]): string[] {
+  return parts.map(part => part.replace(MATH_MARKER, "$2"));
 }
 
 // ---------------------------------------------------------------------------
@@ -106,6 +128,7 @@ export interface ConvertedPaper {
   toc: Array<{ level: number; text: string }>;
   figures: number;
   abstract?: string;
+  math: MathEntry[];
 }
 
 interface Ctx {
@@ -115,6 +138,74 @@ interface Ctx {
   abstract?: string;
   inReferences: boolean;
   referenceChars: number;
+  math: MathEntry[];
+  mathMlBytes: number;
+}
+
+const MAX_MATHML_TOTAL = 350_000; // cache budget; beyond this, TeX fallback
+const MAX_MATHML_ONE = 20_000;
+
+/** Serialize a MathML subtree for the HTML file, sanitized: math elements
+ *  and presentation attributes only — no scripts, event handlers, styles or
+ *  javascript: links can ride along from an untrusted publisher page. */
+const MATH_ATTRS = new Set([
+  "display", "mathvariant", "mathsize", "mathcolor", "mathbackground", "stretchy",
+  "fence", "separator", "lspace", "rspace", "movablelimits", "symmetric",
+  "maxsize", "minsize", "largeop", "accent", "accentunder", "linethickness",
+  "numalign", "denomalign", "bevelled", "notation", "width", "height", "depth",
+  "voffset", "columnalign", "rowalign", "columnspan", "rowspan", "columnlines",
+  "rowlines", "frame", "framespacing", "equalrows", "equalcolumns",
+  "displaystyle", "scriptlevel", "scriptsizemultiplier", "scriptminsize",
+  "infixlinebreakstyle", "decimalpoint", "form", "close", "open", "separators",
+]);
+function serializeMathMl(node: Node, display: boolean): string {
+  const tag = node.tag.replace(/^mml:/, "");
+  if (tag === "annotation" || tag === "annotation-xml") return "";
+  if (tag === "semantics") return node.children.map(c => typeof c === "string" ? escapeHtml(c) : serializeMathMl(c, display)).join("");
+  if (!/^m[a-z]+$/.test(tag) && tag !== "none") return "";
+  const attrs: string[] = [];
+  for (const [name, value] of Object.entries(node.attrs)) {
+    const clean = name.replace(/^mml:/, "");
+    if (clean === "href" || name === "xlink:href") {
+      if (/^(#|https?:\/\/)/i.test(value)) attrs.push(`href="${escapeHtml(value)}"`);
+    } else if (MATH_ATTRS.has(clean)) {
+      attrs.push(`${clean}="${escapeHtml(value)}"`);
+    }
+  }
+  if (tag === "math" && display && !node.attrs.display) attrs.push('display="block"');
+  const inner = node.children.map(c => typeof c === "string" ? escapeHtml(c) : serializeMathMl(c, display)).join("");
+  return `<${tag}${attrs.length ? " " + attrs.join(" ") : ""}>${inner}</${tag}>`;
+}
+
+/** Register one equation and return its marked-up Markdown form. */
+function mathMarkdown(node: Node, ctx: Ctx, display: boolean): string {
+  const mathNode = node.tag === "math" || node.tag === "mml:math"
+    ? node
+    : findFirst(node, n => n.tag === "math" || n.tag === "mml:math");
+  const annotation = findFirst(node, n => n.tag === "annotation");
+  const texMath = findFirst(node, n => n.tag === "tex-math");
+  const tex = (node.attrs.alttext || mathNode?.attrs.alttext
+    || (annotation ? plainText(annotation) : "")
+    || (texMath ? plainText(texMath) : "")
+    || (mathNode ? plainText(mathNode) : ""))
+    .replace(/\s+/g, " ").trim().slice(0, 500);
+  let mathml: string | undefined;
+  if (mathNode && ctx.mathMlBytes < MAX_MATHML_TOTAL) {
+    const serialized = serializeMathMl(mathNode, display);
+    const hasContent = serialized.replace(/<\/?math[^>]*>/g, "").trim().length > 0;
+    if (hasContent && serialized.length <= MAX_MATHML_ONE) {
+      mathml = serialized;
+      ctx.mathMlBytes += serialized.length;
+    }
+  }
+  if (!tex && !mathml) return "";
+  const index = ctx.math.length;
+  ctx.math.push({ tex, mathml, display: display || undefined });
+  // Markers hug the $$…$$ so blank-line block splitting (HTML renderer,
+  // chunker) never separates an equation from its MathML entry.
+  return display
+    ? `\n\n⟦math:${index}⟧$$${tex}$$⟦/math⟧\n\n`
+    : `⟦math:${index}⟧$${tex}$⟦/math⟧`;
 }
 
 function resolveUrl(href: string, baseUrl: string): string {
@@ -129,11 +220,8 @@ function inline(node: Node | string, ctx: Ctx): string {
   if (typeof node === "string") return escapeMarkdown(node);
   const tag = node.tag;
   const inner = () => node.children.map(c => inline(c, ctx)).join("");
-  if (tag === "math" || tag === "inline-formula" || tag === "disp-formula") {
-    const tex = node.attrs.alttext || plainText(findFirst(node, n => n.tag === "annotation") || node);
-    const clean = tex.replace(/\s+/g, " ").trim();
-    if (clean && clean.length < 500) return node.attrs.display === "block" || tag === "disp-formula" ? `\n\n$$${clean}$$\n\n` : `$${clean}$`;
-    return "";
+  if (tag === "math" || tag === "mml:math" || tag === "inline-formula" || tag === "disp-formula") {
+    return mathMarkdown(node, ctx, node.attrs.display === "block" || tag === "disp-formula");
   }
   if (tag === "annotation" || tag === "semantics") return tag === "semantics" ? "" : "";
   if (tag === "a" || tag === "xref" || tag === "ext-link") {
@@ -195,7 +283,11 @@ function figureBlocks(node: Node, ctx: Ctx): string[] {
     if (ctx.figures < MAX_FIGURES) {
       ctx.figures++;
       // GFM image syntax; Telegram rich Markdown renders media blocks from it.
-      blocks.push(`![${caption.replace(/\\(.)/g, "$1").replace(/[\[\]]/g, "").slice(0, 200) || "Figure"}](${markdownUrl(url)})`);
+      // Alt text is plain: strip math markers (truncation could split a
+      // marker pair and leak it into the message / HTML attribute).
+      const alt = caption.replace(MATH_MARKER, "$2").replace(/\$/g, "")
+        .replace(/\\(.)/g, "$1").replace(/[\[\]]/g, "").slice(0, 200);
+      blocks.push(`![${alt || "Figure"}](${markdownUrl(url)})`);
       // Telegram may not render SVG inline; the caption link below guarantees
       // the figure is reachable either way, never silently missing.
       if (/\.svg(\?|#|$)/i.test(url) || (img.attrs.type || "").includes("svg")) svgLinks.push(url);
@@ -213,13 +305,13 @@ function figureBlocks(node: Node, ctx: Ctx): string[] {
 
 function tableBlock(node: Node, ctx: Ctx): string[] {
   if (hasClass(node, "ltx_equation") || hasClass(node, "ltx_eqn_table")) {
-    const maths: string[] = [];
+    const maths: Node[] = [];
     const collect = (n: Node) => {
-      if (n.tag === "math" && n.attrs.alttext) maths.push(n.attrs.alttext.trim());
+      if (n.tag === "math" || n.tag === "mml:math") { maths.push(n); return; }
       for (const c of n.children) if (typeof c !== "string") collect(c);
     };
     collect(node);
-    return maths.filter(Boolean).map(tex => `$$${tex.replace(/\s+/g, " ")}$$`);
+    return maths.map(m => mathMarkdown(m, ctx, true).trim()).filter(Boolean);
   }
   const rows: string[][] = [];
   const collectRows = (n: Node) => {
@@ -327,7 +419,7 @@ function walk(node: Node, ctx: Ctx, blocks: string[], secDepth: number): void {
       continue;
     }
     if (tag === "hr") { blocks.push("---"); continue; }
-    if (tag === "math" || tag === "disp-formula") {
+    if (tag === "math" || tag === "mml:math" || tag === "disp-formula") {
       const text = inline(child, ctx).trim();
       if (text) blocks.push(text);
       continue;
@@ -359,12 +451,12 @@ function walk(node: Node, ctx: Ctx, blocks: string[], secDepth: number): void {
 export function convertFullText(markup: string, baseUrl: string): ConvertedPaper {
   const root = parseMarkup(markup.slice(0, MAX_INPUT_CHARS));
   const article = findFirst(root, n => n.tag === "article" || n.tag === "body") || root;
-  const ctx: Ctx = { baseUrl, toc: [], figures: 0, inReferences: false, referenceChars: 0 };
+  const ctx: Ctx = { baseUrl, toc: [], figures: 0, inReferences: false, referenceChars: 0, math: [], mathMlBytes: 0 };
   const blocks: string[] = [];
   walk(article, ctx, blocks, 0);
   // Dedupe consecutive identical blocks (nested figure wrappers).
   const deduped = blocks.filter((b, i) => b !== blocks[i - 1]);
-  return { blocks: deduped, toc: ctx.toc, figures: ctx.figures, abstract: ctx.abstract };
+  return { blocks: deduped, toc: ctx.toc, figures: ctx.figures, abstract: ctx.abstract, math: ctx.math };
 }
 
 // ---------------------------------------------------------------------------
@@ -450,7 +542,7 @@ async function europePmcFullText(doi: string): Promise<{ xml: string; pmcid: str
   return xml ? { xml, pmcid } : null;
 }
 
-function assemble(paper: RichPaper, converted: ConvertedPaper, sourceNote: string): string[] {
+function assemble(paper: RichPaper, converted: ConvertedPaper, sourceNote: string): { parts: string[]; math: MathEntry[] } {
   const enriched: RichPaper = {
     ...paper,
     abstract: paper.abstract || converted.abstract,
@@ -476,7 +568,7 @@ function assemble(paper: RichPaper, converted: ConvertedPaper, sourceNote: strin
     used += block.length;
     blocks.push(block);
   }
-  return chunkRichBlocks(blocks, enriched.title);
+  return { parts: chunkRichBlocks(blocks, enriched.title), math: converted.math };
 }
 
 /** Cached read-now result for a paper, if a previous tap already fetched it. */
@@ -486,6 +578,8 @@ export async function peekCachedReadNow(env: Env, paperId?: string): Promise<Rea
     const cached = await env.PAPER_KV.get(CACHE_PREFIX + paperId);
     if (!cached) return null;
     const parsed = JSON.parse(cached);
+    // Pre-1.6.4 entries have no MathML for the HTML file — regenerate them.
+    if (parsed.v !== 2) return null;
     return Array.isArray(parsed.parts) && parsed.parts.length ? parsed as ReadNowResult : null;
   } catch {
     return null;
@@ -502,6 +596,7 @@ export async function buildReadNow(env: Env, paper: RichPaper & { id?: string },
   if (cached) return cached;
 
   const finish = async (result: ReadNowResult): Promise<ReadNowResult> => {
+    result = { ...result, v: 2 };
     if (cacheKey && result.source !== "abstract") {
       try {
         const value = JSON.stringify(result);
@@ -533,7 +628,7 @@ export async function buildReadNow(env: Env, paper: RichPaper & { id?: string },
         const converted = convertFullText(html, "https://arxiv.org/html/");
         if (converted.blocks.length >= 3) {
           return finish({
-            parts: assemble({ ...paper, arxivId, ...pickMeta(enrichment) }, converted,
+            ...assemble({ ...paper, arxivId, ...pickMeta(enrichment) }, converted,
               `📖 *Full text from [arXiv HTML](https://arxiv.org/abs/${arxivId}) — figures, tables and references included.*`),
             source: "arxiv-html",
           });
@@ -551,7 +646,7 @@ export async function buildReadNow(env: Env, paper: RichPaper & { id?: string },
         const converted = convertFullText(epmc.xml, `https://europepmc.org/articles/${epmc.pmcid}/bin/`);
         if (converted.blocks.length >= 3) {
           return finish({
-            parts: assemble({ ...paper, ...pickMeta(enrichment) }, converted,
+            ...assemble({ ...paper, ...pickMeta(enrichment) }, converted,
               `📖 *Open-access full text from [Europe PMC](https://europepmc.org/article/MED/${epmc.pmcid}) — figures, tables and references included.*`),
             source: "europepmc",
           });
@@ -563,7 +658,7 @@ export async function buildReadNow(env: Env, paper: RichPaper & { id?: string },
           const converted = convertFullText(markup, enrichment.tdmUrl);
           if (converted.blocks.length >= 3) {
             return finish({
-              parts: assemble({ ...paper, ...pickMeta(enrichment) }, converted,
+              ...assemble({ ...paper, ...pickMeta(enrichment) }, converted,
                 "📖 *Publisher open full text — figures, tables and references included where provided.*"),
               source: "crossref-tdm",
             });

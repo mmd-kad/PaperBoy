@@ -1,15 +1,13 @@
 {
-  "version": "1.6.3",
+  "version": "1.6.5",
   "released": "2026-12-25",
   "notes": [
-    "📰 Read now asks first: a short message identifies the paper and offers 📖 Read in Telegram (the whole paper as rich messages — a long paper is split across a few messages) or 🌐 HTML file (the whole paper as one .html document to keep and open in a browser, with a clickable table of contents). Either way it is fetched once and cached, so the second choice is instant too.",
-    "Fixed: some figures were missing from read-now — arXiv embeds vector figures (SVG) differently from photos, and those were skipped. They are included now, with an \"open figure\" link under each in case Telegram does not show the SVG inline.",
-    "Read-in-Telegram messages are packed closer to Telegram's size limit, so more papers fit in a single message."
+    "New: 👥 Allowed users. In /settings you can add up to 10 people (by their numeric Telegram ID — @userinfobot tells them theirs) who may use the paper buttons — 👍 👎 ➕ ⭐ bookmark, 📰 read now, in your channel too — and /saved (their own list), /recent, /stats, /version and /help. They cannot change topics or settings, run scans, update, back up, or add people; that stays yours alone, and everyone else still gets no reply at all. Bookmarks are per person now (yours are kept exactly as they were), and 10 people plus you stays comfortably inside the Cloudflare free plan."
   ],
   "bundle": "update/bundle.json",
-  "sha256": "35167e1cbdbb81e3659886933035b9276a5666d71bd74f0d0f9ea9b53892c715",
+  "sha256": "9e447f3b52462399efef2d21e4c8eaffcf96452c5d57423750c1bcd5600d13ef",
   "worker": "update/worker.js",
-  "worker_sha256": "298fea7fe55e05ef517e445d70f949d6f02d4fcf248da74dc52333b3f29c3a4b",
+  "worker_sha256": "93fc90ded86fa7740cfae31df0dd923b6f0880a9d827e87b3bafa31ef88aeb3c",
   "main_module": "worker.js",
   "compatibility_date": "2024-11-01",
   "compatibility_flags": []

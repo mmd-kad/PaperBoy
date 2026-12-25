@@ -2,7 +2,7 @@
 // No I/O here, so the flow can be unit tested.
 
 import { PRESETS, PRESET_IDS, FieldId } from "../../config/presets";
-import { Settings, DeliveryTarget, formatUtcOffset, scheduleOf, deliveryHours, WEEKDAY_NAMES } from "../services/settings";
+import { Settings, DeliveryTarget, formatUtcOffset, scheduleOf, deliveryHours, WEEKDAY_NAMES, MAX_ALLOWED_USERS, sanitizeAllowedUserIds } from "../services/settings";
 import { escapeHtml } from "../utils/helpers";
 import type { InlineKeyboard } from "../services/telegram_api";
 import { cloudflareTokenUrl } from "../services/cf_update";
@@ -256,7 +256,8 @@ export function settingsMenu(settings: Settings, target: DeliveryTarget | null, 
       `<b>Topics:</b> ${escapeHtml(fieldLabel(settings.field))}\n` +
       `<b>Papers go to:</b> ${describeDelivery(settings, target)}\n` +
       `<b>Schedule:</b> ${escapeHtml(describeSchedule(settings))}\n` +
-      `<b>Per delivery:</b> ${escapeHtml(describeMaxPapers(settings))}`,
+      `<b>Per delivery:</b> ${escapeHtml(describeMaxPapers(settings))}\n` +
+      `<b>Allowed users:</b> ${sanitizeAllowedUserIds(settings.allowedUserIds).length} of ${MAX_ALLOWED_USERS}`,
     keyboard: {
       inline_keyboard: [
         [
@@ -267,6 +268,7 @@ export function settingsMenu(settings: Settings, target: DeliveryTarget | null, 
           { text: "Schedule", callback_data: "s|m|time" },
           { text: "Papers per delivery", callback_data: "s|m|max" },
         ],
+        [{ text: "\u{1F465} Allowed users", callback_data: "s|m|users" }],
         [{ text: "\u{1F50D} Run a scan now", callback_data: "s|scan" }],
         [{ text: "\u{1F4E6} Backup & restore", callback_data: "b|menu" }],
       ],
@@ -338,3 +340,29 @@ export function doneScreen(settings: Settings, target: DeliveryTarget | null, in
 
 export const NO_TOPICS_MESSAGE =
   "\u{1F4ED} <b>No topics yet.</b>\nPick a ready list in /settings → Topics, or /export the topic file, fill it in and send it back as a .txt.";
+
+/** 👥 Allowed users (owner-only screen): who may use buttons + read commands. */
+export function allowedUsersScreen(settings: Settings, note = ""): { text: string; keyboard: InlineKeyboard } {
+  const ids = sanitizeAllowedUserIds(settings.allowedUserIds);
+  const rows: InlineKeyboard["inline_keyboard"] = [];
+  for (const id of ids) {
+    rows.push([{ text: `\u{1F5D1} Remove ${id}`, callback_data: `s|au|rm|${id}` }]);
+  }
+  if (ids.length < MAX_ALLOWED_USERS) {
+    rows.push([{ text: "\u2795 Add a user", callback_data: "s|au|add" }]);
+  }
+  rows.push(...backRow(false, ""));
+  const list = ids.length
+    ? ids.map(id => `• <code>${id}</code>`).join("\n")
+    : "<i>Nobody yet — only you can use the bot.</i>";
+  return {
+    text:
+      (note ? note + "\n\n" : "") +
+      "\u{1F465} <b>Allowed users</b> (" + ids.length + " of " + MAX_ALLOWED_USERS + ")\n\n" +
+      "People you add can tap 👍 👎 ➕ ⭐ 📰 under papers (in your channel too) and use /saved (their own list), /recent, /stats, /version and /help. " +
+      "They <b>cannot</b> change topics or settings, run scans, update, back up, or add people — that stays yours alone. Everyone else still gets no reply at all.\n\n" +
+      list + "\n\n" +
+      `<i>At most ${MAX_ALLOWED_USERS} people plus you: each tap is only a few Worker/KV operations, so that stays comfortably inside the free plan.</i>`,
+    keyboard: { inline_keyboard: rows },
+  };
+}

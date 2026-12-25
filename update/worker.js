@@ -14,7 +14,9 @@ async function loadSettings(env) {
   if (!raw) return {};
   try {
     const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === "object" ? parsed : {};
+    if (!parsed || typeof parsed !== "object") return {};
+    if ("allowedUserIds" in parsed) parsed.allowedUserIds = sanitizeAllowedUserIds(parsed.allowedUserIds);
+    return parsed;
   } catch {
     return {};
   }
@@ -22,6 +24,7 @@ async function loadSettings(env) {
 __name(loadSettings, "loadSettings");
 async function saveSettings(env, settings) {
   const next = { ...settings, updatedAt: (/* @__PURE__ */ new Date()).toISOString() };
+  if ("allowedUserIds" in next) next.allowedUserIds = sanitizeAllowedUserIds(next.allowedUserIds);
   await env.PAPER_KV.put(SETTINGS_KEY, JSON.stringify(next));
   return next;
 }
@@ -62,6 +65,41 @@ function hasOwner(env, settings) {
   return operatorIds(env, settings.ownerId).length > 0;
 }
 __name(hasOwner, "hasOwner");
+var MAX_ALLOWED_USERS = 10;
+function sanitizeAllowedUserIds(value, exclude = []) {
+  if (!Array.isArray(value)) return [];
+  const out = [];
+  for (const v of value) {
+    if (typeof v !== "number" || !Number.isSafeInteger(v) || v <= 0) continue;
+    if (exclude.includes(v) || out.includes(v)) continue;
+    out.push(v);
+    if (out.length >= MAX_ALLOWED_USERS) break;
+  }
+  return out;
+}
+__name(sanitizeAllowedUserIds, "sanitizeAllowedUserIds");
+function parseTelegramUserId(input) {
+  const text = String(input || "").trim();
+  if (!/^\d{1,16}$/.test(text)) return null;
+  const id = Number(text);
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
+}
+__name(parseTelegramUserId, "parseTelegramUserId");
+function isOwner(env, settings, userId) {
+  return typeof userId === "number" && operatorIds(env, settings.ownerId).includes(userId);
+}
+__name(isOwner, "isOwner");
+function isAllowedUser(env, settings, userId) {
+  if (typeof userId !== "number" || isOwner(env, settings, userId)) return false;
+  return sanitizeAllowedUserIds(settings.allowedUserIds).includes(userId);
+}
+__name(isAllowedUser, "isAllowedUser");
+function roleOf(env, settings, userId) {
+  if (isOwner(env, settings, userId)) return "owner";
+  if (isAllowedUser(env, settings, userId)) return "allowed";
+  return null;
+}
+__name(roleOf, "roleOf");
 function constantTimeEqual(a, b) {
   if (a.length !== b.length) return false;
   let result = 0;
@@ -109,7 +147,12 @@ async function redeemClaim(env, userId, code, now = Date.now()) {
     return { ok: false, reason: "expired" };
   }
   await env.PAPER_KV.delete(CLAIM_KEY);
-  const saved = await saveSettings(env, { ...settings, ownerId: userId, onboarded: false });
+  const saved = await saveSettings(env, {
+    ...settings,
+    ownerId: userId,
+    allowedUserIds: sanitizeAllowedUserIds(settings.allowedUserIds, [userId]),
+    onboarded: false
+  });
   return { ok: true, settings: saved };
 }
 __name(redeemClaim, "redeemClaim");
@@ -845,7 +888,7 @@ var BOT_NAME = "Paperboy";
 // package.json
 var package_default = {
   name: "paperboy",
-  version: "1.6.3",
+  version: "1.6.5",
   description: "Self-hosted Telegram paper digest: fetches new papers, filters them with an editable relevance taxonomy, sends the relevant ones to your chat or channel. Runs on Cloudflare Workers (free plan).",
   main: "src/index.ts",
   scripts: {
@@ -1327,6 +1370,7 @@ function pickBackupSettings(s) {
   for (const [k, ok] of Object.entries(SETTING_FIELDS)) {
     if (k in s && ok(s[k])) out[k] = s[k];
   }
+  if ("allowedUserIds" in s) out.allowedUserIds = sanitizeAllowedUserIds(s.allowedUserIds);
   return out;
 }
 __name(pickBackupSettings, "pickBackupSettings");
@@ -1416,6 +1460,12 @@ __name(parseBackup, "parseBackup");
 async function restoreBackup(env, backup, connected) {
   const current = await loadSettings(env);
   const patch = { ...backup.settings };
+  if (patch.allowedUserIds) {
+    patch.allowedUserIds = sanitizeAllowedUserIds(
+      patch.allowedUserIds,
+      typeof current.ownerId === "number" ? [current.ownerId] : []
+    );
+  }
   if (patch.updateMethod === "cloudflare" && !connected.cloudflare) delete patch.updateMethod;
   if (patch.updateMethod === "github" && !connected.github) delete patch.updateMethod;
   await saveSettings(env, { ...current, ...patch, ownerId: current.ownerId, awaiting: void 0, onboarded: current.onboarded === false ? true : current.onboarded });
@@ -2229,10 +2279,11 @@ function bump(map, key, vote) {
   map[key][vote] += 1;
 }
 __name(bump, "bump");
-async function recordFeedback(env, tag, code, vote, record) {
+async function recordFeedback(env, tag, code, vote, record, userId) {
   const at = (/* @__PURE__ */ new Date()).toISOString();
   const voteRecord = {
     vote,
+    userId,
     code,
     title: record.title,
     score: record.score,
@@ -2257,9 +2308,12 @@ async function recordFeedback(env, tag, code, vote, record) {
   return summary;
 }
 __name(recordFeedback, "recordFeedback");
-async function getBookmarks(env) {
-  const raw = await env.PAPER_KV.get(BOOKMARKS_KEY);
-  if (!raw) return [];
+function bookmarksKey(userId) {
+  return typeof userId === "number" ? `bookmarks:${userId}` : BOOKMARKS_KEY;
+}
+__name(bookmarksKey, "bookmarksKey");
+function parseBookmarks(raw) {
+  if (!raw) return null;
   try {
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed.filter((b) => b && b.id && b.title) : [];
@@ -2267,21 +2321,36 @@ async function getBookmarks(env) {
     return [];
   }
 }
+__name(parseBookmarks, "parseBookmarks");
+async function getBookmarks(env, userId, opts = {}) {
+  const key = bookmarksKey(userId);
+  const own = parseBookmarks(await env.PAPER_KV.get(key));
+  if (own !== null) return own;
+  if (typeof userId === "number" && opts.migrateLegacy) {
+    const legacy = parseBookmarks(await env.PAPER_KV.get(BOOKMARKS_KEY));
+    if (legacy !== null) {
+      await env.PAPER_KV.put(key, JSON.stringify(legacy.slice(0, BOOKMARKS_CAP)));
+      await env.PAPER_KV.delete(BOOKMARKS_KEY);
+      return legacy;
+    }
+  }
+  return [];
+}
 __name(getBookmarks, "getBookmarks");
-async function saveBookmarks(env, bookmarks) {
-  await env.PAPER_KV.put(BOOKMARKS_KEY, JSON.stringify(bookmarks.slice(0, BOOKMARKS_CAP)));
+async function saveBookmarks(env, bookmarks, userId) {
+  await env.PAPER_KV.put(bookmarksKey(userId), JSON.stringify(bookmarks.slice(0, BOOKMARKS_CAP)));
 }
 __name(saveBookmarks, "saveBookmarks");
-async function isBookmarked(env, paperId) {
-  return (await getBookmarks(env)).some((b) => b.id === paperId);
+async function isBookmarked(env, paperId, userId, opts = {}) {
+  return (await getBookmarks(env, userId, opts)).some((b) => b.id === paperId);
 }
 __name(isBookmarked, "isBookmarked");
-async function toggleBookmark(env, record) {
-  const bookmarks = await getBookmarks(env);
+async function toggleBookmark(env, record, userId, opts = {}) {
+  const bookmarks = await getBookmarks(env, userId, opts);
   const existing = bookmarks.findIndex((b) => b.id === record.id);
   if (existing >= 0) {
     bookmarks.splice(existing, 1);
-    await saveBookmarks(env, bookmarks);
+    await saveBookmarks(env, bookmarks, userId);
     return { saved: false, count: bookmarks.length };
   }
   if (bookmarks.length >= BOOKMARKS_CAP) {
@@ -2298,13 +2367,14 @@ async function toggleBookmark(env, record) {
     arxivId: record.arxivId,
     savedAt: (/* @__PURE__ */ new Date()).toISOString()
   });
-  await saveBookmarks(env, bookmarks);
+  await saveBookmarks(env, bookmarks, userId);
   return { saved: true, count: bookmarks.length };
 }
 __name(toggleBookmark, "toggleBookmark");
-async function clearBookmarks(env) {
-  const count = (await getBookmarks(env)).length;
-  await env.PAPER_KV.delete(BOOKMARKS_KEY);
+async function clearBookmarks(env, userId, opts = {}) {
+  const count = (await getBookmarks(env, userId, opts)).length;
+  await env.PAPER_KV.delete(bookmarksKey(userId));
+  if (typeof userId === "number" && opts.migrateLegacy) await env.PAPER_KV.delete(BOOKMARKS_KEY);
   return count;
 }
 __name(clearBookmarks, "clearBookmarks");
@@ -2659,6 +2729,11 @@ var MAX_BODY_CHARS = 24e4;
 var CACHE_PREFIX = "fulltext:";
 var CACHE_TTL_SECONDS = 30 * 86400;
 var CACHE_MAX_BYTES = 5e5;
+var MATH_MARKER = /⟦math:(\d+)⟧(\$\$?[\s\S]*?\$\$?)⟦\/math⟧/g;
+function toRichParts(parts) {
+  return parts.map((part) => part.replace(MATH_MARKER, "$2"));
+}
+__name(toRichParts, "toRichParts");
 var VOID_TAGS = /* @__PURE__ */ new Set(["img", "br", "hr", "meta", "link", "input", "graphic", "inline-graphic", "col", "embed"]);
 function parseMarkup(markup) {
   const root = { tag: "#root", attrs: {}, children: [] };
@@ -2734,6 +2809,99 @@ function plainText(node) {
   return out.replace(/\s+/g, " ").trim();
 }
 __name(plainText, "plainText");
+var MAX_MATHML_TOTAL = 35e4;
+var MAX_MATHML_ONE = 2e4;
+var MATH_ATTRS = /* @__PURE__ */ new Set([
+  "display",
+  "mathvariant",
+  "mathsize",
+  "mathcolor",
+  "mathbackground",
+  "stretchy",
+  "fence",
+  "separator",
+  "lspace",
+  "rspace",
+  "movablelimits",
+  "symmetric",
+  "maxsize",
+  "minsize",
+  "largeop",
+  "accent",
+  "accentunder",
+  "linethickness",
+  "numalign",
+  "denomalign",
+  "bevelled",
+  "notation",
+  "width",
+  "height",
+  "depth",
+  "voffset",
+  "columnalign",
+  "rowalign",
+  "columnspan",
+  "rowspan",
+  "columnlines",
+  "rowlines",
+  "frame",
+  "framespacing",
+  "equalrows",
+  "equalcolumns",
+  "displaystyle",
+  "scriptlevel",
+  "scriptsizemultiplier",
+  "scriptminsize",
+  "infixlinebreakstyle",
+  "decimalpoint",
+  "form",
+  "close",
+  "open",
+  "separators"
+]);
+function serializeMathMl(node, display) {
+  const tag = node.tag.replace(/^mml:/, "");
+  if (tag === "annotation" || tag === "annotation-xml") return "";
+  if (tag === "semantics") return node.children.map((c) => typeof c === "string" ? escapeHtml(c) : serializeMathMl(c, display)).join("");
+  if (!/^m[a-z]+$/.test(tag) && tag !== "none") return "";
+  const attrs = [];
+  for (const [name, value] of Object.entries(node.attrs)) {
+    const clean2 = name.replace(/^mml:/, "");
+    if (clean2 === "href" || name === "xlink:href") {
+      if (/^(#|https?:\/\/)/i.test(value)) attrs.push(`href="${escapeHtml(value)}"`);
+    } else if (MATH_ATTRS.has(clean2)) {
+      attrs.push(`${clean2}="${escapeHtml(value)}"`);
+    }
+  }
+  if (tag === "math" && display && !node.attrs.display) attrs.push('display="block"');
+  const inner = node.children.map((c) => typeof c === "string" ? escapeHtml(c) : serializeMathMl(c, display)).join("");
+  return `<${tag}${attrs.length ? " " + attrs.join(" ") : ""}>${inner}</${tag}>`;
+}
+__name(serializeMathMl, "serializeMathMl");
+function mathMarkdown(node, ctx, display) {
+  const mathNode = node.tag === "math" || node.tag === "mml:math" ? node : findFirst(node, (n) => n.tag === "math" || n.tag === "mml:math");
+  const annotation = findFirst(node, (n) => n.tag === "annotation");
+  const texMath = findFirst(node, (n) => n.tag === "tex-math");
+  const tex = (node.attrs.alttext || mathNode?.attrs.alttext || (annotation ? plainText(annotation) : "") || (texMath ? plainText(texMath) : "") || (mathNode ? plainText(mathNode) : "")).replace(/\s+/g, " ").trim().slice(0, 500);
+  let mathml;
+  if (mathNode && ctx.mathMlBytes < MAX_MATHML_TOTAL) {
+    const serialized = serializeMathMl(mathNode, display);
+    const hasContent = serialized.replace(/<\/?math[^>]*>/g, "").trim().length > 0;
+    if (hasContent && serialized.length <= MAX_MATHML_ONE) {
+      mathml = serialized;
+      ctx.mathMlBytes += serialized.length;
+    }
+  }
+  if (!tex && !mathml) return "";
+  const index = ctx.math.length;
+  ctx.math.push({ tex, mathml, display: display || void 0 });
+  return display ? `
+
+\u27E6math:${index}\u27E7$$${tex}$$\u27E6/math\u27E7
+
+` : `\u27E6math:${index}\u27E7$${tex}$\u27E6/math\u27E7`;
+}
+__name(mathMarkdown, "mathMarkdown");
 function resolveUrl(href, baseUrl) {
   try {
     return new URL(href, baseUrl).toString();
@@ -2746,15 +2914,8 @@ function inline(node, ctx) {
   if (typeof node === "string") return escapeMarkdown(node);
   const tag = node.tag;
   const inner = /* @__PURE__ */ __name(() => node.children.map((c) => inline(c, ctx)).join(""), "inner");
-  if (tag === "math" || tag === "inline-formula" || tag === "disp-formula") {
-    const tex = node.attrs.alttext || plainText(findFirst(node, (n) => n.tag === "annotation") || node);
-    const clean2 = tex.replace(/\s+/g, " ").trim();
-    if (clean2 && clean2.length < 500) return node.attrs.display === "block" || tag === "disp-formula" ? `
-
-$$${clean2}$$
-
-` : `$${clean2}$`;
-    return "";
+  if (tag === "math" || tag === "mml:math" || tag === "inline-formula" || tag === "disp-formula") {
+    return mathMarkdown(node, ctx, node.attrs.display === "block" || tag === "disp-formula");
   }
   if (tag === "annotation" || tag === "semantics") return tag === "semantics" ? "" : "";
   if (tag === "a" || tag === "xref" || tag === "ext-link") {
@@ -2815,7 +2976,8 @@ function figureBlocks(node, ctx) {
     const url = resolveUrl(src, ctx.baseUrl);
     if (ctx.figures < MAX_FIGURES) {
       ctx.figures++;
-      blocks.push(`![${caption.replace(/\\(.)/g, "$1").replace(/[\[\]]/g, "").slice(0, 200) || "Figure"}](${markdownUrl(url)})`);
+      const alt = caption.replace(MATH_MARKER, "$2").replace(/\$/g, "").replace(/\\(.)/g, "$1").replace(/[\[\]]/g, "").slice(0, 200);
+      blocks.push(`![${alt || "Figure"}](${markdownUrl(url)})`);
       if (/\.svg(\?|#|$)/i.test(url) || (img.attrs.type || "").includes("svg")) svgLinks.push(url);
     }
   }
@@ -2833,11 +2995,14 @@ function tableBlock(node, ctx) {
   if (hasClass(node, "ltx_equation") || hasClass(node, "ltx_eqn_table")) {
     const maths = [];
     const collect = /* @__PURE__ */ __name((n) => {
-      if (n.tag === "math" && n.attrs.alttext) maths.push(n.attrs.alttext.trim());
+      if (n.tag === "math" || n.tag === "mml:math") {
+        maths.push(n);
+        return;
+      }
       for (const c of n.children) if (typeof c !== "string") collect(c);
     }, "collect");
     collect(node);
-    return maths.filter(Boolean).map((tex) => `$$${tex.replace(/\s+/g, " ")}$$`);
+    return maths.map((m) => mathMarkdown(m, ctx, true).trim()).filter(Boolean);
   }
   const rows = [];
   const collectRows = /* @__PURE__ */ __name((n) => {
@@ -2952,7 +3117,7 @@ function walk(node, ctx, blocks, secDepth) {
       blocks.push("---");
       continue;
     }
-    if (tag === "math" || tag === "disp-formula") {
+    if (tag === "math" || tag === "mml:math" || tag === "disp-formula") {
       const text = inline(child, ctx).trim();
       if (text) blocks.push(text);
       continue;
@@ -2986,11 +3151,11 @@ __name(walk, "walk");
 function convertFullText(markup, baseUrl) {
   const root = parseMarkup(markup.slice(0, MAX_INPUT_CHARS));
   const article = findFirst(root, (n) => n.tag === "article" || n.tag === "body") || root;
-  const ctx = { baseUrl, toc: [], figures: 0, inReferences: false, referenceChars: 0 };
+  const ctx = { baseUrl, toc: [], figures: 0, inReferences: false, referenceChars: 0, math: [], mathMlBytes: 0 };
   const blocks = [];
   walk(article, ctx, blocks, 0);
   const deduped = blocks.filter((b, i) => b !== blocks[i - 1]);
-  return { blocks: deduped, toc: ctx.toc, figures: ctx.figures, abstract: ctx.abstract };
+  return { blocks: deduped, toc: ctx.toc, figures: ctx.figures, abstract: ctx.abstract, math: ctx.math };
 }
 __name(convertFullText, "convertFullText");
 async function fetchText(url, accept) {
@@ -3086,7 +3251,7 @@ function assemble(paper, converted, sourceNote) {
     used += block.length;
     blocks.push(block);
   }
-  return chunkRichBlocks(blocks, enriched.title);
+  return { parts: chunkRichBlocks(blocks, enriched.title), math: converted.math };
 }
 __name(assemble, "assemble");
 async function peekCachedReadNow(env, paperId) {
@@ -3095,6 +3260,7 @@ async function peekCachedReadNow(env, paperId) {
     const cached = await env.PAPER_KV.get(CACHE_PREFIX + paperId);
     if (!cached) return null;
     const parsed = JSON.parse(cached);
+    if (parsed.v !== 2) return null;
     return Array.isArray(parsed.parts) && parsed.parts.length ? parsed : null;
   } catch {
     return null;
@@ -3106,6 +3272,7 @@ async function buildReadNow(env, paper, logger) {
   const cached = await peekCachedReadNow(env, paper.id);
   if (cached) return cached;
   const finish = /* @__PURE__ */ __name(async (result) => {
+    result = { ...result, v: 2 };
     if (cacheKey && result.source !== "abstract") {
       try {
         const value = JSON.stringify(result);
@@ -3134,7 +3301,7 @@ async function buildReadNow(env, paper, logger) {
         const converted = convertFullText(html, "https://arxiv.org/html/");
         if (converted.blocks.length >= 3) {
           return finish({
-            parts: assemble(
+            ...assemble(
               { ...paper, arxivId, ...pickMeta(enrichment) },
               converted,
               `\u{1F4D6} *Full text from [arXiv HTML](https://arxiv.org/abs/${arxivId}) \u2014 figures, tables and references included.*`
@@ -3154,7 +3321,7 @@ async function buildReadNow(env, paper, logger) {
         const converted = convertFullText(epmc.xml, `https://europepmc.org/articles/${epmc.pmcid}/bin/`);
         if (converted.blocks.length >= 3) {
           return finish({
-            parts: assemble(
+            ...assemble(
               { ...paper, ...pickMeta(enrichment) },
               converted,
               `\u{1F4D6} *Open-access full text from [Europe PMC](https://europepmc.org/article/MED/${epmc.pmcid}) \u2014 figures, tables and references included.*`
@@ -3169,7 +3336,7 @@ async function buildReadNow(env, paper, logger) {
           const converted = convertFullText(markup, enrichment.tdmUrl);
           if (converted.blocks.length >= 3) {
             return finish({
-              parts: assemble(
+              ...assemble(
                 { ...paper, ...pickMeta(enrichment) },
                 converted,
                 "\u{1F4D6} *Publisher open full text \u2014 figures, tables and references included where provided.*"
@@ -3219,21 +3386,29 @@ function htmlFilename(paper) {
   return `paperboy-${slugify(paper.title).slice(0, 60)}.html`;
 }
 __name(htmlFilename, "htmlFilename");
-function inlineHtml(md) {
+function mathHtml(entry, tex) {
+  if (entry?.mathml) return entry.mathml;
+  const clean2 = (entry?.tex || tex).replace(/^\$+|\$+$/g, "").trim();
+  return clean2 ? `<span class="math">${escapeHtml(clean2)}</span>` : "";
+}
+__name(mathHtml, "mathHtml");
+function inlineHtml(md, math = []) {
   let out = "";
   let i = 0;
   const plain = /* @__PURE__ */ __name((s) => escapeHtml(s.replace(/\\(.)/g, "$1")), "plain");
   while (i < md.length) {
     const rest = md.slice(i);
     let m;
-    if (m = rest.match(/^!\[([^\]]*)\]\(([^)\s]+)\)/)) {
+    if (m = rest.match(/^⟦math:(\d+)⟧\s*(\$\$?[\s\S]*?\$\$?)\s*⟦\/math⟧/)) {
+      out += mathHtml(math[Number(m[1])], m[2]);
+    } else if (m = rest.match(/^!\[([^\]]*)\]\(([^)\s]+)\)/)) {
       out += `<img src="${safeUrl(m[2])}" alt="${escapeHtml(m[1])}" loading="lazy">`;
     } else if (m = rest.match(/^\[([^\]]+)\]\(([^)\s]+)\)/)) {
-      out += `<a href="${safeUrl(m[2])}">${inlineHtml(m[1])}</a>`;
+      out += `<a href="${safeUrl(m[2])}">${inlineHtml(m[1], math)}</a>`;
     } else if (m = rest.match(/^\*\*([^*]+)\*\*/)) {
-      out += `<strong>${inlineHtml(m[1])}</strong>`;
+      out += `<strong>${inlineHtml(m[1], math)}</strong>`;
     } else if (m = rest.match(/^\*([^*]+)\*/)) {
-      out += `<em>${inlineHtml(m[1])}</em>`;
+      out += `<em>${inlineHtml(m[1], math)}</em>`;
     } else if (m = rest.match(/^`([^`]+)`/)) {
       out += `<code>${escapeHtml(m[1])}</code>`;
     } else if ((m = rest.match(/^\$\$([^$]+)\$\$/)) || (m = rest.match(/^\$([^$\n]+)\$/))) {
@@ -3241,7 +3416,7 @@ function inlineHtml(md) {
     } else if (m = rest.match(/^\\(.)/)) {
       out += escapeHtml(m[1]);
     } else {
-      const next = rest.slice(1).search(/[!\[*`$\\]/);
+      const next = rest.slice(1).search(/[!\[*`$\\⟦]/);
       const take = next === -1 ? rest.length : next + 1;
       out += plain(rest.slice(0, take));
       i += take;
@@ -3261,7 +3436,7 @@ figcaption,.caption{font-size:.9rem;color:#555;margin-top:.5rem;text-align:left}
 .table-wrap{overflow-x:auto}table{border-collapse:collapse;font-size:.92rem;margin:1rem 0}
 th,td{border:1px solid #bbb;padding:.35rem .6rem;text-align:left}
 code{font-family:ui-monospace,monospace;font-size:.9em}pre{overflow-x:auto;background:#f0f0ea;padding:1rem}
-.math{font-family:'Times New Roman',serif;font-style:italic}.math-block{text-align:center;margin:1rem 0;overflow-x:auto}
+.math{font-family:'Times New Roman',serif;font-style:italic}math{font-size:1.02em}.math-block{text-align:center;margin:1.1rem 0;overflow-x:auto;padding:.2rem 0}.math-block math{font-size:1.12em}
 nav.toc{background:#f4f4ee;border:1px solid #ddd;border-radius:.5rem;padding:.5rem 1.5rem;margin:1.5rem 0}
 blockquote{border-left:3px solid #ccc;margin-left:0;padding-left:1rem;color:#444}
 footer{margin-top:3rem;font-size:.85rem;color:#777;border-top:1px solid #ddd;padding-top:1rem}
@@ -3269,7 +3444,7 @@ footer{margin-top:3rem;font-size:.85rem;color:#777;border-top:1px solid #ddd;pad
 nav.toc{background:#1f2023;border-color:#333}th,td{border-color:#444}pre{background:#222}
 figcaption,.caption{color:#aaa}blockquote{color:#bbb;border-color:#444}footer{color:#999;border-color:#333}}
 `.trim();
-function renderPaperHtml(paper, parts) {
+function renderPaperHtml(paper, parts, math = []) {
   const blocks = [];
   for (const part of parts) {
     for (const block of part.split(/\n\n+/)) {
@@ -3299,9 +3474,9 @@ function renderPaperHtml(paper, parts) {
       const text = heading[2].replace(/\s+/g, " ").trim();
       inToc = level === 2 && /^Contents$/i.test(text);
       if (level === 1) {
-        out.push(`<h1>${inlineHtml(text.replace(/^📰\s*/, ""))}</h1>`);
+        out.push(`<h1>${inlineHtml(text.replace(/^📰\s*/, ""), math)}</h1>`);
       } else {
-        out.push(`<h${level} id="${anchors.get(slugify(text)) || slugify(text)}">${inlineHtml(text)}</h${level}>`);
+        out.push(`<h${level} id="${anchors.get(slugify(text)) || slugify(text)}">${inlineHtml(text, math)}</h${level}>`);
       }
       continue;
     }
@@ -3315,8 +3490,10 @@ function renderPaperHtml(paper, parts) {
       inToc = false;
       continue;
     }
-    if (/^\$\$[\s\S]+\$\$$/.test(b)) {
-      out.push(`<div class="math-block"><span class="math">${escapeHtml(b.slice(2, -2).trim())}</span></div>`);
+    const displayMath = b.match(/^⟦math:(\d+)⟧\s*(\$\$[\s\S]*\$\$)\s*⟦\/math⟧$/);
+    if (displayMath || /^\$\$[\s\S]+\$\$$/.test(b)) {
+      const inner = displayMath ? mathHtml(math[Number(displayMath[1])], displayMath[2]) : `<span class="math">${escapeHtml(b.slice(2, -2).trim())}</span>`;
+      out.push(`<div class="math-block">${inner}</div>`);
       inToc = false;
       continue;
     }
@@ -3325,7 +3502,7 @@ function renderPaperHtml(paper, parts) {
       let caption = "";
       const next = blocks[i + 1] || "";
       if (/^\*[^*][\s\S]*\*$/.test(next) && !next.startsWith("**")) {
-        caption = `<figcaption>${inlineHtml(next.slice(1, -1))}</figcaption>`;
+        caption = `<figcaption>${inlineHtml(next.slice(1, -1), math)}</figcaption>`;
         i++;
       }
       out.push(`<figure><img src="${safeUrl(image[2])}" alt="${escapeHtml(image[1])}" loading="lazy">${caption}</figure>`);
@@ -3335,8 +3512,8 @@ function renderPaperHtml(paper, parts) {
     const lines = b.split("\n");
     if (lines.length >= 2 && lines[0].startsWith("|") && /^\|[\s:|-]+\|$/.test(lines[1])) {
       const cells = /* @__PURE__ */ __name((line) => line.replace(/^\||\|$/g, "").split("|").map((c) => c.trim()), "cells");
-      const head = cells(lines[0]).map((c) => `<th>${inlineHtml(c)}</th>`).join("");
-      const rows = lines.slice(2).filter((l) => l.startsWith("|")).map((l) => `<tr>${cells(l).map((c) => `<td>${inlineHtml(c)}</td>`).join("")}</tr>`).join("");
+      const head = cells(lines[0]).map((c) => `<th>${inlineHtml(c, math)}</th>`).join("");
+      const rows = lines.slice(2).filter((l) => l.startsWith("|")).map((l) => `<tr>${cells(l).map((c) => `<td>${inlineHtml(c, math)}</td>`).join("")}</tr>`).join("");
       out.push(`<div class="table-wrap"><table><thead><tr>${head}</tr></thead><tbody>${rows}</tbody></table></div>`);
       inToc = false;
       continue;
@@ -3347,7 +3524,7 @@ function renderPaperHtml(paper, parts) {
         const indent = l.match(/^\s*/)[0].length / 2 || 0;
         const text = l.replace(/^\s*(-|\d+\.)\s+/, "");
         const anchor = inToc ? anchors.get(slugify(text)) : void 0;
-        const inner = anchor ? `<a href="#${anchor}">${inlineHtml(text)}</a>` : inlineHtml(text);
+        const inner = anchor ? `<a href="#${anchor}">${inlineHtml(text, math)}</a>` : inlineHtml(text, math);
         return `<li${indent ? ` style="margin-left:${indent * 1.2}rem"` : ""}>${inner}</li>`;
       }).join("");
       const list = `<${ordered ? "ol" : "ul"}>${items}</${ordered ? "ol" : "ul"}>`;
@@ -3356,12 +3533,12 @@ function renderPaperHtml(paper, parts) {
       continue;
     }
     if (lines.every((l) => l.startsWith("> "))) {
-      out.push(`<blockquote>${inlineHtml(lines.map((l) => l.slice(2)).join(" "))}</blockquote>`);
+      out.push(`<blockquote>${inlineHtml(lines.map((l) => l.slice(2)).join(" "), math)}</blockquote>`);
       inToc = false;
       continue;
     }
     inToc = false;
-    out.push(`<p>${inlineHtml(b.replace(/\n/g, " "))}</p>`);
+    out.push(`<p>${inlineHtml(b.replace(/\n/g, " "), math)}</p>`);
   }
   const title = paper.title.replace(/\s+/g, " ").trim() || "Paper";
   return `<!DOCTYPE html>
@@ -4292,7 +4469,8 @@ function settingsMenu(settings, target, note = "") {
 <b>Topics:</b> ${escapeHtml(fieldLabel(settings.field))}
 <b>Papers go to:</b> ${describeDelivery(settings, target)}
 <b>Schedule:</b> ${escapeHtml(describeSchedule(settings))}
-<b>Per delivery:</b> ${escapeHtml(describeMaxPapers(settings))}`,
+<b>Per delivery:</b> ${escapeHtml(describeMaxPapers(settings))}
+<b>Allowed users:</b> ${sanitizeAllowedUserIds(settings.allowedUserIds).length} of ${MAX_ALLOWED_USERS}`,
     keyboard: {
       inline_keyboard: [
         [
@@ -4303,6 +4481,7 @@ function settingsMenu(settings, target, note = "") {
           { text: "Schedule", callback_data: "s|m|time" },
           { text: "Papers per delivery", callback_data: "s|m|max" }
         ],
+        [{ text: "\u{1F465} Allowed users", callback_data: "s|m|users" }],
         [{ text: "\u{1F50D} Run a scan now", callback_data: "s|scan" }],
         [{ text: "\u{1F4E6} Backup & restore", callback_data: "b|menu" }]
       ]
@@ -4356,6 +4535,25 @@ Change any of this with /settings. /help lists every command.`;
 }
 __name(doneScreen, "doneScreen");
 var NO_TOPICS_MESSAGE = "\u{1F4ED} <b>No topics yet.</b>\nPick a ready list in /settings \u2192 Topics, or /export the topic file, fill it in and send it back as a .txt.";
+function allowedUsersScreen(settings, note = "") {
+  const ids = sanitizeAllowedUserIds(settings.allowedUserIds);
+  const rows = [];
+  for (const id of ids) {
+    rows.push([{ text: `\u{1F5D1} Remove ${id}`, callback_data: `s|au|rm|${id}` }]);
+  }
+  if (ids.length < MAX_ALLOWED_USERS) {
+    rows.push([{ text: "\u2795 Add a user", callback_data: "s|au|add" }]);
+  }
+  rows.push(...backRow(false, ""));
+  const list = ids.length ? ids.map((id) => `\u2022 <code>${id}</code>`).join("\n") : "<i>Nobody yet \u2014 only you can use the bot.</i>";
+  return {
+    text: (note ? note + "\n\n" : "") + "\u{1F465} <b>Allowed users</b> (" + ids.length + " of " + MAX_ALLOWED_USERS + ")\n\nPeople you add can tap \u{1F44D} \u{1F44E} \u2795 \u2B50 \u{1F4F0} under papers (in your channel too) and use /saved (their own list), /recent, /stats, /version and /help. They <b>cannot</b> change topics or settings, run scans, update, back up, or add people \u2014 that stays yours alone. Everyone else still gets no reply at all.\n\n" + list + `
+
+<i>At most ${MAX_ALLOWED_USERS} people plus you: each tap is only a few Worker/KV operations, so that stays comfortably inside the free plan.</i>`,
+    keyboard: { inline_keyboard: rows }
+  };
+}
+__name(allowedUsersScreen, "allowedUsersScreen");
 
 // src/services/query.ts
 var MAX_QUERY_KEYWORDS = 20;
@@ -5450,6 +5648,10 @@ async function handleSettingsCallback(env, query, parts, settings, logger, start
     } else if (value === "max") {
       const s = maxPapersScreen(false);
       await editMessage(env, chatId, messageId, s.text, s.keyboard, logger);
+    } else if (value === "users") {
+      if (settings.awaiting) settings = await updateSettings(env, { awaiting: void 0 });
+      const s = allowedUsersScreen(settings);
+      await editMessage(env, chatId, messageId, s.text, s.keyboard, logger);
     } else {
       if (settings.awaiting) settings = await updateSettings(env, { awaiting: void 0 });
       await showSettingsMenu(env, chatId, settings, logger, "", { messageId });
@@ -5620,6 +5822,36 @@ async function handleSettingsCallback(env, query, parts, settings, logger, start
     await afterSettingChange(env, chatId, messageId, next, note, logger);
     return new Response("OK");
   }
+  if (action === "au") {
+    if (value === "add") {
+      const ids = sanitizeAllowedUserIds(settings.allowedUserIds);
+      if (ids.length >= MAX_ALLOWED_USERS) {
+        await answerCallbackQuery(env, query.id, `Already at the maximum of ${MAX_ALLOWED_USERS}.`, logger);
+        return new Response("OK");
+      }
+      await updateSettings(env, { awaiting: "allowed_user" });
+      await answerCallbackQuery(env, query.id, "", logger);
+      await sendTelegramMessage(
+        env.TELEGRAM_BOT_TOKEN,
+        chatId,
+        "\u{1F465} <b>Add an allowed user</b>\nSend me their numeric Telegram user ID (just the number).\n\n<i>They can get it by messaging @userinfobot \u2014 it replies with their ID. After you add them, they should open this bot and press Start once, so reading copies can reach them.</i>",
+        logger,
+        { inline_keyboard: [[{ text: "Cancel", callback_data: "s|m|users" }]] }
+      );
+      return new Response("OK");
+    }
+    if (value === "rm") {
+      const id = Number(parts[3]);
+      const ids = sanitizeAllowedUserIds(settings.allowedUserIds).filter((x) => x !== id);
+      const next = await updateSettings(env, { allowedUserIds: ids, awaiting: void 0 });
+      await answerCallbackQuery(env, query.id, `Removed ${id}`, logger);
+      const s = allowedUsersScreen(next, `\u2705 Removed <code>${id}</code>. They get no reply from now on.`);
+      await editMessage(env, chatId, messageId, s.text, s.keyboard, logger);
+      return new Response("OK");
+    }
+    await answerCallbackQuery(env, query.id, "Unknown action.", logger);
+    return new Response("OK");
+  }
   if (action === "scan") {
     await answerCallbackQuery(env, query.id, "Scanning\u2026", logger);
     await runScan(env, chatId, query.from.id, query.from?.username || "unknown", logger, startScan);
@@ -5646,13 +5878,66 @@ async function handleOffsetText(env, chatId, text, settings, logger) {
   await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, s.text, logger, s.keyboard);
 }
 __name(handleOffsetText, "handleOffsetText");
+async function handleAllowedUserText(env, chatId, text, settings, logger) {
+  const cancel = { inline_keyboard: [[{ text: "Cancel", callback_data: "s|m|users" }]] };
+  const id = parseTelegramUserId(text);
+  if (id === null) {
+    await sendTelegramMessage(
+      env.TELEGRAM_BOT_TOKEN,
+      chatId,
+      "That doesn't look like a Telegram user ID. Send just the number (they can get it from @userinfobot), or tap Cancel.",
+      logger,
+      cancel
+    );
+    return;
+  }
+  if (isOwner(env, settings, id)) {
+    await sendTelegramMessage(
+      env.TELEGRAM_BOT_TOKEN,
+      chatId,
+      "That's an owner ID \u2014 owners already have full control, no need to add it.",
+      logger,
+      cancel
+    );
+    return;
+  }
+  const ids = sanitizeAllowedUserIds(settings.allowedUserIds);
+  if (ids.includes(id)) {
+    await sendTelegramMessage(
+      env.TELEGRAM_BOT_TOKEN,
+      chatId,
+      `<code>${id}</code> is already an allowed user.`,
+      logger,
+      cancel
+    );
+    return;
+  }
+  if (ids.length >= MAX_ALLOWED_USERS) {
+    const next2 = await updateSettings(env, { awaiting: void 0 });
+    const screen2 = allowedUsersScreen(
+      next2,
+      `\u26A0\uFE0F Already at the maximum of ${MAX_ALLOWED_USERS} allowed users \u2014 remove someone first.`
+    );
+    await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, screen2.text, logger, screen2.keyboard);
+    return;
+  }
+  const next = await updateSettings(env, { allowedUserIds: [...ids, id], awaiting: void 0 });
+  logger.info(`allowed user added: ${id} (${ids.length + 1}/${MAX_ALLOWED_USERS})`);
+  const screen = allowedUsersScreen(
+    next,
+    `\u2705 Added <code>${id}</code>. They can now use the paper buttons and /saved, /recent, /stats. Ask them to open this bot and press Start once, so reading copies can reach them.`
+  );
+  await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, screen.text, logger, screen.keyboard);
+}
+__name(handleAllowedUserText, "handleAllowedUserText");
 async function handleStart(env, message, settings, logger) {
   const chatId = message.chat.id;
   const userId = message.from?.id;
   const payload = String(message.text || "").trim().split(/\s+/)[1] || "";
   const authorized = isAuthorizedUser(env, userId, logger, settings.ownerId);
   const owned = hasOwner(env, settings);
-  if (owned && !authorized) {
+  const role = roleOf(env, settings, userId);
+  if (owned && !role) {
     logger.debug(`ignored /start from user ${userId}`);
     return new Response("OK");
   }
@@ -5664,7 +5949,7 @@ async function handleStart(env, message, settings, logger) {
         env.TELEGRAM_BOT_TOKEN,
         chatId,
         `\u{1F44B} <b>Welcome to ${BOT_NAME}!</b>
-You are now the owner of this bot; it answers nobody else. Five quick steps and you're done.
+You are now the owner of this bot; it answers nobody else unless you add them later in /settings \u2192 \u{1F465} Allowed users. Five quick steps and you're done.
 
 Your Telegram ID: <code>${userId}</code>
 <i>Optional: to lock the bot to you even if its storage is ever reset, add <code>OWNER_ID</code> = this number in Cloudflare \u2192 your Worker \u2192 Settings \u2192 Variables and Secrets (type Secret).</i>`,
@@ -5681,6 +5966,16 @@ Your Telegram ID: <code>${userId}</code>
     );
     return new Response("OK");
   }
+  if (role === "allowed") {
+    await sendTelegramMessage(
+      env.TELEGRAM_BOT_TOKEN,
+      chatId,
+      `\u{1F44B} <b>Welcome to ${BOT_NAME}!</b>
+The owner added you, so you can use the buttons under papers (\u{1F44D} \u{1F44E} \u2795 \u2B50 bookmark, \u{1F4F0} read now) and these commands: /saved (your own list), /recent, /stats, /version, /help.`,
+      logger
+    );
+    return new Response("OK");
+  }
   if (authorized) {
     if (settings.onboarded === void 0 && !settings.field && envOwnerId(env) === userId) {
       const next = await updateSettings(env, { onboarded: false });
@@ -5688,7 +5983,7 @@ Your Telegram ID: <code>${userId}</code>
         env.TELEGRAM_BOT_TOKEN,
         chatId,
         `\u{1F44B} <b>Welcome to ${BOT_NAME}!</b>
-This bot is locked to your Telegram ID, so it answers nobody else. Five quick steps and you're done.`,
+This bot is locked to your Telegram ID, so it answers nobody else unless you add them later in /settings \u2192 \u{1F465} Allowed users. Five quick steps and you're done.`,
         logger
       );
       await sendNextOnboardingScreen(env, chatId, next, logger);
@@ -5849,11 +6144,13 @@ function savedKeyboard(bookmarks) {
   return bookmarks.length ? { inline_keyboard: [[{ text: "\u{1F5D1} Clear all", callback_data: "sv|clear" }]] } : void 0;
 }
 __name(savedKeyboard, "savedKeyboard");
-async function handleSavedCallback(env, query, parts, logger) {
+async function handleSavedCallback(env, query, parts, logger, migrateLegacy = false) {
   const chatId = query.message?.chat?.id;
   const messageId = query.message?.message_id;
+  const userId = query.from?.id;
+  const opts = { migrateLegacy };
   if (parts[1] === "clear" && chatId && messageId) {
-    const count = (await getBookmarks(env)).length;
+    const count = (await getBookmarks(env, userId, opts)).length;
     await editMessage(
       env,
       chatId,
@@ -5869,7 +6166,7 @@ async function handleSavedCallback(env, query, parts, logger) {
     return new Response("OK");
   }
   if (parts[1] === "clear2") {
-    const removed = await clearBookmarks(env);
+    const removed = await clearBookmarks(env, userId, opts);
     if (chatId && messageId) {
       await editMessage(env, chatId, messageId, formatSavedList([]), void 0, logger);
     }
@@ -5877,7 +6174,7 @@ async function handleSavedCallback(env, query, parts, logger) {
     return new Response("OK");
   }
   if (chatId && messageId) {
-    const bookmarks = await getBookmarks(env);
+    const bookmarks = await getBookmarks(env, userId, opts);
     await editMessage(env, chatId, messageId, formatSavedList(bookmarks), savedKeyboard(bookmarks), logger);
   }
   await answerCallbackQuery(env, query.id, "", logger);
@@ -5923,18 +6220,20 @@ __name(readChoiceKeyboard, "readChoiceKeyboard");
 async function sendReadChoice(env, query, record, tag, code, flags, logger) {
   const { chatId } = readTarget(query);
   const cached = await peekCachedReadNow(env, record.id);
-  await sendTelegramMessage(
+  const sent = await sendTelegramMessage(
     env.TELEGRAM_BOT_TOKEN,
     chatId,
     formatReadChoice(record, cached?.parts.length),
     logger,
     readChoiceKeyboard(tag, code, flags)
   );
+  return !!sent.ok;
 }
 __name(sendReadChoice, "sendReadChoice");
 async function sendReadNow(env, query, record, logger) {
   const { chatId: targetChatId } = readTarget(query);
-  const { parts } = await buildReadNow(env, record, logger);
+  const { parts: marked } = await buildReadNow(env, record, logger);
+  const parts = toRichParts(marked);
   let sent = 0;
   for (const part of parts) {
     const r = await sendTelegramRichMessage(env.TELEGRAM_BOT_TOKEN, targetChatId, part, logger);
@@ -5970,8 +6269,8 @@ async function sendReadNow(env, query, record, logger) {
 __name(sendReadNow, "sendReadNow");
 async function sendReadHtml(env, query, record, logger) {
   const { chatId: targetChatId } = readTarget(query);
-  const { parts, source } = await buildReadNow(env, record, logger);
-  const html = renderPaperHtml(record, parts);
+  const { parts, source, math } = await buildReadNow(env, record, logger);
+  const html = renderPaperHtml(record, parts, math || []);
   const sent = await sendTelegramDocument(
     env.TELEGRAM_BOT_TOKEN,
     targetChatId,
@@ -5995,12 +6294,18 @@ async function handleCallbackQuery(env, query, logger, startScan) {
   const userId = query.from?.id;
   const data = String(query.data || "");
   const settings = await loadSettings(env);
-  if (!isAuthorizedUser(env, userId, logger, settings.ownerId)) {
+  const role = roleOf(env, settings, userId);
+  if (!role) {
     logger.debug(`ignored callback from user ${userId}`);
     return new Response("OK");
   }
-  logger.info(`callback_query from ${userId}: ${data}`);
+  logger.info(`callback_query from ${userId} (${role}): ${data}`);
   const parts = data.split("|");
+  if (role === "allowed" && parts[0] !== "f" && parts[0] !== "sv" && parts[0] !== "noop") {
+    logger.debug(`ignored owner-only callback ${parts[0]} from allowed user ${userId}`);
+    return new Response("OK");
+  }
+  const migrateLegacy = role === "owner";
   if (parts[0] === "noop") {
     await answerCallbackQuery(env, query.id, "", logger);
     return new Response("OK");
@@ -6011,7 +6316,7 @@ async function handleCallbackQuery(env, query, logger, startScan) {
   if (parts[0] === "rc") return renderReviewCard(env, query, Number(parts[1]), logger);
   if (parts[0] === "rv") return voteReviewCard(env, query, parts[1] === "1", Number(parts[2]), logger);
   if (parts[0] === "ru") return undoEdit(env, query, String(parts[1]), logger);
-  if (parts[0] === "sv") return handleSavedCallback(env, query, parts, logger);
+  if (parts[0] === "sv") return handleSavedCallback(env, query, parts, logger, migrateLegacy);
   if (parts[0] !== "f" || parts.length < 4) {
     await answerCallbackQuery(env, query.id, "Unknown action.", logger);
     return new Response("OK");
@@ -6036,13 +6341,13 @@ async function handleCallbackQuery(env, query, logger, startScan) {
     return new Response("OK");
   }
   if (action === "+") {
-    const saved = await isBookmarked(env, record.id);
+    const saved = await isBookmarked(env, record.id, userId, { migrateLegacy });
     await refreshPaperKeyboard(env, query, tag, code, { expanded: true, saved, voted }, logger);
     await answerCallbackQuery(env, query.id, "", logger);
     return new Response("OK");
   }
   if (action === "s") {
-    const result = await toggleBookmark(env, record);
+    const result = await toggleBookmark(env, record, userId, { migrateLegacy });
     await refreshPaperKeyboard(env, query, tag, code, { expanded: true, saved: result.saved, voted }, logger);
     await answerCallbackQuery(
       env,
@@ -6054,13 +6359,13 @@ async function handleCallbackQuery(env, query, logger, startScan) {
   }
   if (action === "r") {
     const { fromChannel } = readTarget(query);
+    const delivered = await sendReadChoice(env, query, record, tag, code, voted ? flags : "", logger);
     await answerCallbackQuery(
       env,
       query.id,
-      fromChannel ? "\u{1F4F0} Choose how to read it in your bot chat" : "",
+      !delivered && fromChannel ? "Open the bot chat and press Start first, then tap \u{1F4F0} again" : fromChannel ? "\u{1F4F0} Choose how to read it in your bot chat" : "",
       logger
     );
-    await sendReadChoice(env, query, record, tag, code, voted ? flags : "", logger);
     return new Response("OK");
   }
   if (action === "t" || action === "h") {
@@ -6080,12 +6385,12 @@ async function handleCallbackQuery(env, query, logger, startScan) {
     return new Response("OK");
   }
   const vote = action === "1" ? "up" : "down";
-  await recordFeedback(env, tag, code, vote, record);
+  await recordFeedback(env, tag, code, vote, record, userId);
   await answerCallbackQuery(env, query.id, vote === "up" ? "Logged \u{1F44D}" : "Logged \u{1F44E}", logger);
   const expanded = flags.includes("e");
   await refreshPaperKeyboard(env, query, tag, code, {
     expanded,
-    saved: expanded ? await isBookmarked(env, record.id) : void 0,
+    saved: expanded ? await isBookmarked(env, record.id, userId, { migrateLegacy }) : void 0,
     voted: vote
   }, logger);
   logger.info(`feedback ${vote} | ${record.decision} ${record.score} | ${record.title.slice(0, 70)}`);
@@ -6150,15 +6455,16 @@ async function handleUpdateInner(env, update, logger, startScan) {
   if (isPrivateChat && (text === "/start" || text.startsWith("/start ") || text.startsWith("/start@"))) {
     return handleStart(env, message, settings, logger);
   }
-  const authorized = isAuthorizedUser(env, userId, logger, settings.ownerId);
-  if (!isPrivateChat || !authorized) {
+  const role = roleOf(env, settings, userId);
+  const isOwnerRole = role === "owner";
+  if (!isPrivateChat || !role) {
     logger.debug(`ignored message from user ${userId} (private=${isPrivateChat})`);
     return new Response("OK");
   }
   logger.info(
-    `Received ${message.document ? "document" : "message"} from ${userId}: ${settings.awaiting === "cloudflare_token" || settings.awaiting === "github_token" ? "[token]" : redactSecrets(text || message.document?.file_name || "")}`
+    `Received ${message.document ? "document" : "message"} from ${userId}: ${isOwnerRole && (settings.awaiting === "cloudflare_token" || settings.awaiting === "github_token") ? "[token]" : redactSecrets(text || message.document?.file_name || "")}`
   );
-  if (text && !text.startsWith("/") && settings.awaiting === "cloudflare_token") {
+  if (isOwnerRole && text && !text.startsWith("/") && settings.awaiting === "cloudflare_token") {
     await handleCloudflareTokenMessage(env, message, logger);
     if (settings.onboarded === false && await loadCfConnection(env)) {
       const next = await updateSettings(env, { updatesAsked: true, awaiting: void 0 });
@@ -6166,11 +6472,15 @@ async function handleUpdateInner(env, update, logger, startScan) {
     }
     return new Response("OK");
   }
-  if (text && !text.startsWith("/") && (settings.awaiting === "github_token" || looksLikeGitHubToken(text))) {
+  if (isOwnerRole && text && !text.startsWith("/") && (settings.awaiting === "github_token" || looksLikeGitHubToken(text))) {
     await handleTokenMessage(env, message, logger);
     return new Response("OK");
   }
-  if (text === "/update" || text.startsWith("/update@")) {
+  if (isOwnerRole && settings.awaiting === "allowed_user" && text && !text.startsWith("/")) {
+    await handleAllowedUserText(env, chatId, text, settings, logger);
+    return new Response("OK");
+  }
+  if (isOwnerRole && (text === "/update" || text.startsWith("/update@"))) {
     await showUpdateCheck(env, chatId, logger);
     return new Response("OK");
   }
@@ -6180,7 +6490,7 @@ async function handleUpdateInner(env, update, logger, startScan) {
       await sendTelegramMessage(
         env.TELEGRAM_BOT_TOKEN,
         chatId,
-        "No run statistics yet \u2014 they start with the next finished scan (/scan to run one now).",
+        isOwnerRole ? "No run statistics yet \u2014 they start with the next finished scan (/scan to run one now)." : "No run statistics yet \u2014 they start with the next finished scan.",
         logger
       );
       return new Response("OK");
@@ -6207,7 +6517,7 @@ Delivered by source: ${sourceLine}` : "");
     return new Response("OK");
   }
   if (text === "/saved" || text.startsWith("/saved@")) {
-    const bookmarks = await getBookmarks(env);
+    const bookmarks = await getBookmarks(env, userId, { migrateLegacy: isOwnerRole });
     await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, formatSavedList(bookmarks), logger, savedKeyboard(bookmarks));
     return new Response("OK");
   }
@@ -6215,11 +6525,24 @@ Delivered by source: ${sourceLine}` : "");
     await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, versionText(env), logger);
     return new Response("OK");
   }
+  const allowedCommand = text === "/recent" || text.startsWith("/recent ") || text.startsWith("/recent@") || text === "/help" || text.startsWith("/help@");
+  if (role === "allowed" && !allowedCommand) {
+    if (text.startsWith("/") || message.document) {
+      await sendTelegramMessage(
+        env.TELEGRAM_BOT_TOKEN,
+        chatId,
+        "\u{1F512} That one's owner-only. You can use the paper buttons, /saved, /recent, /stats, /version and /help.",
+        logger
+      );
+    }
+    return new Response("OK");
+  }
   if (settings.awaiting === "offset" && text && !text.startsWith("/")) {
     await handleOffsetText(env, chatId, text, settings, logger);
     return new Response("OK");
   }
   if (text === "/settings" || text.startsWith("/settings@")) {
+    if (settings.awaiting === "allowed_user") await updateSettings(env, { awaiting: void 0 });
     if (settings.onboarded === false) await sendNextOnboardingScreen(env, chatId, settings, logger);
     else await showSettingsMenu(env, chatId, settings, logger);
     return new Response("OK");
@@ -6377,7 +6700,12 @@ Nothing was changed.`,
     const reposted = [];
     for (const paper of papersToSend) {
       try {
-        const result = await sendPaperToChats(env, paper, logger);
+        const result = await sendPaperToChats(
+          env,
+          paper,
+          logger,
+          role === "allowed" ? { chatId: userId, kind: "chat" } : void 0
+        );
         if (result.sent > 0) {
           sentCount++;
           reposted.push(paper);
@@ -6580,7 +6908,16 @@ Nothing was changed.`,
     return new Response("OK");
   }
   if (text === "/help" || text.startsWith("/help@")) {
-    const helpMsg = "\u{1F916} <b>Paperboy Commands</b>\n\n/scan - Scan now: query the sources and deliver new papers.\n/settings - Topics, where papers go (this chat or a channel), schedule, papers per delivery, updates.\n/review [list] - Borderline papers (score 3.0-5.0) that were not sent; \u{1F44D} publishes.\n/report [days] - Run history: fetched -> relevant -> sent (default 14 days).\n/feedback - Tally of the \u{1F44D}/\u{1F44E} buttons under delivered papers.\n/topics [section] - Show the topic list.\n/export - Get your topic list as a .txt. Add your own keywords under [include.keywords], then send the file back.\n/add, /remove <section> <term> - Edit one term, e.g. /add keywords graph neural network.\n/reset - Restore your field's preset topic list.\n/recent [n] - Re-send papers from the last run (default 5, max 10).\n/status - Last run time, papers per source, errors.\n/stats - Venue histogram picture and totals for the last 30 runs.\n/saved - \u2B50 papers you bookmarked (tap \u2795 under a paper, then \u2606 Bookmark).\n/update - Check for a new version and update in one tap (I send you a backup first).\n/backup - Get a backup file of your settings and topics. Send it back to restore.\n/version - Show the running version.\n/help - Show this message.\n\nA digest runs automatically once a day at the time set in /settings.\nTap \u{1F44D}/\u{1F44E} under any paper \u2014 votes are kept for two weeks so thresholds can be tuned.\nTap \u2795 under a paper for \u2B50 Bookmark and \u{1F4F0} Read now (the whole paper \u2014 contents, figures, tables \u2014 when an open full text exists).";
+    if (role === "allowed") {
+      await sendTelegramMessage(
+        env.TELEGRAM_BOT_TOKEN,
+        chatId,
+        "\u{1F916} <b>Paperboy</b>\n\nThe owner added you as an allowed user. Under any paper you can tap \u{1F44D} \u{1F44E}, and \u2795 for \u2B50 Bookmark (your own list) and \u{1F4F0} Read now (the whole paper, when an open full text exists).\n\n/saved - \u2B50 papers you bookmarked.\n/recent [n] - Re-send papers from the last run to this chat (default 5, max 10).\n/stats - Venue histogram and totals for the last 30 runs.\n/version - Show the running version.\n/help - Show this message.",
+        logger
+      );
+      return new Response("OK");
+    }
+    const helpMsg = "\u{1F916} <b>Paperboy Commands</b>\n\n/scan - Scan now: query the sources and deliver new papers.\n/settings - Topics, where papers go (this chat or a channel), schedule, papers per delivery, allowed users, updates.\n/review [list] - Borderline papers (score 3.0-5.0) that were not sent; \u{1F44D} publishes.\n/report [days] - Run history: fetched -> relevant -> sent (default 14 days).\n/feedback - Tally of the \u{1F44D}/\u{1F44E} buttons under delivered papers.\n/topics [section] - Show the topic list.\n/export - Get your topic list as a .txt. Add your own keywords under [include.keywords], then send the file back.\n/add, /remove <section> <term> - Edit one term, e.g. /add keywords graph neural network.\n/reset - Restore your field's preset topic list.\n/recent [n] - Re-send papers from the last run (default 5, max 10).\n/status - Last run time, papers per source, errors.\n/stats - Venue histogram picture and totals for the last 30 runs.\n/saved - \u2B50 papers you bookmarked (tap \u2795 under a paper, then \u2606 Bookmark).\n/update - Check for a new version and update in one tap (I send you a backup first).\n/backup - Get a backup file of your settings and topics. Send it back to restore.\n/version - Show the running version.\n/help - Show this message.\n\nA digest runs automatically once a day at the time set in /settings.\nTap \u{1F44D}/\u{1F44E} under any paper \u2014 votes are kept for two weeks so thresholds can be tuned.\nTap \u2795 under a paper for \u2B50 Bookmark and \u{1F4F0} Read now (the whole paper \u2014 contents, figures, tables \u2014 when an open full text exists).";
     await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, helpMsg, logger);
     return new Response("OK");
   }
@@ -6596,14 +6933,16 @@ async function handleTelegramUpdate(env, update, logger, startScan) {
     const fromId = update?.message?.from?.id ?? update?.callback_query?.from?.id;
     let operator = false;
     try {
-      operator = isAuthorizedUser(env, fromId, logger, (await loadSettings(env)).ownerId);
+      operator = roleOf(env, await loadSettings(env), fromId) !== null;
     } catch {
       operator = false;
     }
-    if (chatId && operator) {
+    const chatType = update?.message?.chat?.type ?? update?.callback_query?.message?.chat?.type;
+    const errorChatId = chatType === "private" ? chatId : fromId;
+    if (errorChatId && operator) {
       await sendTelegramMessage(
         env.TELEGRAM_BOT_TOKEN,
-        chatId,
+        errorChatId,
         `\u26A0\uFE0F That command failed: ${escapeHtml(String(e))}
 <i>Nothing was changed.</i>`,
         logger
