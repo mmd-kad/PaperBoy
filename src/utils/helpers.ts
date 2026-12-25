@@ -28,45 +28,110 @@ export function normalizeTitle(title: string): string {
 }
 
 /**
+ * arXiv ID without its version suffix: "2301.12345v2" -> "2301.12345".
+ * The version is not part of the paper's identity: v2 of a paper already sent
+ * as v1 is the same paper, and Semantic Scholar reports the ID with no version
+ * at all, so keeping the suffix made both look like new papers.
+ */
+export function normalizeArxivId(arxivId: string): string {
+  return arxivId.trim().toLowerCase().replace(/(\d)v\d+$/, "$1");
+}
+
+/**
  * Generate a unique ID for a paper based on available identifiers
  */
 export function generatePaperId(paper: Omit<Paper, "id">): string {
   if (paper.doi) return `doi:${paper.doi.toLowerCase()}`;
-  if (paper.arxivId) return `arxiv:${paper.arxivId.toLowerCase()}`;
+  if (paper.arxivId) return `arxiv:${normalizeArxivId(paper.arxivId)}`;
   return `title:${normalizeTitle(paper.title)}`;
+}
+
+/** What identifies a paper for the sent-ledger: its id plus any other IDs it carries. */
+export interface PaperIdentity {
+  id: string;
+  arxivId?: string;
+  doi?: string;
+}
+
+/**
+ * Every sent-ledger key that could mean "this paper was already sent".
+ * Besides the paper's own id and its DOI/arXiv aliases (the same preprint can
+ * arrive as doi:… from one source and arxiv:… from another), this includes the
+ * old versioned arXiv keys ("arxiv:2301.12345v1") written before IDs were
+ * normalized, so upgrading does not resend recently sent papers. Lower
+ * versions than the one in hand are included (sent as v1, back as v2), capped
+ * so a high version number cannot fan out into many KV reads.
+ */
+export function sentCheckIds(paper: string | PaperIdentity): string[] {
+  const p: PaperIdentity = typeof paper === "string" ? { id: paper } : paper;
+  const ids = new Set<string>([p.id]);
+  if (p.doi) ids.add(`doi:${p.doi.toLowerCase()}`);
+  const rawArxiv = p.arxivId?.trim().toLowerCase();
+  if (rawArxiv) {
+    const base = normalizeArxivId(rawArxiv);
+    ids.add(`arxiv:${base}`);
+    const version = rawArxiv.match(/v(\d+)$/)?.[1];
+    if (version) {
+      const n = parseInt(version, 10);
+      for (let v = n; v >= Math.max(1, n - 9); v--) ids.add(`arxiv:${base}v${v}`);
+    } else {
+      // No version in hand (e.g. Semantic Scholar): the legacy key, if any,
+      // was most likely written for v1.
+      ids.add(`arxiv:${base}v1`);
+    }
+  } else if (p.id.startsWith("arxiv:")) {
+    ids.add(`${p.id}v1`);
+  }
+  return [...ids];
+}
+
+/** Keys to write when a paper is sent: its id and aliases, never legacy forms. */
+export function sentMarkIds(paper: string | PaperIdentity): string[] {
+  const p: PaperIdentity = typeof paper === "string" ? { id: paper } : paper;
+  const ids = new Set<string>([p.id]);
+  if (p.doi) ids.add(`doi:${p.doi.toLowerCase()}`);
+  if (p.arxivId) ids.add(`arxiv:${normalizeArxivId(p.arxivId)}`);
+  return [...ids];
 }
 
 /**
  * Check if a paper has already been sent using KV
  */
-export async function isPaperSent(env: any, paperId: string): Promise<boolean> {
-  const key = `${KV_KEY_PREFIX}${paperId}`;
-  const result = await env.PAPER_KV.get(key);
-  return result !== null;
+export async function isPaperSent(env: any, paper: string | PaperIdentity): Promise<boolean> {
+  const results = await Promise.all(
+    sentCheckIds(paper).map(id => env.PAPER_KV.get(`${KV_KEY_PREFIX}${id}`))
+  );
+  return results.some(r => r !== null);
 }
 
 /**
  * Mark a paper as sent in KV with TTL
  */
-export async function markPaperSent(env: any, paperId: string): Promise<void> {
-  const key = `${KV_KEY_PREFIX}${paperId}`;
-  const ttlSeconds = KV_TTL_DAYS * 24 * 60 * 60;
-  await env.PAPER_KV.put(key, Date.now().toString(), { expirationTtl: ttlSeconds });
+export async function markPaperSent(env: any, paper: string | PaperIdentity): Promise<void> {
+  await batchMarkPaperSent(env, sentMarkIds(paper));
 }
 
 /**
- * Batch check multiple papers in KV
+ * Batch check multiple papers in KV. Accepts bare ids or paper identities;
+ * the result is keyed by each paper's own id.
  */
-export async function batchIsPaperSent(env: any, paperIds: string[]): Promise<Map<string, boolean>> {
+export async function batchIsPaperSent(env: any, papers: (string | PaperIdentity)[]): Promise<Map<string, boolean>> {
   const results = new Map<string, boolean>();
-  if (paperIds.length === 0) return results;
+  if (papers.length === 0) return results;
 
+  const checks = papers.map(p => sentCheckIds(p));
   const kvResults = await Promise.all(
-    paperIds.map(id => env.PAPER_KV.get(`${KV_KEY_PREFIX}${id}`))
+    checks.flat().map(id => env.PAPER_KV.get(`${KV_KEY_PREFIX}${id}`))
   );
 
-  paperIds.forEach((id, i) => {
-    results.set(id, kvResults[i] !== null);
+  let i = 0;
+  papers.forEach((p, j) => {
+    const id = typeof p === "string" ? p : p.id;
+    let sent = false;
+    for (let k = 0; k < checks[j].length; k++) {
+      if (kvResults[i++] !== null) sent = true;
+    }
+    results.set(id, sent);
   });
 
   return results;

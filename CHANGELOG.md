@@ -5,6 +5,11 @@ the owner is told an update is available. Keep them short and in plain English.
 Bullets under a "### Manual wrangler steps" heading are shown as a manual step
 (an update never changes your wrangler.toml).
 
+## 1.5.1 — 2026-12-25
+
+- Fixed: the same arXiv paper could be sent twice when a new version (v2) appeared, or when it also turned up via Semantic Scholar. Papers are now recognised by their arXiv ID without the version number, and papers sent before this update are still recognised.
+- Fixed: Crossref papers could be missed when the publisher only gave a month and year, or deposited the record late. Newness is now judged by when Crossref first received the paper, not its publication date (the date shown on the paper is unchanged).
+
 ## 1.5.0 — 2026-12-24
 
 - New: every delivery now ends with a picture — a histogram of where this run's papers came from (which journals, conferences and arXiv categories repeat most). The caption shows the funnel: checked → matched your topics → delivered.

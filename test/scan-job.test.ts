@@ -179,6 +179,23 @@ describe("a scan job", () => {
     expect(texts().at(-1)).toContain("no new papers");
   });
 
+  it("delivers a just-deposited Crossref paper whose publication date is month-only and old", async () => {
+    const env = await owner();
+    await startScanJob(env, "manual", { reportChatId: 42 });
+    // Published "2026-11" (reads as 2026-11-01, outside the freshness window)
+    // but first deposited at Crossref an hour ago: it is new and must arrive.
+    const monthOnly = { ...paper(7, "Crossref"), publishedAt: recent(24 * 40), indexedAt: recent(1) };
+    const fetchers = {
+      Crossref: async () => ({ source: "Crossref", papers: [monthOnly], errors: [] }),
+      arXiv: async () => ({ source: "arXiv", papers: [], errors: [], exhausted: true }),
+      "Semantic Scholar": async () => ({ source: "Semantic Scholar", papers: [], errors: [] }),
+    } as any;
+    await drain(env, fetchers);
+    const delivered = texts().filter(t => t.includes("Wideband"));
+    expect(delivered).toHaveLength(1);
+    expect(delivered[0]).toContain(recent(24 * 40).substring(0, 10)); // displayed date unchanged
+  });
+
   it("resumes after an invocation is killed mid-step, and skips a step that keeps dying", async () => {
     const env = await owner();
     await startScanJob(env, "manual", { reportChatId: 42 });

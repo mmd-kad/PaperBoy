@@ -148,7 +148,7 @@ export async function fetchFromArxiv(
   try {
     // Build User-Agent with contact email from environment
     const contactEmail = logger.env?.CONTACT_EMAIL || "";
-    const userAgent = `paperboy/1.4 (+https://github.com/mmd-kad/Paper-Boy${contactEmail ? `; mailto:${contactEmail}` : ""})`;
+    const userAgent = `paperboy/1.4 (+https://github.com/mmd-kad/PaperBoy${contactEmail ? `; mailto:${contactEmail}` : ""})`;
 
     const seen = new Set<string>();
     const maxPages = options.maxPages ?? logger.arxivPages ?? ARXIV_MAX_PAGES;

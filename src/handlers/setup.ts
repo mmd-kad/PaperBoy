@@ -41,7 +41,7 @@ export function page(title: string, body: string, status = 200, head = ""): Resp
   .hint { color:var(--muted); font-size:.88rem; margin:4px 0 0; }
 </style></head>
 <body><main><div class="card">${body}</div>
-<p class="muted" style="text-align:center">${BOT_NAME} · <a href="https://github.com/mmd-kad/Paper-Boy">GitHub</a></p></main></body></html>`;
+<p class="muted" style="text-align:center">${BOT_NAME} · <a href="https://github.com/mmd-kad/PaperBoy">GitHub</a></p></main></body></html>`;
   return new Response(html, {
     status,
     headers: {

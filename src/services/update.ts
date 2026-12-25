@@ -21,7 +21,7 @@ export const UPDATE_NOTIFIED_KEY = "update:notified";
 export const UPDATE_PENDING_KEY = "update:pending";
 export const GITHUB_KEY = "secret:github_connection";
 export const REPO_CHOICES_KEY = "update:repo_choices";
-export const DEFAULT_UPSTREAM_REPO = "mmd-kad/Paper-Boy";
+export const DEFAULT_UPSTREAM_REPO = "mmd-kad/PaperBoy";
 export const DEFAULT_UPSTREAM_BRANCH = "main";
 export const MANIFEST_PATH = "update/manifest.json";
 export const VERSION_PATH = "update/version.json";
@@ -32,7 +32,7 @@ export const PENDING_GIVE_UP_MS = 3 * 86400 * 1000;
 
 const GITHUB_API = "https://api.github.com";
 const GITHUB_RAW = "https://raw.githubusercontent.com";
-const USER_AGENT = "paperboy-updater (+https://github.com/mmd-kad/Paper-Boy)";
+const USER_AGENT = "paperboy-updater (+https://github.com/mmd-kad/PaperBoy)";
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const BRANCH_RE = /^[A-Za-z0-9_./-]+$/;
 

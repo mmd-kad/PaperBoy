@@ -328,26 +328,64 @@ function normalizeTitle(title) {
   return title.toLowerCase().replace(/[^\w\s]/g, " ").replace(/\s+/g, " ").trim();
 }
 __name(normalizeTitle, "normalizeTitle");
+function normalizeArxivId(arxivId) {
+  return arxivId.trim().toLowerCase().replace(/(\d)v\d+$/, "$1");
+}
+__name(normalizeArxivId, "normalizeArxivId");
 function generatePaperId(paper) {
   if (paper.doi) return `doi:${paper.doi.toLowerCase()}`;
-  if (paper.arxivId) return `arxiv:${paper.arxivId.toLowerCase()}`;
+  if (paper.arxivId) return `arxiv:${normalizeArxivId(paper.arxivId)}`;
   return `title:${normalizeTitle(paper.title)}`;
 }
 __name(generatePaperId, "generatePaperId");
-async function markPaperSent(env, paperId) {
-  const key = `${KV_KEY_PREFIX}${paperId}`;
-  const ttlSeconds = KV_TTL_DAYS * 24 * 60 * 60;
-  await env.PAPER_KV.put(key, Date.now().toString(), { expirationTtl: ttlSeconds });
+function sentCheckIds(paper) {
+  const p = typeof paper === "string" ? { id: paper } : paper;
+  const ids = /* @__PURE__ */ new Set([p.id]);
+  if (p.doi) ids.add(`doi:${p.doi.toLowerCase()}`);
+  const rawArxiv = p.arxivId?.trim().toLowerCase();
+  if (rawArxiv) {
+    const base = normalizeArxivId(rawArxiv);
+    ids.add(`arxiv:${base}`);
+    const version = rawArxiv.match(/v(\d+)$/)?.[1];
+    if (version) {
+      const n = parseInt(version, 10);
+      for (let v = n; v >= Math.max(1, n - 9); v--) ids.add(`arxiv:${base}v${v}`);
+    } else {
+      ids.add(`arxiv:${base}v1`);
+    }
+  } else if (p.id.startsWith("arxiv:")) {
+    ids.add(`${p.id}v1`);
+  }
+  return [...ids];
+}
+__name(sentCheckIds, "sentCheckIds");
+function sentMarkIds(paper) {
+  const p = typeof paper === "string" ? { id: paper } : paper;
+  const ids = /* @__PURE__ */ new Set([p.id]);
+  if (p.doi) ids.add(`doi:${p.doi.toLowerCase()}`);
+  if (p.arxivId) ids.add(`arxiv:${normalizeArxivId(p.arxivId)}`);
+  return [...ids];
+}
+__name(sentMarkIds, "sentMarkIds");
+async function markPaperSent(env, paper) {
+  await batchMarkPaperSent(env, sentMarkIds(paper));
 }
 __name(markPaperSent, "markPaperSent");
-async function batchIsPaperSent(env, paperIds) {
+async function batchIsPaperSent(env, papers) {
   const results = /* @__PURE__ */ new Map();
-  if (paperIds.length === 0) return results;
+  if (papers.length === 0) return results;
+  const checks = papers.map((p) => sentCheckIds(p));
   const kvResults = await Promise.all(
-    paperIds.map((id) => env.PAPER_KV.get(`${KV_KEY_PREFIX}${id}`))
+    checks.flat().map((id) => env.PAPER_KV.get(`${KV_KEY_PREFIX}${id}`))
   );
-  paperIds.forEach((id, i) => {
-    results.set(id, kvResults[i] !== null);
+  let i = 0;
+  papers.forEach((p, j) => {
+    const id = typeof p === "string" ? p : p.id;
+    let sent = false;
+    for (let k = 0; k < checks[j].length; k++) {
+      if (kvResults[i++] !== null) sent = true;
+    }
+    results.set(id, sent);
   });
   return results;
 }
@@ -751,7 +789,7 @@ var BOT_NAME = "Paperboy";
 // package.json
 var package_default = {
   name: "paperboy",
-  version: "1.5.0",
+  version: "1.5.1",
   description: "Self-hosted Telegram paper digest: fetches new papers, filters them with an editable relevance taxonomy, sends the relevant ones to your chat or channel. Runs on Cloudflare Workers (free plan).",
   main: "src/index.ts",
   scripts: {
@@ -1338,7 +1376,7 @@ var UPDATE_NOTIFIED_KEY = "update:notified";
 var UPDATE_PENDING_KEY = "update:pending";
 var GITHUB_KEY = "secret:github_connection";
 var REPO_CHOICES_KEY = "update:repo_choices";
-var DEFAULT_UPSTREAM_REPO = "mmd-kad/Paper-Boy";
+var DEFAULT_UPSTREAM_REPO = "mmd-kad/PaperBoy";
 var DEFAULT_UPSTREAM_BRANCH = "main";
 var MANIFEST_PATH = "update/manifest.json";
 var VERSION_PATH = "update/version.json";
@@ -1347,7 +1385,7 @@ var PENDING_HINT_AFTER_MS = 2 * 3600 * 1e3;
 var PENDING_GIVE_UP_MS = 3 * 86400 * 1e3;
 var GITHUB_API = "https://api.github.com";
 var GITHUB_RAW = "https://raw.githubusercontent.com";
-var USER_AGENT = "paperboy-updater (+https://github.com/mmd-kad/Paper-Boy)";
+var USER_AGENT = "paperboy-updater (+https://github.com/mmd-kad/PaperBoy)";
 var REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 var BRANCH_RE = /^[A-Za-z0-9_./-]+$/;
 function parseVersion(v) {
@@ -1683,7 +1721,7 @@ var CF_KEY = "secret:cloudflare_connection";
 var CF_CHOICES_KEY = "update:cf_choices";
 var CF_API = "https://api.cloudflare.com/client/v4";
 var GITHUB_RAW2 = "https://raw.githubusercontent.com";
-var USER_AGENT2 = "paperboy-updater (+https://github.com/mmd-kad/Paper-Boy)";
+var USER_AGENT2 = "paperboy-updater (+https://github.com/mmd-kad/PaperBoy)";
 var ACCOUNT_RE = /^[0-9a-f]{32}$/;
 var SCRIPT_RE = /^[a-z0-9][a-z0-9_-]{0,62}$/;
 function looksLikeCloudflareToken(text) {
@@ -4278,7 +4316,7 @@ Nothing in the taxonomy was changed \u2014 rejection never removes a term.`,
   }
   const published = await sendPaperToChats(env, entry, logger);
   if (published.sent > 0) {
-    await batchMarkPaperSent(env, [entry.id]);
+    await batchMarkPaperSent(env, sentMarkIds(entry));
   }
   const taxonomy = await loadTaxonomy(env);
   const candidates = extractCandidateTerms(entry, taxonomy, 1);
@@ -5573,7 +5611,7 @@ function page(title, body, status = 200, head = "") {
   .hint { color:var(--muted); font-size:.88rem; margin:4px 0 0; }
 </style></head>
 <body><main><div class="card">${body}</div>
-<p class="muted" style="text-align:center">${BOT_NAME} \xB7 <a href="https://github.com/mmd-kad/Paper-Boy">GitHub</a></p></main></body></html>`;
+<p class="muted" style="text-align:center">${BOT_NAME} \xB7 <a href="https://github.com/mmd-kad/PaperBoy">GitHub</a></p></main></body></html>`;
   return new Response(html, {
     status,
     headers: {
@@ -5906,7 +5944,7 @@ async function fetchFromArxiv(options, logger, _apiKey) {
   );
   try {
     const contactEmail = logger.env?.CONTACT_EMAIL || "";
-    const userAgent = `paperboy/1.4 (+https://github.com/mmd-kad/Paper-Boy${contactEmail ? `; mailto:${contactEmail}` : ""})`;
+    const userAgent = `paperboy/1.4 (+https://github.com/mmd-kad/PaperBoy${contactEmail ? `; mailto:${contactEmail}` : ""})`;
     const seen = /* @__PURE__ */ new Set();
     const maxPages = options.maxPages ?? logger.arxivPages ?? ARXIV_MAX_PAGES;
     let totalEntries = 0;
@@ -5996,6 +6034,7 @@ function parseCrossrefWork(work) {
     return null;
   }
   const publishedAt = parseDate(work.published || work["published-online"] || work["published-print"]);
+  const indexedAt = work.created?.["date-time"] || work.deposited?.["date-time"] || void 0;
   const url = work.URL || `https://doi.org/${work.DOI}`;
   const journalName = work.event?.name || work["container-title"]?.[0] || work["short-container-title"]?.[0] || "Crossref";
   const journalUrl = work.publisher ? `https://www.${work.publisher.toLowerCase().replace(/\s+/g, "").replace(/[^a-z0-9]/g, "")}.com` : void 0;
@@ -6014,6 +6053,7 @@ function parseCrossrefWork(work) {
     url,
     abstract,
     publishedAt,
+    indexedAt,
     authors: work.author?.map((a) => `${a.given} ${a.family}`.trim()) || [],
     doi: work.DOI,
     journal: journalName,
@@ -6021,7 +6061,7 @@ function parseCrossrefWork(work) {
   };
 }
 __name(parseCrossrefWork, "parseCrossrefWork");
-var CROSSREF_SELECT = "DOI,title,abstract,author,container-title,short-container-title,event,type,published,published-online,published-print,URL,publisher";
+var CROSSREF_SELECT = "DOI,title,abstract,author,container-title,short-container-title,event,type,published,published-online,published-print,created,deposited,URL,publisher";
 async function fetchFromCrossref(options, logger, _apiKey) {
   const papers = [];
   const errors = [];
@@ -6030,7 +6070,7 @@ async function fetchFromCrossref(options, logger, _apiKey) {
   const to = options.toDate.substring(0, 10);
   const contactEmail = logger.env?.CONTACT_EMAIL || "";
   const mailtoParam = contactEmail ? `&mailto=${encodeURIComponent(contactEmail)}` : "";
-  const url = `${CROSSREF_API_BASE}?query=${encodeURIComponent(query)}&filter=from-pub-date:${from},until-pub-date:${to}&rows=${options.maxResults || 100}&sort=published&order=desc&select=${CROSSREF_SELECT}${mailtoParam}`;
+  const url = `${CROSSREF_API_BASE}?query=${encodeURIComponent(query)}&filter=from-created-date:${from},until-created-date:${to}&rows=${options.maxResults || 100}&sort=deposited&order=desc&select=${CROSSREF_SELECT}${mailtoParam}`;
   logger.debug(`Crossref query: ${query}`);
   try {
     const userAgent = `paperboy/1.4 (+https://github.com/mmd-kad/PaperBoy${contactEmail ? `; mailto:${contactEmail}` : ""})`;
@@ -6051,9 +6091,10 @@ async function fetchFromCrossref(options, logger, _apiKey) {
     for (const work of data.message.items) {
       try {
         const paper = parseCrossrefWork(work);
-        if (paper) {
-          papers.push(paper);
-        }
+        if (!paper) continue;
+        const indexedDay = paper.indexedAt?.substring(0, 10);
+        if (indexedDay && (indexedDay < from || indexedDay > to)) continue;
+        papers.push(paper);
       } catch (e) {
         errors.push(`Failed to parse Crossref work: ${e}`);
       }
@@ -6116,7 +6157,7 @@ async function fetchFromSemanticScholar(options, logger, apiKey) {
   const url = `${SEMANTIC_SCHOLAR_API_BASE}/paper/search?query=${encodeURIComponent(query)}&limit=${options.maxResults || 100}&fields=${fields}`;
   logger.debug(`Semantic Scholar query: ${query}`);
   const contactEmail = logger.env?.CONTACT_EMAIL || "";
-  const userAgent = `paperboy/1.4 (+https://github.com/mmd-kad/Paper-Boy${contactEmail ? `; mailto:${contactEmail}` : ""})`;
+  const userAgent = `paperboy/1.4 (+https://github.com/mmd-kad/PaperBoy${contactEmail ? `; mailto:${contactEmail}` : ""})`;
   const headers = {
     "User-Agent": userAgent,
     "x-api-key": apiKey
@@ -6391,7 +6432,7 @@ async function runScanSteps(env, logger, budget, deps = {}) {
         lock(12e4);
         await save();
         const batch = remaining.slice(0, room);
-        const already = await batchIsPaperSent(env, batch);
+        const already = await batchIsPaperSent(env, batch.map((id) => job.accepted.find((p) => p.id === id) ?? id));
         for (const id of batch) {
           if (already.get(id)) {
             job.sent.push(id);
@@ -6406,7 +6447,7 @@ async function runScanSteps(env, logger, budget, deps = {}) {
           result.sends++;
           try {
             const r = await sendPaperToChats(env, paper, logger, job.target);
-            if (r.sent > 0) await markPaperSent(env, id);
+            if (r.sent > 0) await markPaperSent(env, paper);
             else job.failed++;
           } catch (e) {
             job.failed++;
@@ -6446,6 +6487,7 @@ function compact(p) {
     url: p.url,
     abstract: (p.abstract || "").slice(0, ABSTRACT_KEEP_CHARS),
     publishedAt: p.publishedAt,
+    indexedAt: p.indexedAt,
     authors: (p.authors || []).slice(0, 8),
     doi: p.doi,
     arxivId: p.arxivId,
@@ -6469,14 +6511,18 @@ async function absorb(env, job, step, res, logger) {
   if (step.source === "arXiv" && res.exhausted && !job.exhaustedChunks.includes(step.chunk)) job.exhaustedChunks.push(step.chunk);
   const seen = new Set(job.seen);
   const fresh = res.papers.filter((p) => {
-    if (seen.has(p.id)) return false;
-    seen.add(p.id);
+    const aliases = [p.id];
+    if (p.doi) aliases.push(`doi:${p.doi.toLowerCase()}`);
+    if (p.arxivId) aliases.push(`arxiv:${normalizeArxivId(p.arxivId)}`);
+    if (aliases.some((a) => seen.has(a))) return false;
+    for (const a of aliases) seen.add(a);
     return true;
   });
   job.seen = [...seen];
   for (const p of fresh) {
+    const seenAt = p.indexedAt || p.publishedAt;
     const newest = job.newestBySource[step.source];
-    if (!newest || p.publishedAt > newest) job.newestBySource[step.source] = p.publishedAt;
+    if (!newest || seenAt > newest) job.newestBySource[step.source] = seenAt;
   }
   if (fresh.length === 0) return;
   const taxonomy = await loadTaxonomy(env);
@@ -6511,15 +6557,16 @@ function sortByScoreThenDate(papers) {
   return [...papers].sort((a, b) => {
     const byScore = (b.score ?? 0) - (a.score ?? 0);
     if (Math.abs(byScore) > 1e-3) return byScore;
-    return new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime();
+    return new Date(b.indexedAt || b.publishedAt).getTime() - new Date(a.indexedAt || a.publishedAt).getTime();
   });
 }
 __name(sortByScoreThenDate, "sortByScoreThenDate");
 async function prepareSend(env, job, logger) {
   await saveReviewList(env, job.review.slice(0, REVIEW_LIST_CAP));
   const cutoff = Date.now() - FRESHNESS_HOURS * 3600 * 1e3;
-  const candidates = job.accepted.filter((p) => new Date(p.publishedAt).getTime() >= cutoff).map((p) => p.id);
-  const sentMap = candidates.length ? await batchIsPaperSent(env, candidates) : /* @__PURE__ */ new Map();
+  const candidatePapers = job.accepted.filter((p) => new Date(p.indexedAt || p.publishedAt).getTime() >= cutoff);
+  const candidates = candidatePapers.map((p) => p.id);
+  const sentMap = candidates.length ? await batchIsPaperSent(env, candidatePapers) : /* @__PURE__ */ new Map();
   const unsent = candidates.filter((id) => !sentMap.get(id));
   job.newCount = unsent.length;
   job.queue = unsent.slice(0, job.maxPapers);

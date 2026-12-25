@@ -15,6 +15,10 @@ interface CrossrefWork {
   "published-print": { "date-parts": number[][] } | null;
   "published-online": { "date-parts": number[][] } | null;
   author: Array<{ given: string; family: string }>;
+  // When Crossref first received the record ("created") and when it was last
+  // (re)deposited. Recency is judged on these, not the publication date.
+  created?: { "date-time": string; timestamp?: number } | null;
+  deposited?: { "date-time": string; timestamp?: number } | null;
   URL: string | null;
   "container-title": string[];
   type: string;
@@ -88,6 +92,11 @@ export function parseCrossrefWork(work: CrossrefWork): Paper | null {
   }
 
   const publishedAt = parseDate(work.published || work["published-online"] || work["published-print"]);
+  // Displayed date stays the publication date; indexedAt (first deposit at
+  // Crossref) is what recency/freshness checks use. A month-only publication
+  // date parses as the 1st and used to fall outside the window even when the
+  // record had only just been deposited.
+  const indexedAt = work.created?.["date-time"] || work.deposited?.["date-time"] || undefined;
   const url = work.URL || `https://doi.org/${work.DOI}`;
   const journalName = work.event?.name || work["container-title"]?.[0] || work["short-container-title"]?.[0] || "Crossref";
   const journalUrl = work.publisher ? `https://www.${work.publisher.toLowerCase().replace(/\s+/g, "").replace(/[^a-z0-9]/g, "")}.com` : undefined;
@@ -108,6 +117,7 @@ export function parseCrossrefWork(work: CrossrefWork): Paper | null {
     url,
     abstract,
     publishedAt,
+    indexedAt,
     authors: work.author?.map(a => `${a.given} ${a.family}`.trim()) || [],
     doi: work.DOI,
     journal: journalName,
@@ -116,7 +126,7 @@ export function parseCrossrefWork(work: CrossrefWork): Paper | null {
 }
 
 /** Only the fields parseCrossrefWork reads. */
-export const CROSSREF_SELECT = "DOI,title,abstract,author,container-title,short-container-title,event,type,published,published-online,published-print,URL,publisher";
+export const CROSSREF_SELECT = "DOI,title,abstract,author,container-title,short-container-title,event,type,published,published-online,published-print,created,deposited,URL,publisher";
 
 export async function fetchFromCrossref(
   options: FetchOptions,
@@ -134,8 +144,13 @@ export async function fetchFromCrossref(
   const mailtoParam = contactEmail ? `&mailto=${encodeURIComponent(contactEmail)}` : "";
   // select keeps records small (full records were ~4x the bytes). No has-abstract
   // filter: see parseCrossrefWork.
-  const url = `${CROSSREF_API_BASE}?query=${encodeURIComponent(query)}&filter=from-pub-date:${from},until-pub-date:${to}` +
-    `&rows=${options.maxResults || 100}&sort=published&order=desc&select=${CROSSREF_SELECT}${mailtoParam}`;
+  // Recency is when Crossref first received the record (from-created-date),
+  // not the publication date: month-only publication dates read as the 1st of
+  // the month and fell outside the window, and late-deposited papers were
+  // missed entirely. Sorting by deposit keeps those papers from being buried
+  // under the rows limit the same way.
+  const url = `${CROSSREF_API_BASE}?query=${encodeURIComponent(query)}&filter=from-created-date:${from},until-created-date:${to}` +
+    `&rows=${options.maxResults || 100}&sort=deposited&order=desc&select=${CROSSREF_SELECT}${mailtoParam}`;
 
   logger.debug(`Crossref query: ${query}`);
 
@@ -163,9 +178,14 @@ export async function fetchFromCrossref(
     for (const work of data.message.items) {
       try {
         const paper = parseCrossrefWork(work);
-        if (paper) {
-          papers.push(paper);
-        }
+        if (!paper) continue;
+        // Belt and braces with the from-created-date filter above: a record
+        // first deposited outside the window is not new, whatever its
+        // publication date says. No created date in the record: keep it and
+        // let the server-side filter be the judge.
+        const indexedDay = paper.indexedAt?.substring(0, 10);
+        if (indexedDay && (indexedDay < from || indexedDay > to)) continue;
+        papers.push(paper);
       } catch (e) {
         errors.push(`Failed to parse Crossref work: ${e}`);
       }

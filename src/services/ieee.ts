@@ -175,7 +175,7 @@ export async function fetchFromIEEE(
 
   try {
     const contactEmail = logger.env?.CONTACT_EMAIL || "";
-    const userAgent = `paperboy/1.4 (+https://github.com/mmd-kad/Paper-Boy${contactEmail ? `; mailto:${contactEmail}` : ""})`;
+    const userAgent = `paperboy/1.4 (+https://github.com/mmd-kad/PaperBoy${contactEmail ? `; mailto:${contactEmail}` : ""})`;
 
     const response = await fetchWithRetry(
       url,

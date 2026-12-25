@@ -71,7 +71,7 @@ Install it yourself, still without Git: in the
 [Cloudflare dashboard](https://dash.cloudflare.com) go to **Workers & Pages → Create →
 Start with Hello World**, name it `paperboy`, tap **Deploy**, then **Edit code**, delete
 everything, paste all of
-[update/worker.js](https://raw.githubusercontent.com/mmd-kad/Paper-Boy/main/update/worker.js),
+[update/worker.js](https://raw.githubusercontent.com/mmd-kad/PaperBoy/main/update/worker.js),
 tap **Deploy**, and open your Worker's address. The same form appears there (the Telegram
 user ID is optional on that page: leave it empty and you claim the bot with a one-time
 link instead). Do it right after creating the Worker, before anyone else finds the address.
@@ -82,7 +82,7 @@ The installer is one small, stateless Worker: no storage, no secrets, no logs.
 The public one at <https://installer.paperboy-bot.workers.dev> is run by the maintainer. To host your own copy,
 create a Worker the same way (**Workers & Pages → Create → Start with Hello World**, any
 name, for example `installer`), tap **Edit code**, paste all of
-[installer/worker.js](https://raw.githubusercontent.com/mmd-kad/Paper-Boy/main/installer/worker.js),
+[installer/worker.js](https://raw.githubusercontent.com/mmd-kad/PaperBoy/main/installer/worker.js),
 and tap **Deploy**. Its address (`https://<name>.<your-subdomain>.workers.dev`) is then your
 installer; share it with anyone who wants a bot. After each Paperboy release, paste the new
 `installer/worker.js` again. Source: [`installer/`](installer/).
@@ -575,8 +575,8 @@ count as already owned, so no claim code is shown.
 
 ```bash
 # 1. Install
-git clone https://github.com/mmd-kad/Paper-Boy.git
-cd Paper-Boy
+git clone https://github.com/mmd-kad/PaperBoy.git
+cd PaperBoy
 npm ci
 
 # 2. Log in and set the bot token (prompts for the value)
@@ -666,7 +666,7 @@ repo, nothing redeploys it: run `git pull && npm run deploy` there instead.
 No keys. The bot only sends the update notice and, under **How to update**, the manual steps:
 
 - **Paste it yourself:** open
-  [`update/worker.js`](https://github.com/mmd-kad/Paper-Boy/blob/main/update/worker.js), copy
+  [`update/worker.js`](https://github.com/mmd-kad/PaperBoy/blob/main/update/worker.js), copy
   everything, then Cloudflare dashboard → *Workers & Pages* → your Worker → **Edit code**, select
   all, paste, **Deploy**. Your storage and secrets stay because they belong to the Worker, not to
   the code. (Or pick a key method once and let the bot do it.)
@@ -907,11 +907,11 @@ Cloudflare خودتان می‌سازد (فضای ذخیره، رمزها، زم
 
 **نمی‌خواهید از نصب‌کننده استفاده کنید؟** خودتان نصب کنید، باز هم بدون Git: در داشبورد Cloudflare
 Workers & Pages ← Create ← Start with Hello World، نام paperboy و Deploy؛ بعد Edit code، همه‌ی کد را پاک
-کنید، محتوای [update/worker.js](https://raw.githubusercontent.com/mmd-kad/Paper-Boy/main/update/worker.js)
+کنید، محتوای [update/worker.js](https://raw.githubusercontent.com/mmd-kad/PaperBoy/main/update/worker.js)
 را جای‌گذاری کنید، Deploy بزنید و آدرس Worker را باز کنید؛ همان فرم آنجا می‌آید (شناسه‌ی تلگرام در آن
 صفحه اختیاری است و بدون آن ربات را با یک لینک یک‌بارمصرف تصاحب می‌کنید).
 **نصب‌کننده‌ی خودتان:** نصب‌کننده‌ی عمومی (آدرس بالا) را نگه‌دارنده‌ی پروژه اجرا می‌کند. برای نسخه‌ی خودتان
-یک Worker کوچک و بدون ذخیره و لاگ بسازید (با هر نامی، مثلاً installer) و محتوای [installer/worker.js](https://raw.githubusercontent.com/mmd-kad/Paper-Boy/main/installer/worker.js)
+یک Worker کوچک و بدون ذخیره و لاگ بسازید (با هر نامی، مثلاً installer) و محتوای [installer/worker.js](https://raw.githubusercontent.com/mmd-kad/PaperBoy/main/installer/worker.js)
 را در Edit code جای‌گذاری و Deploy کنید.
 
 **کلیدواژه‌های خودتان:** با `/export` فایل `.txt` فهرست را بگیرید، کلیدواژه‌هایتان را زیر

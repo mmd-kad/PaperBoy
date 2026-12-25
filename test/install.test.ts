@@ -229,8 +229,8 @@ describe("the install sequence", () => {
       `cf GET /accounts/${ACCOUNT}/workers/scripts/paperboy/settings`,
       `cf GET /accounts/${ACCOUNT}/storage/kv/namespaces`,
       `cf POST /accounts/${ACCOUNT}/storage/kv/namespaces`,
-      "gh GET /mmd-kad/Paper-Boy/main/update/version.json",
-      "gh GET /mmd-kad/Paper-Boy/main/update/worker.js",
+      "gh GET /mmd-kad/PaperBoy/main/update/version.json",
+      "gh GET /mmd-kad/PaperBoy/main/update/worker.js",
       `cf PUT /accounts/${ACCOUNT}/workers/scripts/paperboy`,
       `cf PUT /accounts/${ACCOUNT}/workers/scripts/paperboy/schedules`,
     ]);

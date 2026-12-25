@@ -6,7 +6,11 @@ export interface Paper {
   source: string;       // Source name (arXiv, OpenAlex, Semantic Scholar, Crossref)
   url: string;          // Link to paper
   abstract: string;
-  publishedAt: string;  // ISO 8601 date string
+  publishedAt: string;  // ISO 8601 date string (the date shown to the owner)
+  // When the source first indexed the paper (Crossref "created"), if known.
+  // Freshness is judged on this, not publishedAt: a Crossref record deposited
+  // today can carry a month-only publication date that reads as the 1st.
+  indexedAt?: string;
   authors?: string[];
   doi?: string;
   arxivId?: string;
@@ -81,7 +85,7 @@ export interface Env {
   SEMANTIC_SCHOLAR_API_KEY?: string;
   IEEE_API_KEY?: string;
   CONTACT_EMAIL?: string;
-  /** Where updates come from (default mmd-kad/Paper-Boy, branch main). */
+  /** Where updates come from (default mmd-kad/PaperBoy, branch main). */
   UPSTREAM_REPO?: string;
   UPSTREAM_BRANCH?: string;
   /** Optional alternative to pasting a token in Telegram: the owner's repo + a token for it. */

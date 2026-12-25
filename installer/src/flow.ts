@@ -106,7 +106,7 @@ function cfFail(r: CfResponse, step: string, forbidden: InstallerFail, afterUplo
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
 export interface InstallerOptions {
-  /** Upstream repo/branch (defaults: mmd-kad/Paper-Boy, main). */
+  /** Upstream repo/branch (defaults: mmd-kad/PaperBoy, main). */
   upstream?: { UPSTREAM_REPO?: string; UPSTREAM_BRANCH?: string };
   /** Waits between webhook attempts; tests pass 0. */
   retryDelayMs?: number;

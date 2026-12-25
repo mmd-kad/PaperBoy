@@ -4,7 +4,7 @@ var __name = (target, value) => __defProp(target, "name", { value, configurable:
 // ../package.json
 var package_default = {
   name: "paperboy",
-  version: "1.5.0",
+  version: "1.5.1",
   description: "Self-hosted Telegram paper digest: fetches new papers, filters them with an editable relevance taxonomy, sends the relevant ones to your chat or channel. Runs on Cloudflare Workers (free plan).",
   main: "src/index.ts",
   scripts: {
@@ -62,14 +62,14 @@ var package_default = {
 var VERSION = package_default.version;
 
 // ../src/services/update.ts
-var DEFAULT_UPSTREAM_REPO = "mmd-kad/Paper-Boy";
+var DEFAULT_UPSTREAM_REPO = "mmd-kad/PaperBoy";
 var DEFAULT_UPSTREAM_BRANCH = "main";
 var VERSION_PATH = "update/version.json";
 var BUNDLE_PATH = "update/bundle.json";
 var PENDING_HINT_AFTER_MS = 2 * 3600 * 1e3;
 var PENDING_GIVE_UP_MS = 3 * 86400 * 1e3;
 var GITHUB_RAW = "https://raw.githubusercontent.com";
-var USER_AGENT = "paperboy-updater (+https://github.com/mmd-kad/Paper-Boy)";
+var USER_AGENT = "paperboy-updater (+https://github.com/mmd-kad/PaperBoy)";
 var REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 var BRANCH_RE = /^[A-Za-z0-9_./-]+$/;
 function parseVersion(v) {
@@ -136,7 +136,7 @@ __name(sha256Hex, "sha256Hex");
 // ../src/services/cf_update.ts
 var CF_API = "https://api.cloudflare.com/client/v4";
 var GITHUB_RAW2 = "https://raw.githubusercontent.com";
-var USER_AGENT2 = "paperboy-updater (+https://github.com/mmd-kad/Paper-Boy)";
+var USER_AGENT2 = "paperboy-updater (+https://github.com/mmd-kad/PaperBoy)";
 function cloudflareTokenUrl(kind = "update") {
   const keys = [{ key: "workers_scripts", type: "edit" }];
   if (kind === "install") keys.push({ key: "workers_kv_storage", type: "edit" });

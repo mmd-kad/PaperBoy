@@ -30,7 +30,7 @@ import { loadSettings, resolveDeliveryTarget, operatorIds, DeliveryTarget } from
 import { categoryPolicyFor, FieldId } from "../../config/presets";
 import { compileTaxonomy, scorePaper, isSendable, ScoredPaper } from "./relevance";
 import { saveReviewList, saveRunLog, saveFeedbackMap, shortCode, dayTag, ReviewEntry } from "./history";
-import { batchIsPaperSent, markPaperSent, saveLastRun, saveLastRunStatus, sleep, escapeHtml, Logger } from "../utils/helpers";
+import { batchIsPaperSent, markPaperSent, normalizeArxivId, saveLastRun, saveLastRunStatus, sleep, escapeHtml, Logger } from "../utils/helpers";
 import { sendTelegramMessage, sendTelegramPhoto } from "./telegram_api";
 import { recordRunStat, renderHistogramPng, venueLabel, countBy, STATS_KEEP_RUNS } from "./stats";
 import { sendPaperToChats } from "../handlers/telegram";
@@ -448,8 +448,9 @@ export async function runScanSteps(
         await save();
 
         // Last-moment ledger check: never send a paper twice, even if a step repeats.
+        // Papers (not bare ids) so legacy versioned arXiv keys are checked too.
         const batch = remaining.slice(0, room);
-        const already = await batchIsPaperSent(env, batch);
+        const already = await batchIsPaperSent(env, batch.map(id => job.accepted.find(p => p.id === id) ?? id));
         for (const id of batch) {
           if (already.get(id)) {
             job.sent.push(id);
@@ -464,7 +465,7 @@ export async function runScanSteps(
           result.sends++;
           try {
             const r = await sendPaperToChats(env, paper, logger, job.target);
-            if (r.sent > 0) await markPaperSent(env, id);
+            if (r.sent > 0) await markPaperSent(env, paper);
             else job.failed++;
           } catch (e) {
             job.failed++;
@@ -506,6 +507,7 @@ function compact(p: ScoredPaper): CompactPaper {
     url: p.url,
     abstract: (p.abstract || "").slice(0, ABSTRACT_KEEP_CHARS),
     publishedAt: p.publishedAt,
+    indexedAt: p.indexedAt,
     authors: (p.authors || []).slice(0, 8),
     doi: p.doi,
     arxivId: p.arxivId,
@@ -531,14 +533,20 @@ async function absorb(env: Env, job: ScanJob, step: FetchStep, res: SourceResult
 
   const seen = new Set(job.seen);
   const fresh = res.papers.filter(p => {
-    if (seen.has(p.id)) return false;
-    seen.add(p.id);
+    // One paper can arrive under several ids (doi:… from Crossref/Semantic
+    // Scholar, arxiv:… from arXiv): remember every alias, not just p.id.
+    const aliases = [p.id];
+    if (p.doi) aliases.push(`doi:${p.doi.toLowerCase()}`);
+    if (p.arxivId) aliases.push(`arxiv:${normalizeArxivId(p.arxivId)}`);
+    if (aliases.some(a => seen.has(a))) return false;
+    for (const a of aliases) seen.add(a);
     return true;
   });
   job.seen = [...seen];
   for (const p of fresh) {
+    const seenAt = p.indexedAt || p.publishedAt;
     const newest = job.newestBySource[step.source];
-    if (!newest || p.publishedAt > newest) job.newestBySource[step.source] = p.publishedAt;
+    if (!newest || seenAt > newest) job.newestBySource[step.source] = seenAt;
   }
   if (fresh.length === 0) return;
 
@@ -570,11 +578,11 @@ async function absorb(env: Env, job: ScanJob, step: FetchStep, res: SourceResult
   logger.info(`scan job ${job.id}: ${step.source} chunk ${step.chunk + 1} → ${res.papers.length} papers, ${job.accepted.length} accepted so far`);
 }
 
-export function sortByScoreThenDate<T extends { score?: number; publishedAt: string }>(papers: T[]): T[] {
+export function sortByScoreThenDate<T extends { score?: number; publishedAt: string; indexedAt?: string }>(papers: T[]): T[] {
   return [...papers].sort((a, b) => {
     const byScore = (b.score ?? 0) - (a.score ?? 0);
     if (Math.abs(byScore) > 0.001) return byScore;
-    return new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime();
+    return new Date(b.indexedAt || b.publishedAt).getTime() - new Date(a.indexedAt || a.publishedAt).getTime();
   });
 }
 
@@ -582,8 +590,12 @@ export function sortByScoreThenDate<T extends { score?: number; publishedAt: str
 async function prepareSend(env: Env, job: ScanJob, logger: Logger): Promise<void> {
   await saveReviewList(env, job.review.slice(0, REVIEW_LIST_CAP));
   const cutoff = Date.now() - FRESHNESS_HOURS * 3600 * 1000;
-  const candidates = job.accepted.filter(p => new Date(p.publishedAt).getTime() >= cutoff).map(p => p.id);
-  const sentMap = candidates.length ? await batchIsPaperSent(env, candidates) : new Map<string, boolean>();
+  // Freshness on indexedAt when the source gives one (Crossref created date):
+  // a just-deposited paper with a month-only publication date is new, even
+  // though its displayed date reads as the 1st of the month.
+  const candidatePapers = job.accepted.filter(p => new Date(p.indexedAt || p.publishedAt).getTime() >= cutoff);
+  const candidates = candidatePapers.map(p => p.id);
+  const sentMap = candidates.length ? await batchIsPaperSent(env, candidatePapers) : new Map<string, boolean>();
   const unsent = candidates.filter(id => !sentMap.get(id));
   job.newCount = unsent.length;
   job.queue = unsent.slice(0, job.maxPapers);

@@ -1,14 +1,14 @@
 {
-  "version": "1.5.0",
-  "released": "2026-12-24",
+  "version": "1.5.1",
+  "released": "2026-12-25",
   "notes": [
-    "New: every delivery now ends with a picture — a histogram of where this run's papers came from (which journals, conferences and arXiv categories repeat most). The caption shows the funnel: checked → matched your topics → delivered.",
-    "New: /stats shows the same histogram combined over your last 30 runs, with totals and the delivered-by-source split. The chart is drawn inside your own bot; nothing is sent to any chart service."
+    "Fixed: the same arXiv paper could be sent twice when a new version (v2) appeared, or when it also turned up via Semantic Scholar. Papers are now recognised by their arXiv ID without the version number, and papers sent before this update are still recognised.",
+    "Fixed: Crossref papers could be missed when the publisher only gave a month and year, or deposited the record late. Newness is now judged by when Crossref first received the paper, not its publication date (the date shown on the paper is unchanged)."
   ],
   "bundle": "update/bundle.json",
-  "sha256": "7d8d771633e8bf823a1bec568a2873d657f959d7232392c4c89c79842074e0d1",
+  "sha256": "d2a3010f53c1629ce7d74fca9a1b17b3239e6f8ad46fcab0ef8b52d0eb47682d",
   "worker": "update/worker.js",
-  "worker_sha256": "e29114d17d0b343090dbc35ccedf4a0c66b47545dace0ba3650f761a2387bec9",
+  "worker_sha256": "b0aecf7001d8a3d254cb3c2ed5a06ceb5a1cf3198f3f9a3f35da28db4aaf6974",
   "main_module": "worker.js",
   "compatibility_date": "2024-11-01",
   "compatibility_flags": []

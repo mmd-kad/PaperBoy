@@ -255,7 +255,7 @@ function installFakes(world: FakeWorld) {
         const r = world.repos.find(x => x.full_name === pkgMatch[1]);
         return r ? json(r.pkg) : json({ message: "Not Found" }, 404);
       }
-      if (p === "/repos/mmd-kad/Paper-Boy/commits/main") return json({ sha: UPSTREAM_SHA });
+      if (p === "/repos/mmd-kad/PaperBoy/commits/main") return json({ sha: UPSTREAM_SHA });
       const repoMatch = p.match(/^\/repos\/([^/]+\/[^/]+)(\/.*)?$/);
       const rest = repoMatch?.[2] || "";
       if (method === "POST" && rest === "/git/blobs") return world.writable ? json({ sha: "9".repeat(40) }, 201) : json({ message: "Resource not accessible" }, 403);

@@ -19,7 +19,7 @@ export const CF_KEY = "secret:cloudflare_connection";
 export const CF_CHOICES_KEY = "update:cf_choices";
 const CF_API = "https://api.cloudflare.com/client/v4";
 const GITHUB_RAW = "https://raw.githubusercontent.com";
-const USER_AGENT = "paperboy-updater (+https://github.com/mmd-kad/Paper-Boy)";
+const USER_AGENT = "paperboy-updater (+https://github.com/mmd-kad/PaperBoy)";
 const ACCOUNT_RE = /^[0-9a-f]{32}$/;
 const SCRIPT_RE = /^[a-z0-9][a-z0-9_-]{0,62}$/;
 

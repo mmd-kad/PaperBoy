@@ -13,6 +13,7 @@ import {
   verifyWebhookSecret,
   escapeHtml,
   batchMarkPaperSent,
+  sentMarkIds,
 } from "../utils/helpers";
 import { TELEGRAM_MAX_LENGTH, MESSAGE_DELAY_MS, SCAN_COOLDOWN_SECONDS, REVIEW_LIST_CAP } from "../../config/keywords";
 import {
@@ -368,7 +369,7 @@ async function voteReviewCard(env: Env, query: any, approve: boolean, index: num
   // Publish it (chat or channel), then teach the taxonomy one phrase.
   const published = await sendPaperToChats(env, entry, logger);
   if (published.sent > 0) {
-    await batchMarkPaperSent(env, [entry.id]);
+    await batchMarkPaperSent(env, sentMarkIds(entry));
   }
 
   const taxonomy = await loadTaxonomy(env);

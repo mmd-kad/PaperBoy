@@ -114,7 +114,7 @@ export async function fetchFromOpenAlex(
 
   try {
     // Build User-Agent with contact email from environment
-    const userAgent = `paperboy/1.4 (+https://github.com/mmd-kad/Paper-Boy${contactEmail ? `; mailto:${contactEmail}` : ""})`;
+    const userAgent = `paperboy/1.4 (+https://github.com/mmd-kad/PaperBoy${contactEmail ? `; mailto:${contactEmail}` : ""})`;
 
     const response = await fetchWithRetry(url, {
       headers: { "User-Agent": userAgent },

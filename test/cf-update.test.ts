@@ -69,7 +69,7 @@ function install(world: World) {
       return json({ ok: true, result: m === "sendMessage" ? { message_id: 1 } : true });
     }
     if (url.hostname === "raw.githubusercontent.com") {
-      expect(url.pathname.startsWith("/mmd-kad/Paper-Boy/main/")).toBe(true);
+      expect(url.pathname.startsWith("/mmd-kad/PaperBoy/main/")).toBe(true);
       if (url.pathname.endsWith("/update/version.json")) return json(versionText);
       if (url.pathname.endsWith("/update/worker.js")) return json(world.tamper ? WORKER + "evil()" : WORKER);
       return json("nope", 404);
@@ -260,7 +260,7 @@ describe("through the bot", () => {
     expect(kb).not.toContain("u|go");
     await handleTelegramUpdate(env, cb("u|manual"), logger, noScan);
     expect(texts().at(-1)).toContain("Edit code");
-    expect(texts().at(-1)).toContain("github.com/mmd-kad/Paper-Boy/blob/main/update/worker.js");
+    expect(texts().at(-1)).toContain("github.com/mmd-kad/PaperBoy/blob/main/update/worker.js");
   });
 
   it("choose Cloudflare key → paste → message deleted first, key stored, never echoed, update uploaded", async () => {
