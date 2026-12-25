@@ -392,12 +392,17 @@ topics file, which is sent as a `.txt`.
 vote buttons are replaced with the recorded choice so a message cannot be voted twice; ➕
 stays). Votes are kept for two weeks and summarised by `/feedback`. **➕** expands a second
 row: **☆ Bookmark** saves the paper to `/saved` (tap again to remove; ⭐ shows it is saved)
-and **📰 Read now** sends that single paper as readable rich messages with the **whole
-paper** — table of contents, sections, figures, tables, equations, references — whenever
-an open full text exists (arXiv HTML version, Europe PMC open access, publisher open
-copy); paywalled papers fall back to the abstract with all links (plus an open-access
-PDF link when known). It goes to your private chat when tapped in a channel, so the
-channel stays clean, and is cached after the first fetch. ➖ collapses the row again.
+and **📰 Read now** first asks how you want that single paper: **📖 Read in Telegram**
+(the **whole paper** as readable rich messages — table of contents, sections, figures
+including SVG vector figures, tables, equations, references; a long paper is split
+across a few messages) or **🌐 HTML file** (the same whole paper as one standalone
+`.html` document with a clickable table of contents, to keep and open in a browser).
+Both work whenever an open full text exists (arXiv HTML version, Europe PMC open
+access, publisher open copy); paywalled papers fall back to the abstract with all
+links (plus an open-access PDF link when known). The choice message and the reading
+copy go to your private chat when tapped in a channel, so the channel stays clean,
+and the fetched paper is cached, so either choice is instant the second time.
+➖ collapses the row again.
 
 **On review cards** — `👍 Publish` / `👎 Keep out`, plus `◀ / ▶` navigation:
 - 👍 publishes the paper (to your chat or channel) and adds one taxonomy phrase (`↩ Undo` reverts it).
@@ -493,6 +498,7 @@ src/
     update.ts              Version check, bundle verification, update plan, GitHub commits
     digest.ts              Rich-message header/chunking for 📰 Read now
     fulltext.ts            Whole-paper fetch + HTML/XML → rich Markdown conversion
+    html_file.ts           Whole paper as one standalone .html document (🌐 choice)
     telegram_api.ts        Low-level Telegram Bot API calls
   version.ts               The running version (from package.json)
   brand.ts                 Product name + installer address

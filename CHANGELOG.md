@@ -5,6 +5,12 @@ the owner is told an update is available. Keep them short and in plain English.
 Bullets under a "### Manual wrangler steps" heading are shown as a manual step
 (an update never changes your wrangler.toml).
 
+## 1.6.3 — 2026-12-25
+
+- 📰 Read now asks first: a short message identifies the paper and offers 📖 Read in Telegram (the whole paper as rich messages — a long paper is split across a few messages) or 🌐 HTML file (the whole paper as one .html document to keep and open in a browser, with a clickable table of contents). Either way it is fetched once and cached, so the second choice is instant too.
+- Fixed: some figures were missing from read-now — arXiv embeds vector figures (SVG) differently from photos, and those were skipped. They are included now, with an "open figure" link under each in case Telegram does not show the SVG inline.
+- Read-in-Telegram messages are packed closer to Telegram's size limit, so more papers fit in a single message.
+
 ## 1.6.2 — 2026-12-25
 
 - 📰 Read now sends the whole paper, not just the abstract: when an open full text exists (arXiv HTML version, Europe PMC open access, or a publisher open copy), you get the complete paper inside Telegram — table of contents, every section, figures with captions, tables, equations and references, split across messages if long. When no open copy exists (paywalled journal papers), you get the abstract with all links, plus an open-access PDF link when one is known. The fetched paper is cached, so tapping 📰 again is instant.

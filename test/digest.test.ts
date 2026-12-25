@@ -2,9 +2,9 @@
 // ⭐ bookmark (/saved) and 📰 read now (one paper as a rich message) —
 // plus the final report being the histogram + caption again, no digest.
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { buildRichPaper, escapeMarkdown, markdownUrl, RICH_MESSAGE_LIMIT, RichPaper } from "../src/services/digest";
+import { buildRichPaper, escapeMarkdown, markdownUrl, RICH_MESSAGE_LIMIT, RichPaper, utf8Bytes } from "../src/services/digest";
 import { startScanJob, runScanSteps, loadJob, CRON_BUDGET, jobFeedbackTag } from "../src/services/scan_job";
-import { paperKeyboard, formatSavedList, handleTelegramUpdate } from "../src/handlers/telegram";
+import { paperKeyboard, formatSavedList, formatReadChoice, readChoiceKeyboard, handleTelegramUpdate } from "../src/handlers/telegram";
 import {
   saveFeedbackMap, getFeedbackRecord, feedbackRecordForPaper,
   getBookmarks, toggleBookmark, clearBookmarks, dayTag, shortCode,
@@ -60,6 +60,13 @@ describe("buildRichPaper (📰 read now)", () => {
     for (const part of parts) expect(part.length).toBeLessThanOrEqual(RICH_MESSAGE_LIMIT);
     expect(parts.join(" ")).toContain("word8999");
     expect(parts[1]).toContain("(continued)");
+  });
+
+  it("packs by UTF-8 bytes, close to the limit, so more papers fit one message", () => {
+    const parts = buildRichPaper(richPaper({ abstract: "📡".repeat(9000) }));
+    expect(parts.length).toBeGreaterThan(1);
+    for (const part of parts) expect(utf8Bytes(part)).toBeLessThanOrEqual(RICH_MESSAGE_LIMIT);
+    expect(RICH_MESSAGE_LIMIT).toBe(31000);
   });
 
   it("old records without an abstract degrade to title + link", () => {
@@ -165,8 +172,10 @@ beforeEach(() => {
     const u = String(url);
     if (!u.includes("api.telegram.org")) throw new Error(`unexpected network call: ${u}`);
     const method = u.split("/").pop()!;
+    const doc: any = init?.body instanceof FormData ? init.body.get("document") : null;
     const body = init?.body instanceof FormData
-      ? { caption: String(init.body.get("caption") || ""), disable_notification: init.body.get("disable_notification") }
+      ? { caption: String(init.body.get("caption") || ""), disable_notification: init.body.get("disable_notification"),
+          document_name: doc?.name, document_type: doc?.type }
       : init?.body ? JSON.parse(init.body) : {};
     tg.push({ method, body });
     const ok = method !== "sendRichMessage" || richOk;
@@ -233,31 +242,69 @@ describe("➕ menu callbacks", () => {
     expect(edit.body.reply_markup.inline_keyboard).toHaveLength(1);
   });
 
-  it("📰 read now sends one rich message with the full abstract to the same chat", async () => {
+  it("📰 first sends the choice message; 📖 then sends the rich paper", async () => {
     const env = await owner();
     const { tag, code } = await seedRecord(env);
     await handleTelegramUpdate(env, cb(`f|r|${tag}|${code}`), logger, noScan);
+    expect(tg.some(c => c.method === "sendRichMessage")).toBe(false); // no fetch yet
+    const choice = tg.find(c => c.method === "sendMessage")!;
+    expect(choice.body.chat_id).toBe(42);
+    expect(String(choice.body.text)).toContain("Wideband Metasurface Antenna");
+    expect(String(choice.body.text)).toContain("Jane Lee");
+    expect(String(choice.body.text)).toContain("IEEE TAP");
+    expect(String(choice.body.text)).toContain("split across a few messages");
+    const buttons = choice.body.reply_markup.inline_keyboard[0];
+    expect(buttons.map((b: any) => b.text)).toEqual(["📖 Read in Telegram", "🌐 HTML file"]);
+    expect(buttons.map((b: any) => b.callback_data)).toEqual([`f|t|${tag}|${code}`, `f|h|${tag}|${code}`]);
+
+    tg = [];
+    await handleTelegramUpdate(env, cb(`f|t|${tag}|${code}`), logger, noScan);
     const rich = tg.filter(c => c.method === "sendRichMessage");
     expect(rich).toHaveLength(1);
     expect(rich[0].body.chat_id).toBe(42);
     expect(rich[0].body.rich_message.markdown).toContain("The full abstract text.");
     expect(rich[0].body.rich_message.markdown).toContain("IEEE TAP");
+    // Choice buttons removed so the message delivers once.
+    const edit = tg.find(c => c.method === "editMessageReplyMarkup")!;
+    expect(edit.body.reply_markup.inline_keyboard).toEqual([]);
   });
 
-  it("📰 from a channel post goes to the owner's private chat, with a toast", async () => {
+  it("🌐 sends the whole paper as an .html document", async () => {
+    const env = await owner();
+    const { tag, code } = await seedRecord(env);
+    await handleTelegramUpdate(env, cb(`f|h|${tag}|${code}`), logger, noScan);
+    const doc = tg.find(c => c.method === "sendDocument")!;
+    expect(doc).toBeDefined();
+    expect(doc.body.document_name).toBe("paperboy-10-1-x.html");
+    expect(doc.body.document_type).toBe("text/html");
+    expect(String(doc.body.caption)).toContain("Wideband Metasurface Antenna");
+    expect(tg.some(c => c.method === "sendRichMessage")).toBe(false);
+  });
+
+  it("📰 from a channel post: choice goes to the owner's private chat, with a toast", async () => {
     const env = await owner();
     const { tag, code } = await seedRecord(env);
     await handleTelegramUpdate(env, cb(`f|r|${tag}|${code}`, { chatId: -100123, chatType: "channel" }), logger, noScan);
-    const rich = tg.find(c => c.method === "sendRichMessage")!;
-    expect(rich.body.chat_id).toBe(42);
+    const choice = tg.find(c => c.method === "sendMessage")!;
+    expect(choice.body.chat_id).toBe(42);
     expect(tg.find(c => c.method === "answerCallbackQuery")!.body.text).toContain("bot chat");
   });
 
-  it("📰 falls back to the classic message when Telegram rejects rich", async () => {
+  it("choice message mentions the cached parts count when already fetched", async () => {
+    const env = await owner();
+    const { tag, code, paper } = await seedRecord(env);
+    await env.PAPER_KV.put(`fulltext:${paper.id}`,
+      JSON.stringify({ parts: ["a", "b", "c"], source: "arxiv-html" }));
+    await handleTelegramUpdate(env, cb(`f|r|${tag}|${code}`), logger, noScan);
+    expect(String(tg.find(c => c.method === "sendMessage")!.body.text))
+      .toContain("Already fetched — 3 messages in Telegram.");
+  });
+
+  it("📖 falls back to the classic message when Telegram rejects rich", async () => {
     richOk = false;
     const env = await owner();
     const { tag, code } = await seedRecord(env);
-    await handleTelegramUpdate(env, cb(`f|r|${tag}|${code}`), logger, noScan);
+    await handleTelegramUpdate(env, cb(`f|t|${tag}|${code}`), logger, noScan);
     const fallback = tg.find(c => c.method === "sendMessage");
     expect(fallback).toBeDefined();
     expect(String(fallback!.body.text)).toContain("Wideband Metasurface Antenna");
@@ -272,7 +319,7 @@ describe("➕ menu callbacks", () => {
       code, id: "old-1", title: "Old Paper", score: 5, decision: "accept",
       matchedGroups: [], url: "https://example.org/old",
     }]);
-    await handleTelegramUpdate(env, cb(`f|r|${tag}|${code}`), logger, noScan);
+    await handleTelegramUpdate(env, cb(`f|t|${tag}|${code}`), logger, noScan);
     expect(tg.find(c => c.method === "sendRichMessage")!.body.rich_message.markdown)
       .toContain("No abstract available");
     await handleTelegramUpdate(env, cb(`f|s|${tag}|${code}`), logger, noScan);
@@ -297,6 +344,8 @@ describe("➕ menu callbacks", () => {
     const env = await owner();
     const { tag, code } = await seedRecord(env);
     await handleTelegramUpdate(env, cb(`f|s|${tag}|${code}`, { from: 999, chatId: 999 }), logger, noScan);
+    await handleTelegramUpdate(env, cb(`f|t|${tag}|${code}`, { from: 999, chatId: 999 }), logger, noScan);
+    await handleTelegramUpdate(env, cb(`f|h|${tag}|${code}`, { from: 999, chatId: 999 }), logger, noScan);
     expect(tg).toHaveLength(0);
     expect(await getBookmarks(env)).toEqual([]);
   });
@@ -380,5 +429,28 @@ describe("final report after a scan job", () => {
     // The record carries enough for 📰/⭐ from the button alone.
     expect(record!.abstract).toContain("metasurface antenna array");
     expect(record!.authors).toEqual(["A. Author"]);
+  });
+});
+
+describe("read choice message", () => {
+  it("identifies the paper and explains both choices; buttons carry tag/code", () => {
+    const record = feedbackRecordForPaper({
+      id: "arxiv:2612.38170", title: "GeoCLNO <Paper>", url: "https://arxiv.org/abs/2612.38170",
+      authors: ["Ya-Ting Zhou", "Yongsheng Zhou"], journal: "arXiv: cs.CE",
+      publishedAt: "2026-12-23", category: "cs.CE", abstract: "abs", source: "arXiv",
+      score: 6, decision: "accept", matchedGroups: [],
+    });
+    const text = formatReadChoice(record);
+    expect(text).toContain("GeoCLNO &#60;Paper&#62;");
+    expect(text).toContain("Ya-Ting Zhou, Yongsheng Zhou");
+    expect(text).toContain("arXiv: cs.CE · 2026-12-23 · cs.CE");
+    expect(text).toContain("Read in Telegram");
+    expect(text).toContain("HTML file");
+    const kb = readChoiceKeyboard("20261225", "abc123", "u");
+    expect(kb.inline_keyboard[0].map(b => b.callback_data))
+      .toEqual(["f|tu|20261225|abc123", "f|hu|20261225|abc123"]);
+    for (const b of kb.inline_keyboard[0]) {
+      expect(new TextEncoder().encode(b.callback_data!).length).toBeLessThanOrEqual(64);
+    }
   });
 });

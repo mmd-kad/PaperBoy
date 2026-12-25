@@ -7,8 +7,17 @@
 
 import { venueLabel } from "./stats";
 
-/** Stay safely under Telegram's 32,768-character rich-message limit. */
-export const RICH_MESSAGE_LIMIT = 30000;
+/**
+ * Stay safely under Telegram's 32,768 rich-message limit. Counted in UTF-8
+ * bytes (the stricter reading of the limit), packed close so as many papers
+ * as possible arrive as one message.
+ */
+export const RICH_MESSAGE_LIMIT = 31000;
+
+const encoder = new TextEncoder();
+export function utf8Bytes(text: string): number {
+  return encoder.encode(text).length;
+}
 
 export interface RichPaper {
   title: string;
@@ -104,16 +113,22 @@ export function chunkRichBlocks(blocks: string[], title: string): string[] {
   for (const block of blocks) {
     if (!block.trim()) continue;
     const candidate = current ? current + "\n\n" + block : block;
-    if (candidate.length <= RICH_MESSAGE_LIMIT) { current = candidate; continue; }
+    if (utf8Bytes(candidate) <= RICH_MESSAGE_LIMIT) { current = candidate; continue; }
     flush();
     let rest = block;
     while (rest.length > 0) {
       const prefix = parts.length ? continued + "\n\n" : "";
-      const room = RICH_MESSAGE_LIMIT - prefix.length;
-      if (rest.length <= room) { current = prefix + rest; rest = ""; break; }
-      let cut = rest.lastIndexOf("\n", room);
-      if (cut < room / 2) cut = rest.lastIndexOf(" ", room);
-      if (cut < room / 2) cut = room;
+      const room = RICH_MESSAGE_LIMIT - utf8Bytes(prefix);
+      if (utf8Bytes(rest) <= room) { current = prefix + rest; rest = ""; break; }
+      // Largest character cut whose UTF-8 size fits the room.
+      let lo = 0, hi = rest.length;
+      while (lo < hi) {
+        const mid = Math.ceil((lo + hi) / 2);
+        if (utf8Bytes(rest.slice(0, mid)) <= room) lo = mid; else hi = mid - 1;
+      }
+      let cut = rest.lastIndexOf("\n", lo);
+      if (cut < lo / 2) cut = rest.lastIndexOf(" ", lo);
+      if (cut < lo / 2) cut = lo;
       parts.push(prefix + rest.slice(0, cut).trimEnd());
       rest = rest.slice(cut).trimStart();
     }

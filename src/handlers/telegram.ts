@@ -33,7 +33,8 @@ import {
   Bookmark,
   FeedbackRecord,
 } from "../services/history";
-import { buildReadNow } from "../services/fulltext";
+import { buildReadNow, peekCachedReadNow } from "../services/fulltext";
+import { renderPaperHtml, htmlFilename } from "../services/html_file";
 import { buildReviewCard, extractCandidateTerms } from "../services/review";
 import {
   parseTaxonomy,
@@ -60,6 +61,7 @@ import {
   InlineKeyboard,
   sendTelegramPhoto,
   sendTelegramRichMessage,
+  sendTelegramDocument,
   editReplyMarkup,
 } from "../services/telegram_api";
 
@@ -174,7 +176,8 @@ export function botCommandList(): Array<{ command: string; description: string }
  * [⭐ Bookmark] [📰 Read now] (➖ collapses); voting replaces 👍/👎 with the
  * recorded choice but keeps ➕, so a voted paper can still be saved/read.
  * callback_data: f|<action><flags>|<day tag>|<code> — action 1/0 vote,
- * + expand, - collapse, s save, r read; flags carry the vote already cast
+ * + expand, - collapse, s save, r read (choice message), then t read in
+ * Telegram / h HTML file on that message; flags carry the vote already cast
  * (u/d) and whether the menu is expanded (e), so re-rendering the keyboard
  * after any tap needs no extra state. Well under Telegram's 64-byte cap.
  */
@@ -1078,21 +1081,79 @@ async function handleSavedCallback(env: Env, query: any, parts: string[], logger
   return new Response("OK");
 }
 
+/** Where a reading copy goes: same chat in private, owner's chat from a
+ *  channel/group post, so the channel stays clean. */
+function readTarget(query: any): { chatId: number; fromChannel: boolean } {
+  const chat = query.message?.chat;
+  const fromChannel = chat?.type === "channel" || chat?.type === "supergroup" || chat?.type === "group";
+  return { chatId: fromChannel || !chat?.id ? query.from.id : chat.id, fromChannel };
+}
+
+/** The 📰 choice message: which paper, and the two ways to read it. */
+export function formatReadChoice(record: FeedbackRecord, cachedParts?: number): string {
+  const title = record.url
+    ? `<a href="${escapeHtml(record.url)}">${escapeHtml(record.title)}</a>`
+    : escapeHtml(record.title);
+  const lines = [`📰 <b>${title}</b>`];
+  const authors = (record.authors || []).filter(Boolean);
+  if (authors.length) {
+    lines.push(escapeHtml(authors.length <= 6 ? authors.join(", ") : `${authors.slice(0, 6).join(", ")} et al.`));
+  }
+  const meta = [record.venue, (record.publishedAt || "").slice(0, 10), record.category]
+    .filter(Boolean).join(" · ");
+  if (meta) lines.push(`<i>${escapeHtml(meta)}</i>`);
+  lines.push(
+    "",
+    "How do you want to read it?",
+    "📖 <b>Read in Telegram</b> — the whole paper as rich messages here. A long paper is split across a few messages.",
+    "🌐 <b>HTML file</b> — the whole paper as one .html document to keep and open in a browser.",
+  );
+  if (cachedParts) {
+    lines.push("", cachedParts === 1
+      ? "<i>Already fetched — it fits in one Telegram message.</i>"
+      : `<i>Already fetched — ${cachedParts} messages in Telegram.</i>`);
+  }
+  return lines.join("\n");
+}
+
+export function readChoiceKeyboard(tag: string, code: string, flags = ""): InlineKeyboard {
+  return {
+    inline_keyboard: [[
+      { text: "📖 Read in Telegram", callback_data: `f|t${flags}|${tag}|${code}` },
+      { text: "🌐 HTML file", callback_data: `f|h${flags}|${tag}|${code}` },
+    ]],
+  };
+}
+
 /**
- * 📰 Read now: that single paper as a rich message in a new post. From a
- * channel post it goes to the owner's private chat instead — a channel is
- * for the delivery, not for one reader's reading copy. Falls back to the
- * classic formatted message if Telegram rejects the rich format.
+ * 📰 Read now, step 1: a short choice message (no fetching yet, so it is
+ * instant). Step 2 is the 📖/🌐 tap. From a channel post the choice — and
+ * then the reading copy — goes to the owner's private chat instead.
  */
+async function sendReadChoice(
+  env: Env,
+  query: any,
+  record: FeedbackRecord,
+  tag: string,
+  code: string,
+  flags: string,
+  logger: Logger
+): Promise<void> {
+  const { chatId } = readTarget(query);
+  const cached = await peekCachedReadNow(env, record.id);
+  await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId,
+    formatReadChoice(record, cached?.parts.length), logger,
+    readChoiceKeyboard(tag, code, flags));
+}
+
+/** 📖 Read in Telegram: rich messages, classic fallback if rejected. */
 async function sendReadNow(
   env: Env,
   query: any,
   record: FeedbackRecord,
   logger: Logger
-): Promise<string> {
-  const chat = query.message?.chat;
-  const fromChannel = chat?.type === "channel" || chat?.type === "supergroup" || chat?.type === "group";
-  const targetChatId = fromChannel || !chat?.id ? query.from.id : chat.id;
+): Promise<void> {
+  const { chatId: targetChatId } = readTarget(query);
   // Whole paper when an open full text exists (arXiv HTML / Europe PMC /
   // publisher TDM), abstract + links otherwise. Cached in KV after first tap.
   const { parts } = await buildReadNow(env, record, logger);
@@ -1123,7 +1184,27 @@ async function sendReadNow(
     await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, targetChatId,
       "⚠️ The rest of that paper could not be sent — open the title link for the full text.", logger);
   }
-  return fromChannel ? "📰 Sent to your bot chat" : "";
+}
+
+/** 🌐 HTML file: the same whole paper as one standalone .html document. */
+async function sendReadHtml(
+  env: Env,
+  query: any,
+  record: FeedbackRecord,
+  logger: Logger
+): Promise<void> {
+  const { chatId: targetChatId } = readTarget(query);
+  const { parts, source } = await buildReadNow(env, record, logger);
+  const html = renderPaperHtml(record, parts);
+  const sent = await sendTelegramDocument(
+    env.TELEGRAM_BOT_TOKEN, targetChatId, htmlFilename(record), html,
+    `🌐 <b>${escapeHtml(record.title)}</b>${source === "abstract" ? "\n<i>No open full text found — abstract and links inside.</i>" : ""}`,
+    "text/html");
+  if (!sent.ok) {
+    logger.warn(`read-now HTML document failed: ${sent.description}`);
+    await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, targetChatId,
+      "⚠️ The HTML file could not be sent — try 📖 Read in Telegram instead.", logger);
+  }
 }
 
 async function handleCallbackQuery(
@@ -1177,7 +1258,7 @@ async function handleCallbackQuery(
     await answerCallbackQuery(env, query.id, "", logger);
     return new Response("OK");
   }
-  if (!"10+sr".includes(action)) {
+  if (!"10+srth".includes(action)) {
     await answerCallbackQuery(env, query.id, "Unknown action.", logger);
     return new Response("OK");
   }
@@ -1206,15 +1287,29 @@ async function handleCallbackQuery(
   }
 
   if (action === "r") {
-    // Answer first: fetching the full paper can take seconds. The webhook
-    // handler itself runs inside ctx.waitUntil (index.ts), so the work
-    // continues after this toast.
-    const chatType = query.message?.chat?.type;
+    // Step 1: the choice message. No fetching yet, so it appears instantly;
+    // from a channel it lands in the owner's private chat.
+    const { fromChannel } = readTarget(query);
     await answerCallbackQuery(env, query.id,
-      chatType === "private" || !chatType
-        ? "📰 Fetching the full paper…"
-        : "📰 Fetching the full paper — it will arrive in your bot chat", logger);
-    await sendReadNow(env, query, record, logger);
+      fromChannel ? "📰 Choose how to read it in your bot chat" : "", logger);
+    await sendReadChoice(env, query, record, tag, code, voted ? flags : "", logger);
+    return new Response("OK");
+  }
+
+  if (action === "t" || action === "h") {
+    // Step 2: deliver. Answer first — fetching the full paper can take
+    // seconds; the webhook handler runs inside ctx.waitUntil (index.ts),
+    // so the work continues after this toast. Remove the choice buttons
+    // so one choice message delivers once.
+    await answerCallbackQuery(env, query.id,
+      action === "t" ? "📖 Fetching the full paper…" : "🌐 Preparing the HTML file…", logger);
+    const chatId = query.message?.chat?.id;
+    const messageId = query.message?.message_id;
+    if (chatId && messageId) {
+      await editReplyMarkup(env, chatId, messageId, { inline_keyboard: [] }, logger);
+    }
+    if (action === "t") await sendReadNow(env, query, record, logger);
+    else await sendReadHtml(env, query, record, logger);
     return new Response("OK");
   }
 

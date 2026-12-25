@@ -1,7 +1,8 @@
 // 📰 Read now full paper (v1.6.2): arXiv HTML / Europe PMC OA / Crossref TDM
 // conversion to rich Markdown, source fallback, KV cache. Synthetic fixtures.
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { convertFullText, buildReadNow } from "../src/services/fulltext";
+import { convertFullText, buildReadNow, peekCachedReadNow } from "../src/services/fulltext";
+import { renderPaperHtml, htmlFilename, inlineHtml } from "../src/services/html_file";
 import { RICH_MESSAGE_LIMIT } from "../src/services/digest";
 import { createLogger } from "../src/utils/helpers";
 import { fakeEnv } from "./fakes";
@@ -152,5 +153,77 @@ describe("buildReadNow source selection", () => {
     expect(r.parts.length).toBeGreaterThan(1);
     for (const p of r.parts) expect(p.length).toBeLessThanOrEqual(RICH_MESSAGE_LIMIT);
     expect(r.parts[1]).toContain("(continued)");
+  });
+});
+
+describe("object/embed figures (arXiv SVG)", () => {
+  const SVG_HTML = `<article><section><h2>Intro</h2>
+  <figure class="ltx_figure"><object type="image/svg+xml" data="2612.38170v1/fig1_rcs_method.svg" class="ltx_graphics"><img src="fallback.png"></object>
+  <figcaption class="ltx_caption"><span class="ltx_tag">Fig. 1:</span> Classification of methods.</figcaption></figure>
+  <figure><embed type="image/png" src="fig2.png"><figcaption>Second.</figcaption></figure>
+  <figure><object type="application/pdf" data="supplement.pdf"></object><figcaption>Not a figure.</figcaption></figure>
+  <p>Text.</p></section></article>`;
+
+  it("SVG <object> becomes an image plus a tappable caption link, no fallback duplicate", () => {
+    const c = convertFullText(SVG_HTML, "https://arxiv.org/html/");
+    const md = c.blocks.join("\n\n");
+    expect(md).toContain("(https://arxiv.org/html/2612.38170v1/fig1_rcs_method.svg)");
+    expect(md).toContain("[open figure](https://arxiv.org/html/2612.38170v1/fig1_rcs_method.svg)");
+    expect(md).toContain("Fig. 1: Classification of methods.");
+    expect(md).not.toContain("fallback.png");
+    expect(md).toContain("(https://arxiv.org/html/fig2.png)"); // raster <embed> like <img>
+    expect(md).not.toContain("supplement.pdf"); // non-image object ignored
+    expect(c.figures).toBe(2);
+  });
+
+  it("peekCachedReadNow returns the cached result, null when absent", async () => {
+    const env = fakeEnv();
+    expect(await peekCachedReadNow(env, "arxiv:1")).toBeNull();
+    await env.PAPER_KV.put("fulltext:arxiv:1", JSON.stringify({ parts: ["a", "b"], source: "arxiv-html" }));
+    expect((await peekCachedReadNow(env, "arxiv:1"))?.parts).toHaveLength(2);
+  });
+});
+
+describe("renderPaperHtml (🌐 HTML file)", () => {
+  const parts = [
+    "# 📰 [A <Paper> & Friends](https://arxiv.org/abs/2401.00001)\n\nJane Lee\n\n*🏛 arXiv: cs.CE · 2026-12-23*",
+    "## Abstract\n\nGain $G = a/b$ at 5 \\< 6 GHz.",
+    "## Contents\n\n- 1 Intro & Setup\n  - 1.1 Details\n- 2 Results",
+    "## 1 Intro & Setup\n\nText with **bold** and [a link](https://example.org/x).",
+    "![Fig. 1: Methods.](https://arxiv.org/html/2401.00001v1/fig1.svg)\n\n*Fig. 1: Methods. — [open figure](https://arxiv.org/html/2401.00001v1/fig1.svg)*",
+    "### 1.1 Details\n\n$$E = mc^2$$",
+    "## 📰 A <Paper> & Friends (continued)\n\n## 2 Results\n\n| Freq | Gain |\n| --- | --- |\n| 5 GHz | 7 dBi |",
+  ];
+  const html = renderPaperHtml(
+    { title: "A <Paper> & Friends", arxivId: "2401.00001v2", url: "https://arxiv.org/abs/2401.00001" }, parts);
+
+  it("standalone document: TOC anchors, figure+caption, table, math, escaping", () => {
+    expect(html).toContain("<!DOCTYPE html>");
+    expect(html).toContain("<title>A &#60;Paper&#62; &#38; Friends</title>");
+    expect(html).toContain('<a href="#1-intro-setup">1 Intro &#38; Setup</a>');
+    expect(html).toContain('<h2 id="1-intro-setup">');
+    expect(html).toContain('<a href="#2-results">2 Results</a>');
+    expect(html).toContain('<figure><img src="https://arxiv.org/html/2401.00001v1/fig1.svg"');
+    expect(html).toContain("<figcaption>Fig. 1: Methods. — <a href=");
+    expect(html).toContain("<th>Freq</th>");
+    expect(html).toContain("<td>7 dBi</td>");
+    expect(html).toContain('<span class="math">E = mc^2</span>');
+    expect(html).toContain("5 &#60; 6 GHz");
+    expect(html).not.toContain("(continued)");
+    // No external CSS/JS — only figure/link URLs leave the file.
+    expect(html).not.toContain("<script");
+    expect(html).not.toContain("<link");
+    expect(html).toContain("@media (prefers-color-scheme:dark)");
+  });
+
+  it("filename from arXiv id, DOI, or title slug", () => {
+    expect(htmlFilename({ title: "X", arxivId: "2612.38170v1" })).toBe("paperboy-2612.38170.html");
+    expect(htmlFilename({ title: "X", doi: "10.1109/TAP.2026.1" })).toBe("paperboy-10-1109-tap-2026-1.html");
+    expect(htmlFilename({ title: "Wideband Metasurface Antenna!" })).toBe("paperboy-wideband-metasurface-antenna.html");
+  });
+
+  it("inlineHtml escapes untrusted text and refuses javascript: links", () => {
+    expect(inlineHtml("<script>alert(1)</script>")).toContain("&#60;script&#62;");
+    expect(inlineHtml("[x](javascript:alert)")).toContain('href="#"');
   });
 });

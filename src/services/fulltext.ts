@@ -35,7 +35,7 @@ interface Node {
   children: Array<Node | string>;
 }
 
-const VOID_TAGS = new Set(["img", "br", "hr", "meta", "link", "input", "graphic", "inline-graphic", "col"]);
+const VOID_TAGS = new Set(["img", "br", "hr", "meta", "link", "input", "graphic", "inline-graphic", "col", "embed"]);
 
 export function parseMarkup(markup: string): Node {
   const root: Node = { tag: "#root", attrs: {}, children: [] };
@@ -147,7 +147,7 @@ function inline(node: Node | string, ctx: Ctx): string {
   if (tag === "em" || tag === "i" || tag === "italic") { const t = inner().trim(); return t ? `*${t}*` : ""; }
   if (tag === "code" || tag === "tt" || tag === "monospace") { const t = plainText(node); return t ? `\`${t.replace(/`/g, "'")}\`` : ""; }
   if (tag === "br") return " ";
-  if (tag === "img" || tag === "graphic" || tag === "inline-graphic") return "";
+  if (tag === "img" || tag === "graphic" || tag === "inline-graphic" || tag === "object" || tag === "embed") return "";
   if (hasClass(node, "ltx_tag")) return inner().trim() + " "; // section/figure numbers
   return inner();
 }
@@ -156,19 +156,39 @@ function inlineText(node: Node, ctx: Ctx): string {
   return node.children.map(c => inline(c, ctx)).join("").replace(/[ \t]+/g, " ").replace(/ ?\n ?/g, "\n").trim();
 }
 
+const IMAGE_EXT = /\.(svg|png|jpe?g|gif|webp)(\?|#|$)/i;
+
+/** Image URL of an <img>/<graphic>/<object>/<embed>, or "" when not an image.
+ *  arXiv HTML embeds vector figures as <object type="image/svg+xml" data=…>,
+ *  not <img> — missing those silently dropped Fig. 1 of real papers. */
+function imageSrc(node: Node): string {
+  const src = node.attrs.src || node.attrs.data || node.attrs["data-src"]
+    || (node.attrs.srcset || "").split(",")[0]?.trim().split(/\s+/)[0]
+    || node.attrs["xlink:href"] || "";
+  if (!src) return "";
+  const type = (node.attrs.type || "").toLowerCase();
+  if (type && !type.startsWith("image/")) return "";
+  if ((node.tag === "object" || node.tag === "embed") && !type && !IMAGE_EXT.test(src)) return "";
+  return src;
+}
+
 function figureBlocks(node: Node, ctx: Ctx): string[] {
   const blocks: string[] = [];
   const imgs: Node[] = [];
   const collect = (n: Node) => {
-    if (n.tag === "img" || n.tag === "graphic") imgs.push(n);
+    if (["img", "graphic", "object", "embed"].includes(n.tag) && imageSrc(n)) imgs.push(n);
+    // An <object>'s children are fallback content for browsers without SVG
+    // support; collecting them too would duplicate the figure.
+    if (n.tag === "object" && imageSrc(n)) return;
     for (const c of n.children) if (typeof c !== "string") collect(c);
   };
   collect(node);
   const captionNode = findFirst(node, n =>
     n.tag === "figcaption" || n.tag === "caption" || hasClass(n, "ltx_caption"));
   const caption = captionNode ? inlineText(captionNode, ctx) : "";
+  const svgLinks: string[] = [];
   for (const img of imgs) {
-    const src = img.attrs.src || img.attrs["xlink:href"] || "";
+    const src = imageSrc(img);
     if (!src || src.includes("arxiv-logo")) continue;
     if (img.attrs["content-type"] === "thumb") continue;
     const url = resolveUrl(src, ctx.baseUrl);
@@ -176,9 +196,15 @@ function figureBlocks(node: Node, ctx: Ctx): string[] {
       ctx.figures++;
       // GFM image syntax; Telegram rich Markdown renders media blocks from it.
       blocks.push(`![${caption.replace(/\\(.)/g, "$1").replace(/[\[\]]/g, "").slice(0, 200) || "Figure"}](${markdownUrl(url)})`);
+      // Telegram may not render SVG inline; the caption link below guarantees
+      // the figure is reachable either way, never silently missing.
+      if (/\.svg(\?|#|$)/i.test(url) || (img.attrs.type || "").includes("svg")) svgLinks.push(url);
     }
   }
-  if (caption) blocks.push(`*${caption}*`);
+  if (caption || svgLinks.length) {
+    const links = svgLinks.map(u => `[open figure](${markdownUrl(u)})`).join(" · ");
+    blocks.push(`*${caption}${caption && links ? " — " : ""}${links}*`);
+  }
   if (imgs.length && ctx.figures >= MAX_FIGURES && caption) {
     blocks.push("*More figures in the original paper (link at top).*");
   }
@@ -274,7 +300,7 @@ function walk(node: Node, ctx: Ctx, blocks: string[], secDepth: number): void {
       if (table) blocks.push(...tableBlock(table, ctx));
       continue;
     }
-    if (tag === "img" || tag === "graphic") {
+    if (tag === "img" || tag === "graphic" || tag === "object" || tag === "embed") {
       blocks.push(...figureBlocks(child, ctx));
       continue;
     }
@@ -453,21 +479,27 @@ function assemble(paper: RichPaper, converted: ConvertedPaper, sourceNote: strin
   return chunkRichBlocks(blocks, enriched.title);
 }
 
+/** Cached read-now result for a paper, if a previous tap already fetched it. */
+export async function peekCachedReadNow(env: Env, paperId?: string): Promise<ReadNowResult | null> {
+  if (!paperId) return null;
+  try {
+    const cached = await env.PAPER_KV.get(CACHE_PREFIX + paperId);
+    if (!cached) return null;
+    const parsed = JSON.parse(cached);
+    return Array.isArray(parsed.parts) && parsed.parts.length ? parsed as ReadNowResult : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The whole paper when an open full text exists; otherwise the abstract
  * message with every link we could find. Never throws.
  */
 export async function buildReadNow(env: Env, paper: RichPaper & { id?: string }, logger: Logger): Promise<ReadNowResult> {
   const cacheKey = paper.id ? CACHE_PREFIX + paper.id : null;
-  if (cacheKey) {
-    try {
-      const cached = await env.PAPER_KV.get(cacheKey);
-      if (cached) {
-        const parsed = JSON.parse(cached);
-        if (Array.isArray(parsed.parts) && parsed.parts.length) return parsed as ReadNowResult;
-      }
-    } catch { /* cache is best-effort */ }
-  }
+  const cached = await peekCachedReadNow(env, paper.id);
+  if (cached) return cached;
 
   const finish = async (result: ReadNowResult): Promise<ReadNowResult> => {
     if (cacheKey && result.source !== "abstract") {

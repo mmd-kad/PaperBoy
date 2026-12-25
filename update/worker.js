@@ -845,7 +845,7 @@ var BOT_NAME = "Paperboy";
 // package.json
 var package_default = {
   name: "paperboy",
-  version: "1.6.2",
+  version: "1.6.3",
   description: "Self-hosted Telegram paper digest: fetches new papers, filters them with an editable relevance taxonomy, sends the relevant ones to your chat or channel. Runs on Cloudflare Workers (free plan).",
   main: "src/index.ts",
   scripts: {
@@ -2550,7 +2550,12 @@ async function encodePng(c) {
 __name(encodePng, "encodePng");
 
 // src/services/digest.ts
-var RICH_MESSAGE_LIMIT = 3e4;
+var RICH_MESSAGE_LIMIT = 31e3;
+var encoder = new TextEncoder();
+function utf8Bytes(text) {
+  return encoder.encode(text).length;
+}
+__name(utf8Bytes, "utf8Bytes");
 function escapeMarkdown(text) {
   return text.replace(/\\/g, "\\\\").replace(/([`*_[\]~|<>])/g, "\\$1").replace(/^(\s*)([#>\-+])/gm, "$1\\$2").replace(/^(\s*)(\d+)\./gm, "$1$2\\.");
 }
@@ -2613,7 +2618,7 @@ function chunkRichBlocks(blocks, title) {
   for (const block of blocks) {
     if (!block.trim()) continue;
     const candidate = current ? current + "\n\n" + block : block;
-    if (candidate.length <= RICH_MESSAGE_LIMIT) {
+    if (utf8Bytes(candidate) <= RICH_MESSAGE_LIMIT) {
       current = candidate;
       continue;
     }
@@ -2621,15 +2626,21 @@ function chunkRichBlocks(blocks, title) {
     let rest = block;
     while (rest.length > 0) {
       const prefix = parts.length ? continued + "\n\n" : "";
-      const room = RICH_MESSAGE_LIMIT - prefix.length;
-      if (rest.length <= room) {
+      const room = RICH_MESSAGE_LIMIT - utf8Bytes(prefix);
+      if (utf8Bytes(rest) <= room) {
         current = prefix + rest;
         rest = "";
         break;
       }
-      let cut = rest.lastIndexOf("\n", room);
-      if (cut < room / 2) cut = rest.lastIndexOf(" ", room);
-      if (cut < room / 2) cut = room;
+      let lo = 0, hi = rest.length;
+      while (lo < hi) {
+        const mid = Math.ceil((lo + hi) / 2);
+        if (utf8Bytes(rest.slice(0, mid)) <= room) lo = mid;
+        else hi = mid - 1;
+      }
+      let cut = rest.lastIndexOf("\n", lo);
+      if (cut < lo / 2) cut = rest.lastIndexOf(" ", lo);
+      if (cut < lo / 2) cut = lo;
       parts.push(prefix + rest.slice(0, cut).trimEnd());
       rest = rest.slice(cut).trimStart();
     }
@@ -2648,7 +2659,7 @@ var MAX_BODY_CHARS = 24e4;
 var CACHE_PREFIX = "fulltext:";
 var CACHE_TTL_SECONDS = 30 * 86400;
 var CACHE_MAX_BYTES = 5e5;
-var VOID_TAGS = /* @__PURE__ */ new Set(["img", "br", "hr", "meta", "link", "input", "graphic", "inline-graphic", "col"]);
+var VOID_TAGS = /* @__PURE__ */ new Set(["img", "br", "hr", "meta", "link", "input", "graphic", "inline-graphic", "col", "embed"]);
 function parseMarkup(markup) {
   const root = { tag: "#root", attrs: {}, children: [] };
   const stack = [root];
@@ -2766,7 +2777,7 @@ $$${clean2}$$
     return t ? `\`${t.replace(/`/g, "'")}\`` : "";
   }
   if (tag === "br") return " ";
-  if (tag === "img" || tag === "graphic" || tag === "inline-graphic") return "";
+  if (tag === "img" || tag === "graphic" || tag === "inline-graphic" || tag === "object" || tag === "embed") return "";
   if (hasClass(node, "ltx_tag")) return inner().trim() + " ";
   return inner();
 }
@@ -2775,27 +2786,43 @@ function inlineText(node, ctx) {
   return node.children.map((c) => inline(c, ctx)).join("").replace(/[ \t]+/g, " ").replace(/ ?\n ?/g, "\n").trim();
 }
 __name(inlineText, "inlineText");
+var IMAGE_EXT = /\.(svg|png|jpe?g|gif|webp)(\?|#|$)/i;
+function imageSrc(node) {
+  const src = node.attrs.src || node.attrs.data || node.attrs["data-src"] || (node.attrs.srcset || "").split(",")[0]?.trim().split(/\s+/)[0] || node.attrs["xlink:href"] || "";
+  if (!src) return "";
+  const type = (node.attrs.type || "").toLowerCase();
+  if (type && !type.startsWith("image/")) return "";
+  if ((node.tag === "object" || node.tag === "embed") && !type && !IMAGE_EXT.test(src)) return "";
+  return src;
+}
+__name(imageSrc, "imageSrc");
 function figureBlocks(node, ctx) {
   const blocks = [];
   const imgs = [];
   const collect = /* @__PURE__ */ __name((n) => {
-    if (n.tag === "img" || n.tag === "graphic") imgs.push(n);
+    if (["img", "graphic", "object", "embed"].includes(n.tag) && imageSrc(n)) imgs.push(n);
+    if (n.tag === "object" && imageSrc(n)) return;
     for (const c of n.children) if (typeof c !== "string") collect(c);
   }, "collect");
   collect(node);
   const captionNode = findFirst(node, (n) => n.tag === "figcaption" || n.tag === "caption" || hasClass(n, "ltx_caption"));
   const caption = captionNode ? inlineText(captionNode, ctx) : "";
+  const svgLinks = [];
   for (const img of imgs) {
-    const src = img.attrs.src || img.attrs["xlink:href"] || "";
+    const src = imageSrc(img);
     if (!src || src.includes("arxiv-logo")) continue;
     if (img.attrs["content-type"] === "thumb") continue;
     const url = resolveUrl(src, ctx.baseUrl);
     if (ctx.figures < MAX_FIGURES) {
       ctx.figures++;
       blocks.push(`![${caption.replace(/\\(.)/g, "$1").replace(/[\[\]]/g, "").slice(0, 200) || "Figure"}](${markdownUrl(url)})`);
+      if (/\.svg(\?|#|$)/i.test(url) || (img.attrs.type || "").includes("svg")) svgLinks.push(url);
     }
   }
-  if (caption) blocks.push(`*${caption}*`);
+  if (caption || svgLinks.length) {
+    const links = svgLinks.map((u) => `[open figure](${markdownUrl(u)})`).join(" \xB7 ");
+    blocks.push(`*${caption}${caption && links ? " \u2014 " : ""}${links}*`);
+  }
   if (imgs.length && ctx.figures >= MAX_FIGURES && caption) {
     blocks.push("*More figures in the original paper (link at top).*");
   }
@@ -2895,7 +2922,7 @@ function walk(node, ctx, blocks, secDepth) {
       if (table) blocks.push(...tableBlock(table, ctx));
       continue;
     }
-    if (tag === "img" || tag === "graphic") {
+    if (tag === "img" || tag === "graphic" || tag === "object" || tag === "embed") {
       blocks.push(...figureBlocks(child, ctx));
       continue;
     }
@@ -3062,18 +3089,22 @@ function assemble(paper, converted, sourceNote) {
   return chunkRichBlocks(blocks, enriched.title);
 }
 __name(assemble, "assemble");
+async function peekCachedReadNow(env, paperId) {
+  if (!paperId) return null;
+  try {
+    const cached = await env.PAPER_KV.get(CACHE_PREFIX + paperId);
+    if (!cached) return null;
+    const parsed = JSON.parse(cached);
+    return Array.isArray(parsed.parts) && parsed.parts.length ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+__name(peekCachedReadNow, "peekCachedReadNow");
 async function buildReadNow(env, paper, logger) {
   const cacheKey = paper.id ? CACHE_PREFIX + paper.id : null;
-  if (cacheKey) {
-    try {
-      const cached = await env.PAPER_KV.get(cacheKey);
-      if (cached) {
-        const parsed = JSON.parse(cached);
-        if (Array.isArray(parsed.parts) && parsed.parts.length) return parsed;
-      }
-    } catch {
-    }
-  }
+  const cached = await peekCachedReadNow(env, paper.id);
+  if (cached) return cached;
   const finish = /* @__PURE__ */ __name(async (result) => {
     if (cacheKey && result.source !== "abstract") {
       try {
@@ -3171,6 +3202,184 @@ function pickMeta(e) {
   return out;
 }
 __name(pickMeta, "pickMeta");
+
+// src/services/html_file.ts
+function safeUrl(url) {
+  const decoded = url.replace(/%20/g, " ").replace(/%28/g, "(").replace(/%29/g, ")");
+  return /^(https?:\/\/|mailto:|#)/i.test(decoded) ? escapeHtml(decoded) : "#";
+}
+__name(safeUrl, "safeUrl");
+function slugify(text) {
+  return text.toLowerCase().replace(/\\(.)/g, "$1").replace(/[*`]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80) || "section";
+}
+__name(slugify, "slugify");
+function htmlFilename(paper) {
+  if (paper.arxivId) return `paperboy-${paper.arxivId.replace(/v\d+$/, "")}.html`;
+  if (paper.doi) return `paperboy-${slugify(paper.doi)}.html`;
+  return `paperboy-${slugify(paper.title).slice(0, 60)}.html`;
+}
+__name(htmlFilename, "htmlFilename");
+function inlineHtml(md) {
+  let out = "";
+  let i = 0;
+  const plain = /* @__PURE__ */ __name((s) => escapeHtml(s.replace(/\\(.)/g, "$1")), "plain");
+  while (i < md.length) {
+    const rest = md.slice(i);
+    let m;
+    if (m = rest.match(/^!\[([^\]]*)\]\(([^)\s]+)\)/)) {
+      out += `<img src="${safeUrl(m[2])}" alt="${escapeHtml(m[1])}" loading="lazy">`;
+    } else if (m = rest.match(/^\[([^\]]+)\]\(([^)\s]+)\)/)) {
+      out += `<a href="${safeUrl(m[2])}">${inlineHtml(m[1])}</a>`;
+    } else if (m = rest.match(/^\*\*([^*]+)\*\*/)) {
+      out += `<strong>${inlineHtml(m[1])}</strong>`;
+    } else if (m = rest.match(/^\*([^*]+)\*/)) {
+      out += `<em>${inlineHtml(m[1])}</em>`;
+    } else if (m = rest.match(/^`([^`]+)`/)) {
+      out += `<code>${escapeHtml(m[1])}</code>`;
+    } else if ((m = rest.match(/^\$\$([^$]+)\$\$/)) || (m = rest.match(/^\$([^$\n]+)\$/))) {
+      out += `<span class="math">${escapeHtml(m[1].trim())}</span>`;
+    } else if (m = rest.match(/^\\(.)/)) {
+      out += escapeHtml(m[1]);
+    } else {
+      const next = rest.slice(1).search(/[!\[*`$\\]/);
+      const take = next === -1 ? rest.length : next + 1;
+      out += plain(rest.slice(0, take));
+      i += take;
+      continue;
+    }
+    i += m[0].length;
+  }
+  return out;
+}
+__name(inlineHtml, "inlineHtml");
+var CSS = `
+:root{color-scheme:light dark}
+body{font-family:Georgia,'Times New Roman',serif;line-height:1.65;margin:0 auto;max-width:46rem;padding:2rem 1.25rem 4rem;color:#1a1a1a;background:#fdfdfa}
+h1{font-size:1.7rem;line-height:1.3}h2{font-size:1.35rem;margin-top:2.2rem}h3{font-size:1.15rem;margin-top:1.8rem}h4{font-size:1.02rem}
+a{color:#0b5cad}figure{margin:1.5rem 0;text-align:center}figure img{max-width:100%;height:auto;background:#fff}
+figcaption,.caption{font-size:.9rem;color:#555;margin-top:.5rem;text-align:left}
+.table-wrap{overflow-x:auto}table{border-collapse:collapse;font-size:.92rem;margin:1rem 0}
+th,td{border:1px solid #bbb;padding:.35rem .6rem;text-align:left}
+code{font-family:ui-monospace,monospace;font-size:.9em}pre{overflow-x:auto;background:#f0f0ea;padding:1rem}
+.math{font-family:'Times New Roman',serif;font-style:italic}.math-block{text-align:center;margin:1rem 0;overflow-x:auto}
+nav.toc{background:#f4f4ee;border:1px solid #ddd;border-radius:.5rem;padding:.5rem 1.5rem;margin:1.5rem 0}
+blockquote{border-left:3px solid #ccc;margin-left:0;padding-left:1rem;color:#444}
+footer{margin-top:3rem;font-size:.85rem;color:#777;border-top:1px solid #ddd;padding-top:1rem}
+@media (prefers-color-scheme:dark){body{color:#e6e6e0;background:#17181a}a{color:#7db8f0}
+nav.toc{background:#1f2023;border-color:#333}th,td{border-color:#444}pre{background:#222}
+figcaption,.caption{color:#aaa}blockquote{color:#bbb;border-color:#444}footer{color:#999;border-color:#333}}
+`.trim();
+function renderPaperHtml(paper, parts) {
+  const blocks = [];
+  for (const part of parts) {
+    for (const block of part.split(/\n\n+/)) {
+      const b = block.trim();
+      if (!b || /^##\s+📰.*\(continued\)$/.test(b)) continue;
+      blocks.push(b);
+    }
+  }
+  const anchors = /* @__PURE__ */ new Map();
+  const used = /* @__PURE__ */ new Set();
+  for (const b of blocks) {
+    const h = b.match(/^(#{2,4})\s+(.+)$/s);
+    if (!h) continue;
+    const text = h[2].replace(/\s+/g, " ").trim();
+    let id = slugify(text);
+    for (let n = 2; used.has(id); n++) id = `${slugify(text)}-${n}`;
+    used.add(id);
+    if (!anchors.has(slugify(text))) anchors.set(slugify(text), id);
+  }
+  const out = [];
+  let inToc = false;
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i];
+    const heading = b.match(/^(#{1,4})\s+(.+)$/s);
+    if (heading) {
+      const level = heading[1].length;
+      const text = heading[2].replace(/\s+/g, " ").trim();
+      inToc = level === 2 && /^Contents$/i.test(text);
+      if (level === 1) {
+        out.push(`<h1>${inlineHtml(text.replace(/^📰\s*/, ""))}</h1>`);
+      } else {
+        out.push(`<h${level} id="${anchors.get(slugify(text)) || slugify(text)}">${inlineHtml(text)}</h${level}>`);
+      }
+      continue;
+    }
+    if (b === "---") {
+      out.push("<hr>");
+      inToc = false;
+      continue;
+    }
+    if (/^```/.test(b)) {
+      out.push(`<pre>${escapeHtml(b.replace(/^```\n?/, "").replace(/\n?```$/, ""))}</pre>`);
+      inToc = false;
+      continue;
+    }
+    if (/^\$\$[\s\S]+\$\$$/.test(b)) {
+      out.push(`<div class="math-block"><span class="math">${escapeHtml(b.slice(2, -2).trim())}</span></div>`);
+      inToc = false;
+      continue;
+    }
+    const image = b.match(/^!\[([^\]]*)\]\(([^)\s]+)\)$/);
+    if (image) {
+      let caption = "";
+      const next = blocks[i + 1] || "";
+      if (/^\*[^*][\s\S]*\*$/.test(next) && !next.startsWith("**")) {
+        caption = `<figcaption>${inlineHtml(next.slice(1, -1))}</figcaption>`;
+        i++;
+      }
+      out.push(`<figure><img src="${safeUrl(image[2])}" alt="${escapeHtml(image[1])}" loading="lazy">${caption}</figure>`);
+      inToc = false;
+      continue;
+    }
+    const lines = b.split("\n");
+    if (lines.length >= 2 && lines[0].startsWith("|") && /^\|[\s:|-]+\|$/.test(lines[1])) {
+      const cells = /* @__PURE__ */ __name((line) => line.replace(/^\||\|$/g, "").split("|").map((c) => c.trim()), "cells");
+      const head = cells(lines[0]).map((c) => `<th>${inlineHtml(c)}</th>`).join("");
+      const rows = lines.slice(2).filter((l) => l.startsWith("|")).map((l) => `<tr>${cells(l).map((c) => `<td>${inlineHtml(c)}</td>`).join("")}</tr>`).join("");
+      out.push(`<div class="table-wrap"><table><thead><tr>${head}</tr></thead><tbody>${rows}</tbody></table></div>`);
+      inToc = false;
+      continue;
+    }
+    if (lines.every((l) => /^\s*(-|\d+\.)\s+/.test(l))) {
+      const ordered = /^\s*\d+\./.test(lines[0]);
+      const items = lines.map((l) => {
+        const indent = l.match(/^\s*/)[0].length / 2 || 0;
+        const text = l.replace(/^\s*(-|\d+\.)\s+/, "");
+        const anchor = inToc ? anchors.get(slugify(text)) : void 0;
+        const inner = anchor ? `<a href="#${anchor}">${inlineHtml(text)}</a>` : inlineHtml(text);
+        return `<li${indent ? ` style="margin-left:${indent * 1.2}rem"` : ""}>${inner}</li>`;
+      }).join("");
+      const list = `<${ordered ? "ol" : "ul"}>${items}</${ordered ? "ol" : "ul"}>`;
+      out.push(inToc ? `<nav class="toc">${list}</nav>` : list);
+      inToc = false;
+      continue;
+    }
+    if (lines.every((l) => l.startsWith("> "))) {
+      out.push(`<blockquote>${inlineHtml(lines.map((l) => l.slice(2)).join(" "))}</blockquote>`);
+      inToc = false;
+      continue;
+    }
+    inToc = false;
+    out.push(`<p>${inlineHtml(b.replace(/\n/g, " "))}</p>`);
+  }
+  const title = paper.title.replace(/\s+/g, " ").trim() || "Paper";
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${escapeHtml(title)}</title>
+<style>${CSS}</style>
+</head>
+<body>
+${out.join("\n")}
+<footer>Saved with Paperboy. Figures are loaded from the original paper's site; links above go to the publisher / arXiv record.</footer>
+</body>
+</html>
+`;
+}
+__name(renderPaperHtml, "renderPaperHtml");
 
 // config/presets.ts
 var RF_CATEGORY_POLICY = {
@@ -5675,10 +5884,56 @@ async function handleSavedCallback(env, query, parts, logger) {
   return new Response("OK");
 }
 __name(handleSavedCallback, "handleSavedCallback");
-async function sendReadNow(env, query, record, logger) {
+function readTarget(query) {
   const chat = query.message?.chat;
   const fromChannel = chat?.type === "channel" || chat?.type === "supergroup" || chat?.type === "group";
-  const targetChatId = fromChannel || !chat?.id ? query.from.id : chat.id;
+  return { chatId: fromChannel || !chat?.id ? query.from.id : chat.id, fromChannel };
+}
+__name(readTarget, "readTarget");
+function formatReadChoice(record, cachedParts) {
+  const title = record.url ? `<a href="${escapeHtml(record.url)}">${escapeHtml(record.title)}</a>` : escapeHtml(record.title);
+  const lines = [`\u{1F4F0} <b>${title}</b>`];
+  const authors = (record.authors || []).filter(Boolean);
+  if (authors.length) {
+    lines.push(escapeHtml(authors.length <= 6 ? authors.join(", ") : `${authors.slice(0, 6).join(", ")} et al.`));
+  }
+  const meta = [record.venue, (record.publishedAt || "").slice(0, 10), record.category].filter(Boolean).join(" \xB7 ");
+  if (meta) lines.push(`<i>${escapeHtml(meta)}</i>`);
+  lines.push(
+    "",
+    "How do you want to read it?",
+    "\u{1F4D6} <b>Read in Telegram</b> \u2014 the whole paper as rich messages here. A long paper is split across a few messages.",
+    "\u{1F310} <b>HTML file</b> \u2014 the whole paper as one .html document to keep and open in a browser."
+  );
+  if (cachedParts) {
+    lines.push("", cachedParts === 1 ? "<i>Already fetched \u2014 it fits in one Telegram message.</i>" : `<i>Already fetched \u2014 ${cachedParts} messages in Telegram.</i>`);
+  }
+  return lines.join("\n");
+}
+__name(formatReadChoice, "formatReadChoice");
+function readChoiceKeyboard(tag, code, flags = "") {
+  return {
+    inline_keyboard: [[
+      { text: "\u{1F4D6} Read in Telegram", callback_data: `f|t${flags}|${tag}|${code}` },
+      { text: "\u{1F310} HTML file", callback_data: `f|h${flags}|${tag}|${code}` }
+    ]]
+  };
+}
+__name(readChoiceKeyboard, "readChoiceKeyboard");
+async function sendReadChoice(env, query, record, tag, code, flags, logger) {
+  const { chatId } = readTarget(query);
+  const cached = await peekCachedReadNow(env, record.id);
+  await sendTelegramMessage(
+    env.TELEGRAM_BOT_TOKEN,
+    chatId,
+    formatReadChoice(record, cached?.parts.length),
+    logger,
+    readChoiceKeyboard(tag, code, flags)
+  );
+}
+__name(sendReadChoice, "sendReadChoice");
+async function sendReadNow(env, query, record, logger) {
+  const { chatId: targetChatId } = readTarget(query);
   const { parts } = await buildReadNow(env, record, logger);
   let sent = 0;
   for (const part of parts) {
@@ -5711,9 +5966,31 @@ async function sendReadNow(env, query, record, logger) {
       logger
     );
   }
-  return fromChannel ? "\u{1F4F0} Sent to your bot chat" : "";
 }
 __name(sendReadNow, "sendReadNow");
+async function sendReadHtml(env, query, record, logger) {
+  const { chatId: targetChatId } = readTarget(query);
+  const { parts, source } = await buildReadNow(env, record, logger);
+  const html = renderPaperHtml(record, parts);
+  const sent = await sendTelegramDocument(
+    env.TELEGRAM_BOT_TOKEN,
+    targetChatId,
+    htmlFilename(record),
+    html,
+    `\u{1F310} <b>${escapeHtml(record.title)}</b>${source === "abstract" ? "\n<i>No open full text found \u2014 abstract and links inside.</i>" : ""}`,
+    "text/html"
+  );
+  if (!sent.ok) {
+    logger.warn(`read-now HTML document failed: ${sent.description}`);
+    await sendTelegramMessage(
+      env.TELEGRAM_BOT_TOKEN,
+      targetChatId,
+      "\u26A0\uFE0F The HTML file could not be sent \u2014 try \u{1F4D6} Read in Telegram instead.",
+      logger
+    );
+  }
+}
+__name(sendReadHtml, "sendReadHtml");
 async function handleCallbackQuery(env, query, logger, startScan) {
   const userId = query.from?.id;
   const data = String(query.data || "");
@@ -5749,7 +6026,7 @@ async function handleCallbackQuery(env, query, logger, startScan) {
     await answerCallbackQuery(env, query.id, "", logger);
     return new Response("OK");
   }
-  if (!"10+sr".includes(action)) {
+  if (!"10+srth".includes(action)) {
     await answerCallbackQuery(env, query.id, "Unknown action.", logger);
     return new Response("OK");
   }
@@ -5776,14 +6053,30 @@ async function handleCallbackQuery(env, query, logger, startScan) {
     return new Response("OK");
   }
   if (action === "r") {
-    const chatType = query.message?.chat?.type;
+    const { fromChannel } = readTarget(query);
     await answerCallbackQuery(
       env,
       query.id,
-      chatType === "private" || !chatType ? "\u{1F4F0} Fetching the full paper\u2026" : "\u{1F4F0} Fetching the full paper \u2014 it will arrive in your bot chat",
+      fromChannel ? "\u{1F4F0} Choose how to read it in your bot chat" : "",
       logger
     );
-    await sendReadNow(env, query, record, logger);
+    await sendReadChoice(env, query, record, tag, code, voted ? flags : "", logger);
+    return new Response("OK");
+  }
+  if (action === "t" || action === "h") {
+    await answerCallbackQuery(
+      env,
+      query.id,
+      action === "t" ? "\u{1F4D6} Fetching the full paper\u2026" : "\u{1F310} Preparing the HTML file\u2026",
+      logger
+    );
+    const chatId = query.message?.chat?.id;
+    const messageId = query.message?.message_id;
+    if (chatId && messageId) {
+      await editReplyMarkup(env, chatId, messageId, { inline_keyboard: [] }, logger);
+    }
+    if (action === "t") await sendReadNow(env, query, record, logger);
+    else await sendReadHtml(env, query, record, logger);
     return new Response("OK");
   }
   const vote = action === "1" ? "up" : "down";
