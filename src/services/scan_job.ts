@@ -29,6 +29,8 @@ import { buildFetchPlan, loadQueryState, saveQueryState, QueryState } from "./qu
 import { loadSettings, resolveDeliveryTarget, operatorIds, DeliveryTarget } from "./settings";
 import { categoryPolicyFor, FieldId } from "../../config/presets";
 import { compileTaxonomy, scorePaper, isSendable, ScoredPaper } from "./relevance";
+import { loadLearnState } from "./semantic";
+import { aiRescue, isAiRescueCandidate } from "./ai_rescue";
 import { saveReviewList, saveRunLog, saveFeedbackMap, feedbackRecordForPaper, dayTag, ReviewEntry } from "./history";
 import { batchIsPaperSent, markPaperSent, normalizeArxivId, saveLastRun, saveLastRunStatus, sleep, escapeHtml, Logger } from "../utils/helpers";
 import { sendTelegramMessage, sendTelegramPhoto } from "./telegram_api";
@@ -580,8 +582,27 @@ async function absorb(env: Env, job: ScanJob, step: FetchStep, res: SourceResult
 
   const taxonomy = await loadTaxonomy(env);
   const compiled = compileTaxonomy(taxonomy, categoryPolicyFor(job.field));
-  for (const p of fresh) {
-    const scored = scorePaper(p, compiled);
+  const learn = await loadLearnState(env);
+  const scoredAll = fresh.map(p => scorePaper(p, compiled, { learn }));
+  // AI rescue layer: embeddings may ADD keyword-rejected papers to /review.
+  // It can never remove, demote or auto-deliver anything — on any AI problem
+  // (no binding, model removed, quota) the keyword decisions stand as-is.
+  try {
+    const ai = await aiRescue(env, taxonomy, scoredAll.filter(isAiRescueCandidate));
+    for (const rescued of ai.rescued) {
+      const i = scoredAll.findIndex(p => p.id === rescued.id);
+      if (i >= 0 && scoredAll[i].decision === "reject") scoredAll[i] = rescued;
+    }
+    if (ai.breakerJustOpened && job.reportChatId !== null && job.reportChatId !== undefined) {
+      await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, job.reportChatId,
+        "🤖 AI rescue paused (embedding model problem) — keyword system unaffected. " +
+        "Papers keep arriving exactly as before; AI rescues retry automatically within a day. /stats shows the state.",
+        logger).catch(() => undefined);
+    }
+  } catch (e) {
+    logger.warn(`scan job: AI rescue layer skipped: ${e}`);
+  }
+  for (const scored of scoredAll) {
     job.decisions[scored.decision] = (job.decisions[scored.decision] || 0) + 1;
     if (isSendable(scored)) job.accepted.push(compact(scored));
     else if (scored.decision === "review") {

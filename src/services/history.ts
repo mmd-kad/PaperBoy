@@ -12,6 +12,7 @@ import {
   BOOKMARKS_KEY,
   BOOKMARKS_CAP,
 } from "../../config/keywords";
+import { recordVoteLearning } from "./semantic";
 
 export interface ReviewEntry {
   id: string;
@@ -227,7 +228,8 @@ export async function recordFeedback(
   code: string,
   vote: "up" | "down",
   record: FeedbackRecord,
-  userId?: number
+  userId?: number,
+  opts: { learn?: boolean } = {}
 ): Promise<FeedbackSummary> {
   const at = new Date().toISOString();
 
@@ -258,6 +260,16 @@ export async function recordFeedback(
   await env.PAPER_KV.put(FEEDBACK_AGG_KEY, JSON.stringify(summary), {
     expirationTtl: 86400 * RUN_LOG_TTL_DAYS,
   });
+  // Feedback learning (v1.7.2): owner votes move the liked/disliked
+  // centroids + auto-threshold. Allowed users' votes are tallied above but
+  // never teach — one person's taste drives the ranking.
+  if (opts.learn) {
+    try {
+      await recordVoteLearning(env, vote, record.title, record.abstract);
+    } catch {
+      // Learning is best-effort; a KV hiccup must not lose the vote itself.
+    }
+  }
   return summary;
 }
 // ----------------------------------------------------------------- bookmarks

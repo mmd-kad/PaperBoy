@@ -27,7 +27,10 @@ describe("acceptance cases (docs/SELECTION.md §9)", () => {
       "A frequency modulated continuous wave radar with constant false alarm rate detection."
     ));
     expect(r.decision).toBe("accept");
-    expect(r.score).toBeCloseTo(5.5, 1);
+    // Keyword spine 5.5 + bounded semantic bonus (v1.7.2 hybrid).
+    expect(r.keywordScore).toBeCloseTo(5.5, 1);
+    expect(r.score).toBeGreaterThan(5.5);
+    expect(r.score).toBeLessThanOrEqual(7.5);
     expect(isSendable(r)).toBe(true);
   });
 

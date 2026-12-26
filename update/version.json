@@ -1,15 +1,23 @@
 {
-  "version": "1.7.1",
-  "released": "2026-12-25",
+  "version": "1.7.2",
+  "released": "2026-12-26",
   "notes": [
-    "📰 Read now changed again, by request: the one-message pager is gone. The whole paper now arrives packed into as **few long rich messages** as possible (a typical paper is about three), each long enough to collapse behind Telegram's own **\"Show more\"** — the reading mode that works best, especially on desktop. Chapters, figures, tables and references flow in order; the first message sounds, the rest arrive silently. No page buttons to press, and nothing to conflict over when several people read the same paper: everyone who taps 📰 (you or an allowed user) gets their own copy in their own chat.",
-    "Buttons on a reading copy from the previous version now just say to tap 📰 on the paper again."
+    "**Smarter scoring.** Papers are no longer judged by exact keywords alone. A semantic layer compares each paper with your topic sections, so a paper about \"electronic beam steering\" is recognised as belonging with \"phased array\" even when it never uses those words. Such near-misses land in /review for your OK first — never straight into your channel — and ML-only or acoustics papers still stay out.",
+    "**AI rescue, with a safety net.** If your Cloudflare account has the Workers AI binding (the installer and one-tap update add it; no key, free tier), an embedding model also looks at papers your keywords rejected and can add near-misses to /review — it can never remove, demote or auto-send anything, and your taxonomy stays exactly yours. If Cloudflare ever removes the model, the bot tries backup models, then pauses the AI layer for a day and tells you once, while keyword scoring carries on unchanged. /stats shows whether AI rescue is on, paused or off.",
+    "**Your 👍/👎 now teach the bot.** Votes on delivered papers and review cards build a picture of what you like and dislike; similar papers rank higher, disliked neighbours sink. If delivered papers keep getting 👎, the accept bar rises a little by itself (and eases when you mostly 👍) — /stats shows where it stands. Only the owner's votes teach.",
+    "**/stats now shows the learning.** Alongside the venue histogram for the last 30 runs, /stats reports how many 👍/👎 the bot has learned from, whether the accept bar has moved, and whether AI rescue is on, paused or off, with how many rescued papers you accepted — so you can see whether the smarter scoring is earning its place. The histogram picture at the end of each run still shows that run alone; /stats combines the last 30 runs.",
+    "**📚 BibTeX export.** /bib (or the 📚 button under /saved) sends your bookmarked papers as a `paperboy-saved.bib` file for Zotero, Mendeley or LaTeX, with DOI and arXiv identifiers included. Allowed users export their own bookmark list."
   ],
   "bundle": "update/bundle.json",
-  "sha256": "80c791e819bfe2181a25d582d15f2a59650302ead6e892b7dcb621f71f1efa6c",
+  "sha256": "c6f1213c7ffac341ef6bc1923b4466ab4656e95b6a4d57291a54f44093f10fe7",
   "worker": "update/worker.js",
-  "worker_sha256": "f496771eac6963233835d189b2576be64d4cefd9b17abcb728826adcfa4326db",
+  "worker_sha256": "0c7c51f4e719f761952f1ac187d79ef0dd76ac56ea0c3afc15df1789b4ace69f",
   "main_module": "worker.js",
+  "aiModels": [
+    "@cf/baai/bge-m3",
+    "@cf/baai/bge-base-en-v1.5",
+    "@cf/baai/bge-small-en-v1.5"
+  ],
   "compatibility_date": "2024-11-01",
   "compatibility_flags": []
 }

@@ -195,6 +195,10 @@ export function buildUploadMetadata(info: VersionInfo, currentSettings: any): Re
   const bindings = (Array.isArray(currentSettings?.bindings) ? currentSettings.bindings : [])
     .filter((b: any) => typeof b?.name === "string" && b.name)
     .map((b: any) => ({ type: "inherit", name: b.name, version_id: "latest" }));
+  // Workers AI binding for the AI rescue layer, added on update when the bot
+  // predates it (the stored Cloudflare token already authorises this upload;
+  // the owner re-enters nothing). Absent binding = layer off, never an error.
+  if (!bindings.some((b: any) => b.name === "AI")) bindings.push({ type: "ai", name: "AI" });
   const meta: Record<string, unknown> = {
     main_module: info.main_module || "worker.js",
     bindings,

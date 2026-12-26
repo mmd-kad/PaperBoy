@@ -15,6 +15,11 @@ keep_vars = true
 [[kv_namespaces]]
 binding = "PAPER_KV"
 
+# Workers AI for the optional AI rescue layer (embeddings, free tier, no key).
+# Optional: without this binding the bot runs keyword + TF-IDF scoring only.
+[ai]
+binding = "AI"
+
 # Ticks every minute: scans run as small steps (one source request each), and
 # deliveries run at the local times chosen in the
 # bot's /settings (daily, twice a day or weekly; default 06:00 UTC).

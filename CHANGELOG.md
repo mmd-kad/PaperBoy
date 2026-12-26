@@ -5,6 +5,14 @@ the owner is told an update is available. Keep them short and in plain English.
 Bullets under a "### Manual wrangler steps" heading are shown as a manual step
 (an update never changes your wrangler.toml).
 
+## 1.7.2 — 2026-12-26
+
+- **Smarter scoring.** Papers are no longer judged by exact keywords alone. A semantic layer compares each paper with your topic sections, so a paper about "electronic beam steering" is recognised as belonging with "phased array" even when it never uses those words. Such near-misses land in /review for your OK first — never straight into your channel — and ML-only or acoustics papers still stay out.
+- **AI rescue, with a safety net.** If your Cloudflare account has the Workers AI binding (the installer and one-tap update add it; no key, free tier), an embedding model also looks at papers your keywords rejected and can add near-misses to /review — it can never remove, demote or auto-send anything, and your taxonomy stays exactly yours. If Cloudflare ever removes the model, the bot tries backup models, then pauses the AI layer for a day and tells you once, while keyword scoring carries on unchanged. /stats shows whether AI rescue is on, paused or off.
+- **Your 👍/👎 now teach the bot.** Votes on delivered papers and review cards build a picture of what you like and dislike; similar papers rank higher, disliked neighbours sink. If delivered papers keep getting 👎, the accept bar rises a little by itself (and eases when you mostly 👍) — /stats shows where it stands. Only the owner's votes teach.
+- **/stats now shows the learning.** Alongside the venue histogram for the last 30 runs, /stats reports how many 👍/👎 the bot has learned from, whether the accept bar has moved, and whether AI rescue is on, paused or off, with how many rescued papers you accepted — so you can see whether the smarter scoring is earning its place. The histogram picture at the end of each run still shows that run alone; /stats combines the last 30 runs.
+- **📚 BibTeX export.** /bib (or the 📚 button under /saved) sends your bookmarked papers as a `paperboy-saved.bib` file for Zotero, Mendeley or LaTeX, with DOI and arXiv identifiers included. Allowed users export their own bookmark list.
+
 ## 1.7.1 — 2026-12-25
 
 - 📰 Read now changed again, by request: the one-message pager is gone. The whole paper now arrives packed into as **few long rich messages** as possible (a typical paper is about three), each long enough to collapse behind Telegram's own **"Show more"** — the reading mode that works best, especially on desktop. Chapters, figures, tables and references flow in order; the first message sounds, the rest arrive silently. No page buttons to press, and nothing to conflict over when several people read the same paper: everyone who taps 📰 (you or an allowed user) gets their own copy in their own chat.

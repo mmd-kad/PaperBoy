@@ -89,6 +89,9 @@ export interface VersionInfo {
   main_module?: string;
   compatibility_date?: string;
   compatibility_flags?: string[];
+  /** Optional Workers AI embedding model chain; bots adopt it on update check
+   *  so a renamed/removed Cloudflare model can be replaced without a release. */
+  aiModels?: string[];
 }
 
 export const WORKER_PATH = "update/worker.js";
@@ -105,6 +108,9 @@ export function parseVersionInfo(raw: unknown): VersionInfo | null {
     notes: Array.isArray(v.notes) ? v.notes.filter((n: unknown) => typeof n === "string").slice(0, 15) : [],
     bundle: v.bundle,
     sha256: v.sha256,
+    aiModels: Array.isArray(v.aiModels)
+      ? v.aiModels.filter((m: unknown) => typeof m === "string" && /^@cf\/[A-Za-z0-9_.\/-]{1,80}$/.test(m as string)).slice(0, 5)
+      : undefined,
     wrangler_changes: Array.isArray(v.wrangler_changes)
       ? v.wrangler_changes.filter((n: unknown) => typeof n === "string").slice(0, 10)
       : undefined,

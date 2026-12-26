@@ -34,6 +34,9 @@ import {
   FeedbackRecord,
 } from "../services/history";
 import { buildReadNow } from "../services/fulltext";
+import { bookmarksToBibtex } from "../services/bibtex";
+import { loadLearnState, recordVoteLearning } from "../services/semantic";
+import { aiStatusLine, recordAiRescueAccepted } from "../services/ai_rescue";
 import { validateRichMarkdown, simplifyRichMarkdown, richToClassicChunks } from "../services/digest";
 import { buildReviewCard, extractCandidateTerms } from "../services/review";
 import {
@@ -61,6 +64,7 @@ import {
   InlineKeyboard,
   sendTelegramPhoto,
   sendTelegramRichMessage,
+  sendTelegramDocument,
   editReplyMarkup,
 } from "../services/telegram_api";
 
@@ -403,6 +407,7 @@ async function voteReviewCard(env: Env, query: any, approve: boolean, index: num
 
   if (!approve) {
     logger.info(`review 👎 ${entry.score} | ${entry.title.slice(0, 70)}`);
+    try { await recordVoteLearning(env, "down", entry.title, entry.abstract); } catch { /* best-effort */ }
     const keyboard = index < total - 1
       ? { inline_keyboard: [[{ text: "\u25B6 Next card", callback_data: `rc|${index + 1}` }]] }
       : undefined;
@@ -419,6 +424,10 @@ async function voteReviewCard(env: Env, query: any, approve: boolean, index: num
   }
 
   // Publish it (chat or channel), then teach the taxonomy one phrase.
+  try { await recordVoteLearning(env, "up", entry.title, entry.abstract); } catch { /* best-effort */ }
+  if (String(entry.reason || "").startsWith("AI rescue")) {
+    try { await recordAiRescueAccepted(env); } catch { /* best-effort */ }
+  }
   const published = await sendPaperToChats(env, entry, logger);
   if (published.sent > 0) {
     await batchMarkPaperSent(env, sentMarkIds(entry));
@@ -1141,8 +1150,31 @@ export function formatSavedList(bookmarks: Bookmark[]): string {
 
 function savedKeyboard(bookmarks: Bookmark[]): InlineKeyboard | undefined {
   return bookmarks.length
-    ? { inline_keyboard: [[{ text: "🗑 Clear all", callback_data: "sv|clear" }]] }
+    ? { inline_keyboard: [[
+        { text: "📚 BibTeX (.bib)", callback_data: "sv|bib" },
+        { text: "🗑 Clear all", callback_data: "sv|clear" },
+      ]] }
     : undefined;
+}
+
+/** Send the tapper's bookmarks as a .bib file (Zotero/Mendeley/LaTeX). */
+async function sendBibtex(env: Env, chatId: number, userId: number, migrateLegacy: boolean, logger: Logger): Promise<void> {
+  const bookmarks = await getBookmarks(env, userId, { migrateLegacy });
+  if (bookmarks.length === 0) {
+    await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId,
+      "⭐ Nothing saved yet — tap ➕ under a paper, then ☆ Bookmark, and /bib will export them.", logger);
+    return;
+  }
+  const sent = await sendTelegramDocument(
+    env.TELEGRAM_BOT_TOKEN, chatId, "paperboy-saved.bib",
+    bookmarksToBibtex(bookmarks),
+    `📚 ${bookmarks.length} saved paper${bookmarks.length === 1 ? "" : "s"} as BibTeX — import into Zotero, Mendeley or LaTeX.`,
+    "application/x-bibtex"
+  );
+  if (!sent.ok) {
+    await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId,
+      "Couldn't send the .bib file just now — try /bib again in a moment.", logger);
+  }
 }
 
 /** 🗑 Clear-all under /saved, with a confirm step so one mis-tap loses nothing. */
@@ -1151,6 +1183,11 @@ async function handleSavedCallback(env: Env, query: any, parts: string[], logger
   const messageId = query.message?.message_id;
   const userId = query.from?.id;
   const opts = { migrateLegacy };
+  if (parts[1] === "bib" && chatId) {
+    await answerCallbackQuery(env, query.id, "📚 Sending your .bib file…", logger);
+    await sendBibtex(env, chatId, userId, migrateLegacy, logger);
+    return new Response("OK");
+  }
   if (parts[1] === "clear" && chatId && messageId) {
     const count = (await getBookmarks(env, userId, opts)).length;
     await editMessage(env, chatId, messageId,
@@ -1382,7 +1419,7 @@ async function handleCallbackQuery(
   const vote: "up" | "down" = action === "1" ? "up" : "down";
   // Logged only — a delivered-paper vote never edits the taxonomy (that is
   // the owner-only /review flow), whoever tapped it.
-  await recordFeedback(env, tag, code, vote, record, userId);
+  await recordFeedback(env, tag, code, vote, record, userId, { learn: role === "owner" });
   await answerCallbackQuery(env, query.id, vote === "up" ? "Logged 👍" : "Logged 👎", logger);
   const expanded = flags.includes("e");
   await refreshPaperKeyboard(env, query, tag, code, {
@@ -1543,10 +1580,18 @@ async function handleUpdateInner(
     }
     const sum = summarizeRuns(runs);
     const sourceLine = sum.sources.map(([name, n]) => `${escapeHtml(name)} ${n}`).join(" \u00B7 ");
+    const learn = await loadLearnState(env);
+    const learnLine = learn.up + learn.down > 0
+      ? `\n🧠 Learning from ${learn.up}👍/${learn.down}👎` +
+        (learn.thresholdAdj !== 0
+          ? ` \u00B7 accept bar ${learn.thresholdAdj > 0 ? "raised" : "eased"} by ${Math.abs(learn.thresholdAdj).toFixed(2)}`
+          : " \u00B7 accept bar unchanged")
+      : "";
+    const aiLine = await aiStatusLine(env).catch(() => "");
     const caption =
       `\u{1F4CA} <b>Last ${sum.runs} run${sum.runs === 1 ? "" : "s"}</b> (keeps ${STATS_KEEP_RUNS})\n` +
       `Checked ${sum.checked} \u2192 matched ${sum.matched} \u2192 <b>${sum.delivered} delivered</b>.` +
-      (sourceLine ? `\nDelivered by source: ${sourceLine}` : "");
+      (sourceLine ? `\nDelivered by source: ${sourceLine}` : "") + learnLine + aiLine;
     let sent = false;
     if (sum.delivered > 0) {
       try {
@@ -1568,6 +1613,10 @@ async function handleUpdateInner(
     await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, formatSavedList(bookmarks), logger, savedKeyboard(bookmarks));
     return new Response("OK");
   }
+  if (text === "/bib" || text.startsWith("/bib@")) {
+    await sendBibtex(env, chatId, userId, isOwnerRole, logger);
+    return new Response("OK");
+  }
   if (text === "/version" || text.startsWith("/version@")) {
     await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, versionText(env), logger);
     return new Response("OK");
@@ -1582,7 +1631,7 @@ async function handleUpdateInner(
   if (role === "allowed" && !allowedCommand) {
     if (text.startsWith("/") || message.document) {
       await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId,
-        "\u{1F512} That one's owner-only. You can use the paper buttons, /saved, /recent, /stats, /version and /help.",
+        "\u{1F512} That one's owner-only. You can use the paper buttons, /saved, /bib, /recent, /stats, /version and /help.",
         logger);
     }
     return new Response("OK");
@@ -2000,7 +2049,7 @@ async function handleUpdateInner(
       await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId,
         "\u{1F916} <b>Paperboy</b>\n\n" +
         "The owner added you as an allowed user. Under any paper you can tap 👍 👎, and ➕ for ⭐ Bookmark (your own list) and 📰 Read now (the whole paper, when an open full text exists).\n\n" +
-        "/saved - ⭐ papers you bookmarked.\n" +
+        "/saved - ⭐ papers you bookmarked. /bib exports them as BibTeX.\n" +
         "/recent [n] - Re-send papers from the last run to this chat (default 5, max 10).\n" +
         "/stats - Venue histogram and totals for the last 30 runs.\n" +
         "/version - Show the running version.\n" +
@@ -2021,7 +2070,7 @@ async function handleUpdateInner(
       "/recent [n] - Re-send papers from the last run (default 5, max 10).\n" +
       "/status - Last run time, papers per source, errors.\n" +
       "/stats - Venue histogram picture and totals for the last 30 runs.\n" +
-      "/saved - ⭐ papers you bookmarked (tap ➕ under a paper, then ☆ Bookmark).\n" +
+      "/saved - ⭐ papers you bookmarked (tap ➕ under a paper, then ☆ Bookmark). /bib exports them as a BibTeX file for Zotero/LaTeX.\n" +
       "/update - Check for a new version and update in one tap (I send you a backup first).\n" +
       "/backup - Get a backup file of your settings and topics. Send it back to restore.\n" +
       "/version - Show the running version.\n" +

@@ -491,7 +491,7 @@ describe("➕ menu callbacks", () => {
     }, logger, noScan);
     const list = tg.find(c => c.method === "sendMessage")!;
     expect(String(list.body.text)).toContain("Saved papers (1)");
-    expect(list.body.reply_markup.inline_keyboard[0][0].callback_data).toBe("sv|clear");
+    expect(list.body.reply_markup.inline_keyboard[0].map((b: any) => b.callback_data)).toEqual(["sv|bib", "sv|clear"]);
 
     tg = [];
     await handleTelegramUpdate(env, cb("sv|clear"), logger, noScan);

@@ -4,7 +4,7 @@ var __name = (target, value) => __defProp(target, "name", { value, configurable:
 // ../package.json
 var package_default = {
   name: "paperboy",
-  version: "1.7.1",
+  version: "1.7.2",
   description: "Self-hosted Telegram paper digest: fetches new papers, filters them with an editable relevance taxonomy, sends the relevant ones to your chat or channel. Runs on Cloudflare Workers (free plan).",
   main: "src/index.ts",
   scripts: {
@@ -91,6 +91,7 @@ function parseVersionInfo(raw) {
     notes: Array.isArray(v.notes) ? v.notes.filter((n) => typeof n === "string").slice(0, 15) : [],
     bundle: v.bundle,
     sha256: v.sha256,
+    aiModels: Array.isArray(v.aiModels) ? v.aiModels.filter((m) => typeof m === "string" && /^@cf\/[A-Za-z0-9_.\/-]{1,80}$/.test(m)).slice(0, 5) : void 0,
     wrangler_changes: Array.isArray(v.wrangler_changes) ? v.wrangler_changes.filter((n) => typeof n === "string").slice(0, 10) : void 0,
     ...v.worker === WORKER_PATH && typeof v.worker_sha256 === "string" && /^[0-9a-f]{64}$/.test(v.worker_sha256) ? {
       worker: v.worker,
@@ -210,9 +211,12 @@ __name(callTelegram, "callTelegram");
 
 // ../src/services/cf_install.ts
 var INSTALL_CRON = "* * * * *";
-var MANAGED = /* @__PURE__ */ new Set(["PAPER_KV", "TELEGRAM_BOT_TOKEN", "CF_API_TOKEN", "CF_ACCOUNT_ID", "CF_SCRIPT_NAME", "OWNER_ID", "LOG_LEVEL", "TELEGRAM_WEBHOOK_SECRET"]);
+var MANAGED = /* @__PURE__ */ new Set(["AI", "PAPER_KV", "TELEGRAM_BOT_TOKEN", "CF_API_TOKEN", "CF_ACCOUNT_ID", "CF_SCRIPT_NAME", "OWNER_ID", "LOG_LEVEL", "TELEGRAM_WEBHOOK_SECRET"]);
 function buildInstallMetadata(opts) {
   const bindings = [
+    // Workers AI for the optional AI rescue layer; no key, free tier. If the
+    // binding is ever absent the bot simply runs keyword + TF-IDF only.
+    { type: "ai", name: "AI" },
     { type: "kv_namespace", name: "PAPER_KV", namespace_id: opts.namespaceId },
     { type: "secret_text", name: "TELEGRAM_BOT_TOKEN", text: opts.input.botToken },
     { type: "secret_text", name: "CF_API_TOKEN", text: opts.input.cfToken },
@@ -254,6 +258,7 @@ var BOT_COMMANDS = [
   { command: "recent", description: "Re-post papers from last run (default 5, max 10)" },
   { command: "stats", description: "Venue histogram and totals for the last 30 runs" },
   { command: "saved", description: "\u2B50 Bookmarked papers (tap \u2795 under a paper to save it)" },
+  { command: "bib", description: "\u{1F4DA} Export bookmarked papers as a BibTeX (.bib) file" },
   { command: "status", description: "Show last run status and statistics" },
   { command: "update", description: "Check for a new Paperboy version and update in one tap" },
   { command: "version", description: "Show the running version" },

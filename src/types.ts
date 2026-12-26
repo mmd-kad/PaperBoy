@@ -73,6 +73,8 @@ export interface TelegramResponse {
 
 export interface Env {
   PAPER_KV: KVNamespace;
+  /** Optional Workers AI binding for the AI rescue layer; absent = layer off. */
+  AI?: { run(model: string, input: { text: string[] }): Promise<any> };
   TELEGRAM_BOT_TOKEN: string;
   /** Comma-separated numeric Telegram user IDs allowed to operate the bot. */
   AUTHORIZED_USER_IDS?: string;

@@ -924,7 +924,7 @@ var BOT_NAME = "Paperboy";
 // package.json
 var package_default = {
   name: "paperboy",
-  version: "1.7.1",
+  version: "1.7.2",
   description: "Self-hosted Telegram paper digest: fetches new papers, filters them with an editable relevance taxonomy, sends the relevant ones to your chat or channel. Runs on Cloudflare Workers (free plan).",
   main: "src/index.ts",
   scripts: {
@@ -1564,6 +1564,7 @@ function parseVersionInfo(raw) {
     notes: Array.isArray(v.notes) ? v.notes.filter((n) => typeof n === "string").slice(0, 15) : [],
     bundle: v.bundle,
     sha256: v.sha256,
+    aiModels: Array.isArray(v.aiModels) ? v.aiModels.filter((m) => typeof m === "string" && /^@cf\/[A-Za-z0-9_.\/-]{1,80}$/.test(m)).slice(0, 5) : void 0,
     wrangler_changes: Array.isArray(v.wrangler_changes) ? v.wrangler_changes.filter((n) => typeof n === "string").slice(0, 10) : void 0,
     ...v.worker === WORKER_PATH && typeof v.worker_sha256 === "string" && /^[0-9a-f]{64}$/.test(v.worker_sha256) ? {
       worker: v.worker,
@@ -1983,6 +1984,7 @@ function hasPaperKv(settings) {
 __name(hasPaperKv, "hasPaperKv");
 function buildUploadMetadata(info, currentSettings) {
   const bindings = (Array.isArray(currentSettings?.bindings) ? currentSettings.bindings : []).filter((b) => typeof b?.name === "string" && b.name).map((b) => ({ type: "inherit", name: b.name, version_id: "latest" }));
+  if (!bindings.some((b) => b.name === "AI")) bindings.push({ type: "ai", name: "AI" });
   const meta = {
     main_module: info.main_module || "worker.js",
     bindings,
@@ -2193,6 +2195,248 @@ async function handleBackupCallback(env, query, parts, logger) {
 }
 __name(handleBackupCallback, "handleBackupCallback");
 
+// src/services/semantic.ts
+var LEARN_KEY = "learn:centroid";
+var SEMANTIC_RESCUE_MIN = 0.3;
+var SEMANTIC_MAX_POINTS = 2;
+var FEEDBACK_MAX_POINTS = 1.5;
+var THRESHOLD_ADJ_MIN = -0.5;
+var THRESHOLD_ADJ_MAX = 1.5;
+var STOPWORDS = new Set(
+  "a an the and or of for in on to with by from at as is are was were be been we our this that these those it its using use used based via per et al paper study results method approach proposed novel new analysis design system systems performance show shows shown demonstrate demonstrates however also can could may might than then into over under between two three one first second high low large small".split(" ")
+);
+function stemLite(word) {
+  let w = word;
+  if (w.length > 6 && w.endsWith("ation")) w = w.slice(0, -5) + "ate";
+  if (w.length > 5 && w.endsWith("ing")) w = w.slice(0, -3);
+  else if (w.length > 4 && w.endsWith("ed")) w = w.slice(0, -2);
+  if (w.length <= 3) return w;
+  if (w.endsWith("ss") || w.endsWith("us") || w.endsWith("is") || w.endsWith("ics")) return w;
+  if (w.endsWith("ies")) return w.slice(0, -3) + "y";
+  if (w.endsWith("s")) return w.slice(0, -1);
+  return w;
+}
+__name(stemLite, "stemLite");
+var CONCEPT_EXPANSIONS = /* @__PURE__ */ new Map([
+  ["electronic", ["rf"]],
+  ["electronically", ["rf"]],
+  ["radiating", ["antenna"]],
+  ["sidelobe", ["antenna", "array"]],
+  ["sidelobes", ["antenna", "array"]]
+]);
+function tokenize(text) {
+  if (!text) return [];
+  const words = text.toLowerCase().replace(/[^a-z0-9]+/g, " ").split(" ");
+  const out = [];
+  for (const raw of words) {
+    if (!raw || STOPWORDS.has(raw)) continue;
+    if (raw.length < 3 && !/\d/.test(raw) && raw !== "rf" && raw !== "ml" && raw !== "ai") continue;
+    out.push(stemLite(raw));
+    const expansion = CONCEPT_EXPANSIONS.get(raw);
+    if (expansion) out.push(...expansion);
+  }
+  return out;
+}
+__name(tokenize, "tokenize");
+function features(tokens) {
+  const out = tokens.slice();
+  for (let i = 0; i + 1 < tokens.length; i++) out.push(tokens[i] + "_" + tokens[i + 1]);
+  return out;
+}
+__name(features, "features");
+function addWeighted(vec, feats, weight) {
+  for (const f of feats) vec.set(f, (vec.get(f) || 0) + weight);
+}
+__name(addWeighted, "addWeighted");
+function paperVector(title, abstract, venue) {
+  const vec = /* @__PURE__ */ new Map();
+  addWeighted(vec, features(tokenize(title)), 3);
+  addWeighted(vec, features(tokenize(abstract)), 1);
+  if (venue) addWeighted(vec, features(tokenize(venue)), 0.5);
+  for (const [k, v] of vec) vec.set(k, 1 + Math.log(v));
+  return vec;
+}
+__name(paperVector, "paperVector");
+var PROFILE_ROLES = /* @__PURE__ */ new Set(["anchor", "keyword", "weak_anchor", "conditional", "context"]);
+function buildProfiles(taxonomy) {
+  const docs = [];
+  for (const section of Object.values(taxonomy.sections)) {
+    if (!PROFILE_ROLES.has(section.role) || section.terms.length === 0) continue;
+    const counts = /* @__PURE__ */ new Map();
+    const w = section.role === "keyword" ? 2 : section.role === "conditional" ? 0.5 : 1;
+    for (const term of section.terms) {
+      const toks = tokenize(term);
+      addWeighted(counts, features(toks), w);
+      if (toks.length > 1) addWeighted(counts, [toks.join("_")], w);
+    }
+    if (counts.size) docs.push({ name: section.name, role: section.role, counts });
+  }
+  const df = /* @__PURE__ */ new Map();
+  for (const doc of docs) for (const k of doc.counts.keys()) df.set(k, (df.get(k) || 0) + 1);
+  const n = Math.max(docs.length, 1);
+  const idf = /* @__PURE__ */ new Map();
+  let maxIdf = 1;
+  for (const [k, d] of df) {
+    const v = Math.log(1 + n / d);
+    idf.set(k, v);
+    if (v > maxIdf) maxIdf = v;
+  }
+  const topics = docs.map((doc) => {
+    const vec = /* @__PURE__ */ new Map();
+    let norm = 0;
+    for (const [k, c] of doc.counts) {
+      const v = (1 + Math.log(c)) * (idf.get(k) || maxIdf);
+      vec.set(k, v);
+      norm += v * v;
+    }
+    norm = Math.sqrt(norm) || 1;
+    for (const [k, v] of vec) vec.set(k, v / norm);
+    return { name: doc.name, role: doc.role, vec };
+  });
+  const contextVocab = /* @__PURE__ */ new Set();
+  for (const doc of docs) {
+    if (doc.role !== "context") continue;
+    for (const k of doc.counts.keys()) if (!k.includes("_")) contextVocab.add(k);
+  }
+  return { topics, contextVocab, idf, maxIdf };
+}
+__name(buildProfiles, "buildProfiles");
+function cosineWithIdf(paper, profile, idf, maxIdf) {
+  let dot = 0;
+  let paperNorm = 0;
+  for (const [k, v] of paper) {
+    const w = v * (idf.get(k) ?? maxIdf * 0.5);
+    paperNorm += w * w;
+    const p = profile.get(k);
+    if (p) dot += w * p;
+  }
+  if (paperNorm === 0 || dot === 0) return 0;
+  return dot / Math.sqrt(paperNorm);
+}
+__name(cosineWithIdf, "cosineWithIdf");
+function semanticScore(title, abstract, venue, profiles) {
+  if (profiles.topics.length === 0) return { score: 0, topic: "", second: 0, role: "", contextSignal: false };
+  const vec = paperVector(title, abstract, venue);
+  let best = 0;
+  let second = 0;
+  let topic = "";
+  let role = "";
+  for (const t of profiles.topics) {
+    const cap = t.role === "context" || t.role === "conditional" ? 0.6 : 1;
+    const s = Math.min(cosineWithIdf(vec, t.vec, profiles.idf, profiles.maxIdf), cap);
+    if (s > best) {
+      second = best;
+      best = s;
+      topic = t.name;
+      role = t.role;
+    } else if (s > second) {
+      second = s;
+    }
+  }
+  const combined = Math.min(1, best + 0.25 * second);
+  const contextSignal = [...vec.keys()].some((k) => profiles.contextVocab.has(k));
+  return { score: Math.round(combined * 1e3) / 1e3, topic, second, role, contextSignal };
+}
+__name(semanticScore, "semanticScore");
+function emptyLearnState() {
+  return { liked: {}, disliked: {}, up: 0, down: 0, thresholdAdj: 0 };
+}
+__name(emptyLearnState, "emptyLearnState");
+async function loadLearnState(env) {
+  try {
+    const raw = await env.PAPER_KV.get(LEARN_KEY);
+    if (!raw) return emptyLearnState();
+    const p = JSON.parse(raw);
+    return {
+      liked: p.liked && typeof p.liked === "object" ? p.liked : {},
+      disliked: p.disliked && typeof p.disliked === "object" ? p.disliked : {},
+      up: Number(p.up) || 0,
+      down: Number(p.down) || 0,
+      thresholdAdj: clampAdj(Number(p.thresholdAdj) || 0),
+      updatedAt: p.updatedAt
+    };
+  } catch {
+    return emptyLearnState();
+  }
+}
+__name(loadLearnState, "loadLearnState");
+function clampAdj(v) {
+  return Math.max(THRESHOLD_ADJ_MIN, Math.min(THRESHOLD_ADJ_MAX, Math.round(v * 100) / 100));
+}
+__name(clampAdj, "clampAdj");
+var CENTROID_CAP = 300;
+var CENTROID_DECAY = 0.98;
+var CENTROID_LEARN_RATE = 0.35;
+function pruneCentroid(c) {
+  const entries = Object.entries(c).filter(([, v]) => Math.abs(v) > 0.01);
+  entries.sort((a, b) => Math.abs(b[1]) - Math.abs(a[1]));
+  return Object.fromEntries(entries.slice(0, CENTROID_CAP));
+}
+__name(pruneCentroid, "pruneCentroid");
+function applyVote(state, vote, title, abstract) {
+  const next = {
+    liked: { ...state.liked },
+    disliked: { ...state.disliked },
+    up: state.up + (vote === "up" ? 1 : 0),
+    down: state.down + (vote === "down" ? 1 : 0),
+    thresholdAdj: state.thresholdAdj,
+    updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  for (const k of Object.keys(next.liked)) next.liked[k] *= CENTROID_DECAY;
+  for (const k of Object.keys(next.disliked)) next.disliked[k] *= CENTROID_DECAY;
+  const vec = paperVector(title, abstract || "");
+  let norm = 0;
+  for (const v of vec.values()) norm += v * v;
+  norm = Math.sqrt(norm) || 1;
+  const target = vote === "up" ? next.liked : next.disliked;
+  for (const [k, v] of vec) {
+    target[k] = (target[k] || 0) + CENTROID_LEARN_RATE * (v / norm);
+  }
+  next.liked = pruneCentroid(next.liked);
+  next.disliked = pruneCentroid(next.disliked);
+  const total = next.up + next.down;
+  if (total >= 8) {
+    const precision = next.up / total;
+    const goal = precision < 0.55 ? Math.min(THRESHOLD_ADJ_MAX, (0.55 - precision) * 3) : precision > 0.85 ? THRESHOLD_ADJ_MIN : 0;
+    const step = Math.max(-0.03, Math.min(0.03, goal - next.thresholdAdj));
+    next.thresholdAdj = clampAdj(next.thresholdAdj + step);
+  }
+  return next;
+}
+__name(applyVote, "applyVote");
+async function recordVoteLearning(env, vote, title, abstract) {
+  const next = applyVote(await loadLearnState(env), vote, title, abstract);
+  await env.PAPER_KV.put(LEARN_KEY, JSON.stringify(next));
+  return next;
+}
+__name(recordVoteLearning, "recordVoteLearning");
+function centroidCosine(paper, centroid) {
+  let dot = 0;
+  let pn = 0;
+  let cn = 0;
+  for (const v of Object.values(centroid)) cn += v * v;
+  if (cn === 0) return 0;
+  for (const [k, v] of paper) {
+    pn += v * v;
+    const c = centroid[k];
+    if (c) dot += v * c;
+  }
+  if (pn === 0 || dot === 0) return 0;
+  return dot / (Math.sqrt(pn) * Math.sqrt(cn));
+}
+__name(centroidCosine, "centroidCosine");
+function feedbackScore(title, abstract, state) {
+  const votes = state ? state.up + state.down : 0;
+  if (!state || votes === 0) return { score: 0, likedSim: 0, dislikedSim: 0, votes };
+  const vec = paperVector(title, abstract);
+  const likedSim = centroidCosine(vec, state.liked);
+  const dislikedSim = centroidCosine(vec, state.disliked);
+  const confidence = Math.min(1, votes / 12);
+  const score = Math.max(-1, Math.min(1, (likedSim - dislikedSim) * confidence));
+  return { score: Math.round(score * 1e3) / 1e3, likedSim, dislikedSim, votes };
+}
+__name(feedbackScore, "feedbackScore");
+
 // src/services/history.ts
 function feedbackRecordForPaper(paper) {
   return {
@@ -2315,7 +2559,7 @@ function bump(map, key, vote) {
   map[key][vote] += 1;
 }
 __name(bump, "bump");
-async function recordFeedback(env, tag, code, vote, record, userId) {
+async function recordFeedback(env, tag, code, vote, record, userId, opts = {}) {
   const at = (/* @__PURE__ */ new Date()).toISOString();
   const voteRecord = {
     vote,
@@ -2341,6 +2585,12 @@ async function recordFeedback(env, tag, code, vote, record, userId) {
   await env.PAPER_KV.put(FEEDBACK_AGG_KEY, JSON.stringify(summary), {
     expirationTtl: 86400 * RUN_LOG_TTL_DAYS
   });
+  if (opts.learn) {
+    try {
+      await recordVoteLearning(env, vote, record.title, record.abstract);
+    } catch {
+    }
+  }
   return summary;
 }
 __name(recordFeedback, "recordFeedback");
@@ -3658,6 +3908,333 @@ function pickMeta(e) {
 }
 __name(pickMeta, "pickMeta");
 
+// src/services/bibtex.ts
+function bibEscape(s) {
+  return s.replace(/\\/g, "\\\\").replace(/[{}$&#^_~%]/g, (c) => "\\" + c);
+}
+__name(bibEscape, "bibEscape");
+function citeKey(b, used) {
+  const author = b.authors && b.authors[0] || "anon";
+  const last = author.trim().split(/\s+/).pop() || "anon";
+  const year = (b.publishedAt || "").slice(0, 4) || "nd";
+  const word = (b.title.toLowerCase().match(/[a-z]{3,}/) || ["paper"])[0];
+  let key = (last + year + word).toLowerCase().replace(/[^a-z0-9]/g, "");
+  if (!key) key = "paper";
+  let candidate = key;
+  let n = 2;
+  while (used.has(candidate)) candidate = key + n++;
+  used.add(candidate);
+  return candidate;
+}
+__name(citeKey, "citeKey");
+function bookmarksToBibtex(bookmarks) {
+  const used = /* @__PURE__ */ new Set();
+  const entries = bookmarks.map((b) => {
+    const type = b.arxivId && !b.venue ? "misc" : "article";
+    const fields = [["title", b.title]];
+    if (b.authors?.length) fields.push(["author", b.authors.join(" and ")]);
+    if (b.venue) fields.push([type === "article" ? "journal" : "howpublished", b.venue]);
+    const year = (b.publishedAt || "").slice(0, 4);
+    if (/^\d{4}$/.test(year)) fields.push(["year", year]);
+    if (b.doi) fields.push(["doi", b.doi]);
+    if (b.arxivId) {
+      fields.push(["eprint", b.arxivId.replace(/v\d+$/, "")]);
+      fields.push(["archivePrefix", "arXiv"]);
+      if (!b.url) fields.push(["url", `https://arxiv.org/abs/${b.arxivId.replace(/v\d+$/, "")}`]);
+    }
+    if (b.url) fields.push(["url", b.url]);
+    const body = fields.map(([k, v]) => `  ${k} = {${bibEscape(v)}}`).join(",\n");
+    return `@${type}{${citeKey(b, used)},
+${body}
+}`;
+  });
+  return entries.join("\n\n") + (entries.length ? "\n" : "");
+}
+__name(bookmarksToBibtex, "bookmarksToBibtex");
+
+// src/services/ai_rescue.ts
+var AI_CONFIG_KEY = "ai:config";
+var AI_HEALTH_KEY = "ai:health";
+var AI_PROFILES_KEY = "ai:profiles";
+var DEFAULT_AI_MODELS = [
+  "@cf/baai/bge-m3",
+  "@cf/baai/bge-base-en-v1.5",
+  "@cf/baai/bge-small-en-v1.5"
+];
+var AI_RESCUE_MIN = 0.55;
+var AI_RESCUE_WEAK_MIN = 0.62;
+var AI_DAILY_PAPER_CAP = 300;
+var AI_BREAKER_COOLDOWN_MS = 24 * 3600 * 1e3;
+var EMBED_BATCH = 25;
+var MODEL_RE = /^@cf\/[A-Za-z0-9_.\/-]{1,80}$/;
+function sanitizeAiModels(raw) {
+  if (!Array.isArray(raw)) return [];
+  const out = [];
+  for (const m of raw) {
+    if (typeof m === "string" && MODEL_RE.test(m.trim()) && !out.includes(m.trim())) out.push(m.trim());
+    if (out.length >= 5) break;
+  }
+  return out;
+}
+__name(sanitizeAiModels, "sanitizeAiModels");
+async function loadAiConfig(env) {
+  try {
+    const raw = await env.PAPER_KV.get(AI_CONFIG_KEY);
+    if (raw) {
+      const p = JSON.parse(raw);
+      const models = sanitizeAiModels(p?.models);
+      return { models: models.length ? models : [...DEFAULT_AI_MODELS], enabled: p?.enabled !== false };
+    }
+  } catch {
+  }
+  return { models: [...DEFAULT_AI_MODELS], enabled: true };
+}
+__name(loadAiConfig, "loadAiConfig");
+async function loadAiHealth(env) {
+  const empty = { rescuesOffered: 0, rescuesAccepted: 0, embeddedToday: 0 };
+  try {
+    const raw = await env.PAPER_KV.get(AI_HEALTH_KEY);
+    if (!raw) return empty;
+    const p = JSON.parse(raw);
+    return {
+      model: typeof p?.model === "string" ? p.model : void 0,
+      breakerUntil: Number(p?.breakerUntil) || void 0,
+      notified: p?.notified === true,
+      rescuesOffered: Number(p?.rescuesOffered) || 0,
+      rescuesAccepted: Number(p?.rescuesAccepted) || 0,
+      day: typeof p?.day === "string" ? p.day : void 0,
+      embeddedToday: Number(p?.embeddedToday) || 0,
+      lastError: typeof p?.lastError === "string" ? p.lastError : void 0
+    };
+  } catch {
+    return empty;
+  }
+}
+__name(loadAiHealth, "loadAiHealth");
+async function saveAiHealth(env, health) {
+  await env.PAPER_KV.put(AI_HEALTH_KEY, JSON.stringify(health));
+}
+__name(saveAiHealth, "saveAiHealth");
+async function adoptAiModels(env, rawModels) {
+  const models = sanitizeAiModels(rawModels);
+  if (!models.length) return false;
+  const current = await loadAiConfig(env);
+  if (JSON.stringify(current.models) === JSON.stringify(models)) return false;
+  await env.PAPER_KV.put(AI_CONFIG_KEY, JSON.stringify({ models, enabled: current.enabled }));
+  const health = await loadAiHealth(env);
+  if (health.breakerUntil || health.notified) {
+    health.breakerUntil = void 0;
+    health.notified = false;
+    await saveAiHealth(env, health);
+  }
+  return true;
+}
+__name(adoptAiModels, "adoptAiModels");
+async function aiStatusLine(env, now = Date.now()) {
+  const health = await loadAiHealth(env);
+  const counts = `rescues offered ${health.rescuesOffered}, accepted ${health.rescuesAccepted}`;
+  if (!env.AI) return `
+\u{1F916} AI rescue: off (no Workers AI binding) \xB7 ${counts}`;
+  const config = await loadAiConfig(env);
+  if (!config.enabled) return `
+\u{1F916} AI rescue: off (disabled) \xB7 ${counts}`;
+  if (health.breakerUntil && health.breakerUntil > now) {
+    const until = new Date(health.breakerUntil).toISOString().slice(0, 16).replace("T", " ");
+    return `
+\u{1F916} AI rescue: paused until ${until} UTC (model problem) \u2014 keyword system unaffected \xB7 ${counts}`;
+  }
+  const model = health.model || config.models[0];
+  return `
+\u{1F916} AI rescue: on (${model}) \xB7 ${counts}`;
+}
+__name(aiStatusLine, "aiStatusLine");
+async function recordAiRescueAccepted(env) {
+  const health = await loadAiHealth(env);
+  health.rescuesAccepted++;
+  await saveAiHealth(env, health);
+}
+__name(recordAiRescueAccepted, "recordAiRescueAccepted");
+var PROFILE_ROLES2 = /* @__PURE__ */ new Set(["anchor", "keyword", "weak_anchor"]);
+function aiProfiles(taxonomy) {
+  const out = [];
+  for (const section of Object.values(taxonomy.sections)) {
+    if (!PROFILE_ROLES2.has(section.role) || section.terms.length === 0) continue;
+    const label = section.name.replace(/^include\./, "").replace(/_/g, " ");
+    const text = (label + ": " + section.terms.slice(0, 80).join(", ")).slice(0, 2e3);
+    out.push({ name: section.name, role: section.role, text });
+  }
+  return out;
+}
+__name(aiProfiles, "aiProfiles");
+function taxonomyProfileHash(profiles) {
+  let h = 5381;
+  const s = profiles.map((p) => p.name + "|" + p.role + "|" + p.text).join("\n");
+  for (let i = 0; i < s.length; i++) h = (h << 5) + h + s.charCodeAt(i) >>> 0;
+  return h.toString(36);
+}
+__name(taxonomyProfileHash, "taxonomyProfileHash");
+async function loadCachedProfiles(env, hash) {
+  try {
+    const raw = await env.PAPER_KV.get(AI_PROFILES_KEY);
+    if (!raw) return null;
+    const p = JSON.parse(raw);
+    if (p?.hash !== hash || typeof p?.model !== "string" || !Array.isArray(p?.vectors)) return null;
+    return p;
+  } catch {
+    return null;
+  }
+}
+__name(loadCachedProfiles, "loadCachedProfiles");
+function extractVectors(res, expected) {
+  const data = res?.data ?? res?.result?.data;
+  if (!Array.isArray(data) || data.length !== expected) return null;
+  const vecs = [];
+  for (const row of data) {
+    if (!Array.isArray(row) || row.length === 0 || row.some((v) => typeof v !== "number" || !Number.isFinite(v))) return null;
+    vecs.push(row);
+  }
+  const dim = vecs[0].length;
+  if (vecs.some((v) => v.length !== dim)) return null;
+  return vecs;
+}
+__name(extractVectors, "extractVectors");
+async function embedWithModel(ai, model, texts) {
+  const out = [];
+  for (let i = 0; i < texts.length; i += EMBED_BATCH) {
+    const batch = texts.slice(i, i + EMBED_BATCH);
+    const res = await ai.run(model, { text: batch });
+    const vecs = extractVectors(res, batch.length);
+    if (!vecs) throw new Error(`model ${model} returned no usable embeddings`);
+    out.push(...vecs);
+  }
+  return out;
+}
+__name(embedWithModel, "embedWithModel");
+async function embedWithChain(ai, models, texts) {
+  let lastError = "no models configured";
+  for (const model of models) {
+    try {
+      return { vectors: await embedWithModel(ai, model, texts), model };
+    } catch (e) {
+      lastError = String(e?.message || e).slice(0, 200);
+    }
+  }
+  return { error: lastError };
+}
+__name(embedWithChain, "embedWithChain");
+function cosine(a, b) {
+  if (a.length !== b.length || a.length === 0) return 0;
+  let dot = 0, na = 0, nb = 0;
+  for (let i = 0; i < a.length; i++) {
+    dot += a[i] * b[i];
+    na += a[i] * a[i];
+    nb += b[i] * b[i];
+  }
+  if (na === 0 || nb === 0) return 0;
+  return dot / (Math.sqrt(na) * Math.sqrt(nb));
+}
+__name(cosine, "cosine");
+function isAiRescueCandidate(p) {
+  if (p.decision !== "reject") return false;
+  const reason = p.reason || "";
+  if (reason.startsWith("hard negative") || reason.startsWith("excluded title")) return false;
+  return !!(p.title || p.abstract);
+}
+__name(isAiRescueCandidate, "isAiRescueCandidate");
+async function aiRescue(env, taxonomy, candidates, now = Date.now()) {
+  const none = /* @__PURE__ */ __name((state) => ({ rescued: [], breakerJustOpened: false, state }), "none");
+  if (!env.AI || candidates.length === 0) return none("off");
+  const config = await loadAiConfig(env);
+  if (!config.enabled || config.models.length === 0) return none("off");
+  const health = await loadAiHealth(env);
+  if (health.breakerUntil && health.breakerUntil > now) return none("paused");
+  const profiles = aiProfiles(taxonomy);
+  if (profiles.length === 0) return none("off");
+  const today = new Date(now).toISOString().slice(0, 10);
+  if (health.day !== today) {
+    health.day = today;
+    health.embeddedToday = 0;
+  }
+  const room = AI_DAILY_PAPER_CAP - health.embeddedToday;
+  if (room <= 0) return none("quota");
+  const batch = candidates.slice(0, room);
+  health.embeddedToday += batch.length;
+  const paperTexts = batch.map((p) => (p.title + "\n" + (p.abstract || "")).slice(0, 2e3));
+  const hash = taxonomyProfileHash(profiles);
+  const cached = await loadCachedProfiles(env, hash);
+  let profileVecs;
+  let paperVecs;
+  let usedModel;
+  if (cached) {
+    const chain = [cached.model, ...config.models.filter((m) => m !== cached.model)];
+    const got = await embedWithChain(env.AI, chain, paperTexts);
+    if ("error" in got) return openBreaker(env, health, got.error, now);
+    paperVecs = got.vectors;
+    usedModel = got.model;
+    if (usedModel === cached.model) {
+      profileVecs = cached.vectors;
+    } else {
+      try {
+        const vecs = await embedWithModel(env.AI, usedModel, profiles.map((p) => p.text));
+        profileVecs = profiles.map((p, i) => ({ name: p.name, role: p.role, vec: vecs[i] }));
+        await env.PAPER_KV.put(AI_PROFILES_KEY, JSON.stringify({ hash, model: usedModel, vectors: profileVecs }));
+      } catch (e) {
+        return openBreaker(env, health, String(e?.message || e).slice(0, 200), now);
+      }
+    }
+  } else {
+    const got = await embedWithChain(env.AI, config.models, [...profiles.map((p) => p.text), ...paperTexts]);
+    if ("error" in got) return openBreaker(env, health, got.error, now);
+    usedModel = got.model;
+    profileVecs = profiles.map((p, i) => ({ name: p.name, role: p.role, vec: got.vectors[i] }));
+    paperVecs = got.vectors.slice(profiles.length);
+    await env.PAPER_KV.put(AI_PROFILES_KEY, JSON.stringify({ hash, model: usedModel, vectors: profileVecs }));
+  }
+  const rescued = [];
+  batch.forEach((paper, i) => {
+    let best = 0;
+    let bestProfile = null;
+    for (const profile of profileVecs) {
+      const sim = cosine(paperVecs[i], profile.vec);
+      if (sim > best) {
+        best = sim;
+        bestProfile = profile;
+      }
+    }
+    if (!bestProfile) return;
+    const threshold = bestProfile.role === "weak_anchor" ? AI_RESCUE_WEAK_MIN : AI_RESCUE_MIN;
+    if (best < threshold) return;
+    const topic = bestProfile.name.replace(/^include\./, "");
+    rescued.push({
+      ...paper,
+      // Review tier only, capped below accept: AI can never auto-deliver.
+      score: Math.min(Math.max(paper.score ?? 0, 3), 4.9),
+      decision: "review",
+      reason: `AI rescue: similar to ${topic} (${best.toFixed(2)}) \u2014 keyword system didn't match, needs your OK`,
+      aiScore: Math.round(best * 1e3) / 1e3,
+      aiTopic: bestProfile.name
+    });
+  });
+  health.model = usedModel;
+  health.breakerUntil = void 0;
+  health.notified = false;
+  health.lastError = void 0;
+  health.rescuesOffered += rescued.length;
+  await saveAiHealth(env, health);
+  return { rescued, breakerJustOpened: false, state: "ok" };
+}
+__name(aiRescue, "aiRescue");
+async function openBreaker(env, health, error, now) {
+  const wasOpen = !!(health.breakerUntil && health.breakerUntil > now);
+  health.breakerUntil = now + AI_BREAKER_COOLDOWN_MS;
+  health.lastError = error;
+  const breakerJustOpened = !wasOpen && !health.notified;
+  if (breakerJustOpened) health.notified = true;
+  await saveAiHealth(env, health);
+  return { rescued: [], breakerJustOpened, state: "error" };
+}
+__name(openBreaker, "openBreaker");
+
 // config/presets.ts
 var RF_CATEGORY_POLICY = {
   priority: ["eess.sp", "eess.iv", "cs.it"],
@@ -4124,7 +4701,8 @@ function compileTaxonomy(taxonomy, categoryPolicy = RF_CATEGORY_POLICY) {
     softAbstract,
     excludedTitles,
     priorityArxiv: categoryPolicy ? new Set(categoryPolicy.priority.map((c) => c.toLowerCase())) : null,
-    conditionalArxiv: categoryPolicy ? new Set(categoryPolicy.conditional.map((c) => c.toLowerCase())) : null
+    conditionalArxiv: categoryPolicy ? new Set(categoryPolicy.conditional.map((c) => c.toLowerCase())) : null,
+    semantic: buildProfiles(taxonomy)
   };
 }
 __name(compileTaxonomy, "compileTaxonomy");
@@ -4136,7 +4714,7 @@ function bestFieldWeight(term, title, abstract, venue) {
   return weight;
 }
 __name(bestFieldWeight, "bestFieldWeight");
-function scorePaper(paper, compiled) {
+function scorePaper(paper, compiled, opts = {}) {
   const title = indexText(paper.title);
   const abstract = indexText(paper.abstract);
   const venue = indexText(paper.journal || paper.source);
@@ -4185,21 +4763,50 @@ function scorePaper(paper, compiled) {
       matched
     });
   }
+  const sem = semanticScore(paper.title, paper.abstract, paper.journal || paper.source, compiled.semantic);
+  const fb = feedbackScore(paper.title, paper.abstract, opts.learn);
+  const softHitsEarly = compiled.softAbstract.filter((term) => termIn(term, abstract));
   if (!anchorFound) {
-    return reject(
-      paper,
-      0,
-      [],
-      conditionalMatched ? "only conditional topics matched, no specific anchor" : "no specific anchor matched"
-    );
+    const rescuePoints = sem.score * SEMANTIC_MAX_POINTS + fb.score * FEEDBACK_MAX_POINTS - Math.min(SOFT_PENALTY_PER_TERM * softHitsEarly.length, SOFT_PENALTY_CAP);
+    const rescuableTopic = sem.role === "anchor" || sem.role === "keyword" || sem.role === "weak_anchor" && (rfContext || sem.contextSignal);
+    if (rescuableTopic && sem.score >= SEMANTIC_RESCUE_MIN && rescuePoints >= 0.4) {
+      const proven = sem.score >= 0.45 && fb.score >= 0.35;
+      const score = Math.round((THRESHOLD_REVIEW + Math.max(0, rescuePoints)) * 10) / 10;
+      return {
+        ...paper,
+        score: proven ? Math.max(score, THRESHOLD_ACCEPT) : Math.min(score, THRESHOLD_ACCEPT - 0.1),
+        decision: proven ? "accept" : "review",
+        matchedGroups: [],
+        reason: `semantic match ${sem.topic.replace(/^include\./, "")} (${sem.score.toFixed(2)})` + (fb.votes ? `, feedback ${fb.score >= 0 ? "+" : ""}${fb.score.toFixed(2)}` : "") + (proven ? "" : " \u2014 no exact anchor, needs your OK"),
+        keywordScore: 0,
+        semanticScore: sem.score,
+        semanticTopic: sem.topic,
+        feedbackScore: fb.score
+      };
+    }
+    return {
+      ...reject(
+        paper,
+        0,
+        [],
+        conditionalMatched ? "only conditional topics matched, no specific anchor" : "no specific anchor matched"
+      ),
+      keywordScore: 0,
+      semanticScore: sem.score,
+      semanticTopic: sem.topic,
+      feedbackScore: fb.score
+    };
   }
   let total = groupScores.reduce((sum, group) => sum + group.score, 0);
   if (coreInTitleOrAbstract) total += CORE_BONUS;
   if (keywordHit) total = Math.max(total, KEYWORD_FLOOR);
-  const softHits = compiled.softAbstract.filter((term) => termIn(term, abstract));
+  const softHits = softHitsEarly;
   if (softHits.length > 0) {
     total -= Math.min(SOFT_PENALTY_PER_TERM * softHits.length, SOFT_PENALTY_CAP);
   }
+  const keywordScore = Math.round(total * 10) / 10;
+  total += sem.score * SEMANTIC_MAX_POINTS + fb.score * FEEDBACK_MAX_POINTS;
+  if (keywordHit) total = Math.max(total, KEYWORD_FLOOR);
   total = Math.round(total * 10) / 10;
   const matchedGroups = groupScores.map((group) => group.name.replace(/^include\./, ""));
   const category = (paper.category || "").toLowerCase();
@@ -4207,7 +4814,7 @@ function scorePaper(paper, compiled) {
   const isArxiv = !!gate && paper.source.toLowerCase().includes("arxiv") && !!category;
   const isStrictCategory = isArxiv && !compiled.priorityArxiv.has(category) && !compiled.conditionalArxiv.has(category);
   const strongBlocked = isArxiv && compiled.conditionalArxiv.has(category) && !coreInTitleOrAbstract;
-  let acceptThreshold = THRESHOLD_ACCEPT;
+  let acceptThreshold = THRESHOLD_ACCEPT + (opts.learn?.thresholdAdj || 0);
   if (paper.abstract.trim() === "") acceptThreshold += EMPTY_ABSTRACT_PENALTY;
   if (strongBlocked) acceptThreshold = Math.max(acceptThreshold, THRESHOLD_STRONG);
   let decision;
@@ -4222,8 +4829,19 @@ function scorePaper(paper, compiled) {
   if (keywordHit && total >= KEYWORD_FLOOR && (decision === "review" || decision === "reject")) {
     decision = "accept";
   }
-  const reason = decision === "reject" ? "low score" : matchedGroups.join(", ") + (softHits.length ? " (penalty: " + softHits.map((t) => t.raw).join(", ") + ")" : "");
-  return { ...paper, score: total, decision, matchedGroups, reason };
+  const breakdown = ` [kw ${keywordScore.toFixed(1)} + sem ${sem.score.toFixed(2)}` + (fb.votes ? ` + fb ${fb.score >= 0 ? "+" : ""}${fb.score.toFixed(2)}` : "") + "]";
+  const reason = decision === "reject" ? "low score" + breakdown : matchedGroups.join(", ") + (softHits.length ? " (penalty: " + softHits.map((t) => t.raw).join(", ") + ")" : "") + breakdown;
+  return {
+    ...paper,
+    score: total,
+    decision,
+    matchedGroups,
+    reason,
+    keywordScore,
+    semanticScore: sem.score,
+    semanticTopic: sem.topic,
+    feedbackScore: fb.score
+  };
 }
 __name(scorePaper, "scorePaper");
 function reject(paper, score, matchedGroups, reason) {
@@ -4236,7 +4854,7 @@ function isSendable(scored) {
 __name(isSendable, "isSendable");
 
 // src/services/review.ts
-var STOPWORDS = /* @__PURE__ */ new Set([
+var STOPWORDS2 = /* @__PURE__ */ new Set([
   "the",
   "and",
   "for",
@@ -4286,7 +4904,7 @@ var STOPWORDS = /* @__PURE__ */ new Set([
   "but"
 ]);
 function isContentWord(word) {
-  return word.length >= 3 && !STOPWORDS.has(word) && !/^\d+$/.test(word);
+  return word.length >= 3 && !STOPWORDS2.has(word) && !/^\d+$/.test(word);
 }
 __name(isContentWord, "isContentWord");
 function extractCandidateTerms(paper, taxonomy, limit = 3) {
@@ -4778,6 +5396,7 @@ var BOT_COMMANDS = [
   { command: "recent", description: "Re-post papers from last run (default 5, max 10)" },
   { command: "stats", description: "Venue histogram and totals for the last 30 runs" },
   { command: "saved", description: "\u2B50 Bookmarked papers (tap \u2795 under a paper to save it)" },
+  { command: "bib", description: "\u{1F4DA} Export bookmarked papers as a BibTeX (.bib) file" },
   { command: "status", description: "Show last run status and statistics" },
   { command: "update", description: "Check for a new Paperboy version and update in one tap" },
   { command: "version", description: "Show the running version" },
@@ -4926,6 +5545,7 @@ async function send(env, chatId, text, logger, keyboard) {
 __name(send, "send");
 async function showUpdateCheck(env, chatId, logger, edit) {
   const info = await fetchLatestVersion(env);
+  if (info?.aiModels) await adoptAiModels(env, info.aiModels).catch(() => void 0);
   let screen;
   if (!info) {
     screen = { text: "I couldn't reach the update server just now. Try /update again in a few minutes." };
@@ -4940,8 +5560,9 @@ async function showUpdateCheck(env, chatId, logger, edit) {
 }
 __name(showUpdateCheck, "showUpdateCheck");
 async function notifyIfUpdateAvailable(env, chatId, logger) {
-  if (!chatId) return;
   const info = await fetchLatestVersion(env);
+  if (info?.aiModels) await adoptAiModels(env, info.aiModels).catch(() => void 0);
+  if (!chatId) return;
   if (!await shouldNotify(env, info)) return;
   const screen = updateAvailableScreen(info, await effectiveUpdateMethod(env));
   await send(env, chatId, screen.text, logger, screen.keyboard);
@@ -5562,6 +6183,10 @@ async function voteReviewCard(env, query, approve, index, logger) {
   const messageId = query.message.message_id;
   if (!approve) {
     logger.info(`review \u{1F44E} ${entry.score} | ${entry.title.slice(0, 70)}`);
+    try {
+      await recordVoteLearning(env, "down", entry.title, entry.abstract);
+    } catch {
+    }
     const keyboard2 = index < total - 1 ? { inline_keyboard: [[{ text: "\u25B6 Next card", callback_data: `rc|${index + 1}` }]] } : void 0;
     await editMessage(
       env,
@@ -5576,6 +6201,16 @@ Nothing in the taxonomy was changed \u2014 rejection never removes a term.`,
     );
     await answerCallbackQuery(env, query.id, "Recorded", logger);
     return new Response("OK");
+  }
+  try {
+    await recordVoteLearning(env, "up", entry.title, entry.abstract);
+  } catch {
+  }
+  if (String(entry.reason || "").startsWith("AI rescue")) {
+    try {
+      await recordAiRescueAccepted(env);
+    } catch {
+    }
   }
   const published = await sendPaperToChats(env, entry, logger);
   if (published.sent > 0) {
@@ -6253,14 +6888,51 @@ function formatSavedList(bookmarks) {
 }
 __name(formatSavedList, "formatSavedList");
 function savedKeyboard(bookmarks) {
-  return bookmarks.length ? { inline_keyboard: [[{ text: "\u{1F5D1} Clear all", callback_data: "sv|clear" }]] } : void 0;
+  return bookmarks.length ? { inline_keyboard: [[
+    { text: "\u{1F4DA} BibTeX (.bib)", callback_data: "sv|bib" },
+    { text: "\u{1F5D1} Clear all", callback_data: "sv|clear" }
+  ]] } : void 0;
 }
 __name(savedKeyboard, "savedKeyboard");
+async function sendBibtex(env, chatId, userId, migrateLegacy, logger) {
+  const bookmarks = await getBookmarks(env, userId, { migrateLegacy });
+  if (bookmarks.length === 0) {
+    await sendTelegramMessage(
+      env.TELEGRAM_BOT_TOKEN,
+      chatId,
+      "\u2B50 Nothing saved yet \u2014 tap \u2795 under a paper, then \u2606 Bookmark, and /bib will export them.",
+      logger
+    );
+    return;
+  }
+  const sent = await sendTelegramDocument(
+    env.TELEGRAM_BOT_TOKEN,
+    chatId,
+    "paperboy-saved.bib",
+    bookmarksToBibtex(bookmarks),
+    `\u{1F4DA} ${bookmarks.length} saved paper${bookmarks.length === 1 ? "" : "s"} as BibTeX \u2014 import into Zotero, Mendeley or LaTeX.`,
+    "application/x-bibtex"
+  );
+  if (!sent.ok) {
+    await sendTelegramMessage(
+      env.TELEGRAM_BOT_TOKEN,
+      chatId,
+      "Couldn't send the .bib file just now \u2014 try /bib again in a moment.",
+      logger
+    );
+  }
+}
+__name(sendBibtex, "sendBibtex");
 async function handleSavedCallback(env, query, parts, logger, migrateLegacy = false) {
   const chatId = query.message?.chat?.id;
   const messageId = query.message?.message_id;
   const userId = query.from?.id;
   const opts = { migrateLegacy };
+  if (parts[1] === "bib" && chatId) {
+    await answerCallbackQuery(env, query.id, "\u{1F4DA} Sending your .bib file\u2026", logger);
+    await sendBibtex(env, chatId, userId, migrateLegacy, logger);
+    return new Response("OK");
+  }
   if (parts[1] === "clear" && chatId && messageId) {
     const count = (await getBookmarks(env, userId, opts)).length;
     await editMessage(
@@ -6471,7 +7143,7 @@ async function handleCallbackQuery(env, query, logger, startScan) {
     return new Response("OK");
   }
   const vote = action === "1" ? "up" : "down";
-  await recordFeedback(env, tag, code, vote, record, userId);
+  await recordFeedback(env, tag, code, vote, record, userId, { learn: role === "owner" });
   await answerCallbackQuery(env, query.id, vote === "up" ? "Logged \u{1F44D}" : "Logged \u{1F44E}", logger);
   const expanded = flags.includes("e");
   await refreshPaperKeyboard(env, query, tag, code, {
@@ -6583,9 +7255,13 @@ async function handleUpdateInner(env, update, logger, startScan) {
     }
     const sum = summarizeRuns(runs);
     const sourceLine = sum.sources.map(([name, n]) => `${escapeHtml(name)} ${n}`).join(" \xB7 ");
+    const learn = await loadLearnState(env);
+    const learnLine = learn.up + learn.down > 0 ? `
+\u{1F9E0} Learning from ${learn.up}\u{1F44D}/${learn.down}\u{1F44E}` + (learn.thresholdAdj !== 0 ? ` \xB7 accept bar ${learn.thresholdAdj > 0 ? "raised" : "eased"} by ${Math.abs(learn.thresholdAdj).toFixed(2)}` : " \xB7 accept bar unchanged") : "";
+    const aiLine = await aiStatusLine(env).catch(() => "");
     const caption = `\u{1F4CA} <b>Last ${sum.runs} run${sum.runs === 1 ? "" : "s"}</b> (keeps ${STATS_KEEP_RUNS})
 Checked ${sum.checked} \u2192 matched ${sum.matched} \u2192 <b>${sum.delivered} delivered</b>.` + (sourceLine ? `
-Delivered by source: ${sourceLine}` : "");
+Delivered by source: ${sourceLine}` : "") + learnLine + aiLine;
     let sent = false;
     if (sum.delivered > 0) {
       try {
@@ -6607,6 +7283,10 @@ Delivered by source: ${sourceLine}` : "");
     await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, formatSavedList(bookmarks), logger, savedKeyboard(bookmarks));
     return new Response("OK");
   }
+  if (text === "/bib" || text.startsWith("/bib@")) {
+    await sendBibtex(env, chatId, userId, isOwnerRole, logger);
+    return new Response("OK");
+  }
   if (text === "/version" || text.startsWith("/version@")) {
     await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, versionText(env), logger);
     return new Response("OK");
@@ -6617,7 +7297,7 @@ Delivered by source: ${sourceLine}` : "");
       await sendTelegramMessage(
         env.TELEGRAM_BOT_TOKEN,
         chatId,
-        "\u{1F512} That one's owner-only. You can use the paper buttons, /saved, /recent, /stats, /version and /help.",
+        "\u{1F512} That one's owner-only. You can use the paper buttons, /saved, /bib, /recent, /stats, /version and /help.",
         logger
       );
     }
@@ -6998,12 +7678,12 @@ Nothing was changed.`,
       await sendTelegramMessage(
         env.TELEGRAM_BOT_TOKEN,
         chatId,
-        "\u{1F916} <b>Paperboy</b>\n\nThe owner added you as an allowed user. Under any paper you can tap \u{1F44D} \u{1F44E}, and \u2795 for \u2B50 Bookmark (your own list) and \u{1F4F0} Read now (the whole paper, when an open full text exists).\n\n/saved - \u2B50 papers you bookmarked.\n/recent [n] - Re-send papers from the last run to this chat (default 5, max 10).\n/stats - Venue histogram and totals for the last 30 runs.\n/version - Show the running version.\n/help - Show this message.",
+        "\u{1F916} <b>Paperboy</b>\n\nThe owner added you as an allowed user. Under any paper you can tap \u{1F44D} \u{1F44E}, and \u2795 for \u2B50 Bookmark (your own list) and \u{1F4F0} Read now (the whole paper, when an open full text exists).\n\n/saved - \u2B50 papers you bookmarked. /bib exports them as BibTeX.\n/recent [n] - Re-send papers from the last run to this chat (default 5, max 10).\n/stats - Venue histogram and totals for the last 30 runs.\n/version - Show the running version.\n/help - Show this message.",
         logger
       );
       return new Response("OK");
     }
-    const helpMsg = "\u{1F916} <b>Paperboy Commands</b>\n\n/scan - Scan now: query the sources and deliver new papers.\n/settings - Topics, where papers go (this chat or a channel), schedule, papers per delivery, allowed users, updates.\n/review [list] - Borderline papers (score 3.0-5.0) that were not sent; \u{1F44D} publishes.\n/report [days] - Run history: fetched -> relevant -> sent (default 14 days).\n/feedback - Tally of the \u{1F44D}/\u{1F44E} buttons under delivered papers.\n/topics [section] - Show the topic list.\n/export - Get your topic list as a .txt. Add your own keywords under [include.keywords], then send the file back.\n/add, /remove <section> <term> - Edit one term, e.g. /add keywords graph neural network.\n/reset - Restore your field's preset topic list.\n/recent [n] - Re-send papers from the last run (default 5, max 10).\n/status - Last run time, papers per source, errors.\n/stats - Venue histogram picture and totals for the last 30 runs.\n/saved - \u2B50 papers you bookmarked (tap \u2795 under a paper, then \u2606 Bookmark).\n/update - Check for a new version and update in one tap (I send you a backup first).\n/backup - Get a backup file of your settings and topics. Send it back to restore.\n/version - Show the running version.\n/help - Show this message.\n\nA digest runs automatically once a day at the time set in /settings.\nTap \u{1F44D}/\u{1F44E} under any paper \u2014 votes are kept for two weeks so thresholds can be tuned.\nTap \u2795 under a paper for \u2B50 Bookmark and \u{1F4F0} Read now (the whole paper \u2014 contents, figures, tables \u2014 when an open full text exists).";
+    const helpMsg = "\u{1F916} <b>Paperboy Commands</b>\n\n/scan - Scan now: query the sources and deliver new papers.\n/settings - Topics, where papers go (this chat or a channel), schedule, papers per delivery, allowed users, updates.\n/review [list] - Borderline papers (score 3.0-5.0) that were not sent; \u{1F44D} publishes.\n/report [days] - Run history: fetched -> relevant -> sent (default 14 days).\n/feedback - Tally of the \u{1F44D}/\u{1F44E} buttons under delivered papers.\n/topics [section] - Show the topic list.\n/export - Get your topic list as a .txt. Add your own keywords under [include.keywords], then send the file back.\n/add, /remove <section> <term> - Edit one term, e.g. /add keywords graph neural network.\n/reset - Restore your field's preset topic list.\n/recent [n] - Re-send papers from the last run (default 5, max 10).\n/status - Last run time, papers per source, errors.\n/stats - Venue histogram picture and totals for the last 30 runs.\n/saved - \u2B50 papers you bookmarked (tap \u2795 under a paper, then \u2606 Bookmark). /bib exports them as a BibTeX file for Zotero/LaTeX.\n/update - Check for a new version and update in one tap (I send you a backup first).\n/backup - Get a backup file of your settings and topics. Send it back to restore.\n/version - Show the running version.\n/help - Show this message.\n\nA digest runs automatically once a day at the time set in /settings.\nTap \u{1F44D}/\u{1F44E} under any paper \u2014 votes are kept for two weeks so thresholds can be tuned.\nTap \u2795 under a paper for \u2B50 Bookmark and \u{1F4F0} Read now (the whole paper \u2014 contents, figures, tables \u2014 when an open full text exists).";
     await sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, chatId, helpMsg, logger);
     return new Response("OK");
   }
@@ -7044,7 +7724,7 @@ var INSTALL_CRON = "* * * * *";
 var OLD_INSTALL_CRONS = ["0,30 * * * *", "0 * * * *"];
 var ACCOUNT_RE2 = /^[0-9a-f]{32}$/;
 var KV_ID_RE = /^[0-9a-f]{32}$/;
-var MANAGED = /* @__PURE__ */ new Set(["PAPER_KV", "TELEGRAM_BOT_TOKEN", "CF_API_TOKEN", "CF_ACCOUNT_ID", "CF_SCRIPT_NAME", "OWNER_ID", "LOG_LEVEL", "TELEGRAM_WEBHOOK_SECRET"]);
+var MANAGED = /* @__PURE__ */ new Set(["AI", "PAPER_KV", "TELEGRAM_BOT_TOKEN", "CF_API_TOKEN", "CF_ACCOUNT_ID", "CF_SCRIPT_NAME", "OWNER_ID", "LOG_LEVEL", "TELEGRAM_WEBHOOK_SECRET"]);
 function parseInstallForm(form) {
   const botToken = String(form.get("bot_token") ?? "").trim();
   const cfToken = String(form.get("cf_token") ?? "").trim();
@@ -7065,6 +7745,9 @@ function cfFail(r, step, forbidden) {
 __name(cfFail, "cfFail");
 function buildInstallMetadata(opts) {
   const bindings = [
+    // Workers AI for the optional AI rescue layer; no key, free tier. If the
+    // binding is ever absent the bot simply runs keyword + TF-IDF only.
+    { type: "ai", name: "AI" },
     { type: "kv_namespace", name: "PAPER_KV", namespace_id: opts.namespaceId },
     { type: "secret_text", name: "TELEGRAM_BOT_TOKEN", text: opts.input.botToken },
     { type: "secret_text", name: "CF_API_TOKEN", text: opts.input.cfToken },
@@ -8171,8 +8854,26 @@ async function absorb(env, job, step, res, logger) {
   if (fresh.length === 0) return;
   const taxonomy = await loadTaxonomy(env);
   const compiled = compileTaxonomy(taxonomy, categoryPolicyFor(job.field));
-  for (const p of fresh) {
-    const scored = scorePaper(p, compiled);
+  const learn = await loadLearnState(env);
+  const scoredAll = fresh.map((p) => scorePaper(p, compiled, { learn }));
+  try {
+    const ai = await aiRescue(env, taxonomy, scoredAll.filter(isAiRescueCandidate));
+    for (const rescued of ai.rescued) {
+      const i = scoredAll.findIndex((p) => p.id === rescued.id);
+      if (i >= 0 && scoredAll[i].decision === "reject") scoredAll[i] = rescued;
+    }
+    if (ai.breakerJustOpened && job.reportChatId !== null && job.reportChatId !== void 0) {
+      await sendTelegramMessage(
+        env.TELEGRAM_BOT_TOKEN,
+        job.reportChatId,
+        "\u{1F916} AI rescue paused (embedding model problem) \u2014 keyword system unaffected. Papers keep arriving exactly as before; AI rescues retry automatically within a day. /stats shows the state.",
+        logger
+      ).catch(() => void 0);
+    }
+  } catch (e) {
+    logger.warn(`scan job: AI rescue layer skipped: ${e}`);
+  }
+  for (const scored of scoredAll) {
     job.decisions[scored.decision] = (job.decisions[scored.decision] || 0) + 1;
     if (isSendable(scored)) job.accepted.push(compact(scored));
     else if (scored.decision === "review") {

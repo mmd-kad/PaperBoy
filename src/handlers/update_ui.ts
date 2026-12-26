@@ -20,6 +20,7 @@ import {
   CF_CHOICES_KEY,
 } from "../services/cf_update";
 import { VERSION } from "../version";
+import { adoptAiModels } from "../services/ai_rescue";
 import { sendBackup } from "./backup_ui";
 import { BOT_COMMANDS } from "../bot_wiring";
 import {
@@ -197,6 +198,7 @@ async function send(env: Env, chatId: number, text: string, logger: Logger, keyb
 /** /update and the "Check for updates" button. */
 export async function showUpdateCheck(env: Env, chatId: number, logger: Logger, edit?: { messageId: number }): Promise<void> {
   const info = await fetchLatestVersion(env);
+  if (info?.aiModels) await adoptAiModels(env, info.aiModels).catch(() => undefined);
   let screen: { text: string; keyboard?: InlineKeyboard };
   if (!info) {
     screen = { text: "I couldn't reach the update server just now. Try /update again in a few minutes." };
@@ -212,8 +214,11 @@ export async function showUpdateCheck(env: Env, chatId: number, logger: Logger, 
 
 /** Daily, from the scheduled run: tell the owner once per new version. */
 export async function notifyIfUpdateAvailable(env: Env, chatId: number | undefined, logger: Logger): Promise<void> {
-  if (!chatId) return;
   const info = await fetchLatestVersion(env);
+  // Adopt a published AI model chain even when no code update is pending:
+  // this is how a renamed/removed Cloudflare model gets replaced in place.
+  if (info?.aiModels) await adoptAiModels(env, info.aiModels).catch(() => undefined);
+  if (!chatId) return;
   if (!(await shouldNotify(env, info))) return;
   const screen = updateAvailableScreen(info!, await effectiveUpdateMethod(env));
   await send(env, chatId, screen.text, logger, screen.keyboard);

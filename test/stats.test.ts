@@ -49,3 +49,49 @@ describe("histogram picture", () => {
     expect(sanitize("IEEE Trans. Antennas · Propag. → 2026")).toBe("IEEE Trans. Antennas - Propag. -> 2026");
   });
 });
+
+describe("histogram scope: this run vs last 30 runs", () => {
+  const mk = (venues: Record<string, number>, delivered: number, checked = 100): RunStat => ({
+    at: new Date().toISOString(), checked, matched: delivered, delivered,
+    venues, sources: { Crossref: delivered },
+  });
+
+  it("end-of-run histogram data is that exact run alone (per-run isolation)", async () => {
+    const env = fakeEnv();
+    // Earlier runs delivered from other venues; they must not leak into
+    // the newest run's own histogram data.
+    await recordRunStat(env, mk({ "Old Journal": 5 }, 5));
+    await recordRunStat(env, mk({ "Older Journal": 7 }, 7));
+    const thisRun = mk({ "IEEE Access": 2, "arXiv eess.SP": 1 }, 3);
+    const kept = await recordRunStat(env, thisRun);
+    // The scan job renders Object.entries(venues) of the delivered papers of
+    // that run only; summarizing just the newest stored run must match it.
+    const newest = summarizeRuns([kept[kept.length - 1]]);
+    expect(newest.runs).toBe(1);
+    expect(newest.delivered).toBe(3);
+    expect(newest.venues).toEqual([["IEEE Access", 2], ["arXiv eess.SP", 1]]);
+    expect(newest.venues.map(([v]) => v)).not.toContain("Old Journal");
+    expect(newest.venues.map(([v]) => v)).not.toContain("Older Journal");
+  });
+
+  it("/stats aggregation contains all of the last 30 runs, and only those", async () => {
+    const env = fakeEnv();
+    // 35 runs: runs 0-4 fall out of the 30-run window, runs 5-34 remain.
+    for (let i = 0; i < 35; i++) {
+      await recordRunStat(env, mk({ [`Venue ${i % 3}`]: 1, "Every Run": 2 }, 3, 100 + i));
+    }
+    const runs = await loadRunStats(env);
+    expect(runs).toHaveLength(30);
+    const sum = summarizeRuns(runs); // what /stats renders
+    expect(sum.runs).toBe(30);
+    expect(sum.delivered).toBe(90); // 30 runs x 3, not 35 x 3
+    expect(sum.checked).toBe(30 * 100 + (5 + 34) * 30 / 2); // runs 5..34 only
+    expect(sum.venues).toContainEqual(["Every Run", 60]); // 2 per run x 30
+    const venueTotal = sum.venues.reduce((n, [, v]) => n + v, 0);
+    expect(venueTotal).toBe(sum.delivered);
+    // Each of Venue 0/1/2 appears in exactly 10 of the kept runs.
+    for (const v of ["Venue 0", "Venue 1", "Venue 2"]) {
+      expect(sum.venues).toContainEqual([v, 10]);
+    }
+  });
+});

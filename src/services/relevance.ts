@@ -5,6 +5,10 @@
 import { Paper } from "../types";
 import { Taxonomy, TaxonomySection } from "./taxonomy";
 import { CategoryPolicy, RF_CATEGORY_POLICY } from "../../config/presets";
+import {
+  SemanticProfiles, LearnState, buildProfiles, semanticScore, feedbackScore,
+  SEMANTIC_RESCUE_MIN, SEMANTIC_MAX_POINTS, FEEDBACK_MAX_POINTS,
+} from "./semantic";
 
 export type Decision = "strong_accept" | "accept" | "review" | "reject";
 
@@ -13,6 +17,20 @@ export interface ScoredPaper extends Paper {
   decision: Decision;
   matchedGroups: string[];
   reason: string;
+  /** Hybrid breakdown (v1.7.2): keyword spine + bounded semantic/feedback. */
+  keywordScore?: number;
+  semanticScore?: number;
+  semanticTopic?: string;
+  feedbackScore?: number;
+  /** AI rescue layer (ai_rescue.ts): embedding similarity that added this
+   *  paper to /review. Only ever set on reject -> review promotions. */
+  aiScore?: number;
+  aiTopic?: string;
+}
+
+/** Optional hybrid inputs: learned centroids + auto-threshold adjustment. */
+export interface ScoreOptions {
+  learn?: LearnState | null;
 }
 
 const FIELD_WEIGHT_TITLE = 3;
@@ -126,6 +144,8 @@ export interface CompiledTaxonomy {
   excludedTitles: CompiledTerm[];
   priorityArxiv: Set<string> | null;
   conditionalArxiv: Set<string> | null;
+  /** TF-IDF topic profiles for the semantic layer, built with the taxonomy. */
+  semantic: SemanticProfiles;
 }
 
 /** Sections whose name ends in "_core" (include.radar_core, include.ml_core, ...) earn the core bonus. */
@@ -182,6 +202,7 @@ export function compileTaxonomy(
     excludedTitles,
     priorityArxiv: categoryPolicy ? new Set(categoryPolicy.priority.map(c => c.toLowerCase())) : null,
     conditionalArxiv: categoryPolicy ? new Set(categoryPolicy.conditional.map(c => c.toLowerCase())) : null,
+    semantic: buildProfiles(taxonomy),
   };
 }
 
@@ -194,7 +215,7 @@ function bestFieldWeight(term: CompiledTerm, title: IndexedText, abstract: Index
 }
 
 /** Score one paper. Pure: same input, same verdict. */
-export function scorePaper(paper: Paper, compiled: CompiledTaxonomy): ScoredPaper {
+export function scorePaper(paper: Paper, compiled: CompiledTaxonomy, opts: ScoreOptions = {}): ScoredPaper {
   const title = indexText(paper.title);
   const abstract = indexText(paper.abstract);
   const venue = indexText(paper.journal || paper.source);
@@ -259,14 +280,54 @@ export function scorePaper(paper: Paper, compiled: CompiledTaxonomy): ScoredPape
     });
   }
 
-  // 4. Conditional topics can never carry a paper on their own.
+  // Hybrid layers (v1.7.2). Semantic: TF-IDF cosine vs topic profiles.
+  // Feedback: liked/disliked centroids from the owner's votes. Both bounded.
+  const sem = semanticScore(paper.title, paper.abstract, paper.journal || paper.source, compiled.semantic);
+  const fb = feedbackScore(paper.title, paper.abstract, opts.learn);
+  const softHitsEarly = compiled.softAbstract.filter(term => termIn(term, abstract));
+
+  // 4. Conditional topics can never carry a paper on their own — but a strong
+  // semantic match can rescue a no-anchor paper into /review (never straight
+  // to delivery: the owner confirms first, and that vote teaches the system).
+  // Only proven feedback (many liked neighbours) promotes a rescue to accept.
   if (!anchorFound) {
-    return reject(
-      paper,
-      0,
-      [],
-      conditionalMatched ? "only conditional topics matched, no specific anchor" : "no specific anchor matched"
-    );
+    const rescuePoints = sem.score * SEMANTIC_MAX_POINTS + fb.score * FEEDBACK_MAX_POINTS
+      - Math.min(SOFT_PENALTY_PER_TERM * softHitsEarly.length, SOFT_PENALTY_CAP);
+    // Conditional/context topics never rescue (ML-for-anything stays out),
+    // and a weak-anchor topic still needs field context — that rule exists
+    // precisely so ultrasonic phased arrays stay out. Anchor/keyword topics
+    // are unambiguous enough to rescue on wording variants alone.
+    const rescuableTopic = sem.role === "anchor" || sem.role === "keyword" ||
+      (sem.role === "weak_anchor" && (rfContext || sem.contextSignal));
+    if (rescuableTopic && sem.score >= SEMANTIC_RESCUE_MIN && rescuePoints >= 0.4) {
+      const proven = sem.score >= 0.45 && fb.score >= 0.35;
+      const score = Math.round((THRESHOLD_REVIEW + Math.max(0, rescuePoints)) * 10) / 10;
+      return {
+        ...paper,
+        score: proven ? Math.max(score, THRESHOLD_ACCEPT) : Math.min(score, THRESHOLD_ACCEPT - 0.1),
+        decision: proven ? "accept" : "review",
+        matchedGroups: [],
+        reason: `semantic match ${sem.topic.replace(/^include\./, "")} (${sem.score.toFixed(2)})` +
+          (fb.votes ? `, feedback ${fb.score >= 0 ? "+" : ""}${fb.score.toFixed(2)}` : "") +
+          (proven ? "" : " — no exact anchor, needs your OK"),
+        keywordScore: 0,
+        semanticScore: sem.score,
+        semanticTopic: sem.topic,
+        feedbackScore: fb.score,
+      };
+    }
+    return {
+      ...reject(
+        paper,
+        0,
+        [],
+        conditionalMatched ? "only conditional topics matched, no specific anchor" : "no specific anchor matched"
+      ),
+      keywordScore: 0,
+      semanticScore: sem.score,
+      semanticTopic: sem.topic,
+      feedbackScore: fb.score,
+    };
   }
 
   let total = groupScores.reduce((sum, group) => sum + group.score, 0);
@@ -275,11 +336,18 @@ export function scorePaper(paper: Paper, compiled: CompiledTaxonomy): ScoredPape
   // Exclusions above (hard title, excluded titles) and the soft penalty below still apply.
   if (keywordHit) total = Math.max(total, KEYWORD_FLOOR);
 
-  const softHits = compiled.softAbstract.filter(term => termIn(term, abstract));
+  const softHits = softHitsEarly;
   if (softHits.length > 0) {
     total -= Math.min(SOFT_PENALTY_PER_TERM * softHits.length, SOFT_PENALTY_CAP);
   }
 
+  const keywordScore = Math.round(total * 10) / 10;
+  // Hybrid ranker: keyword spine + semantic (0..+2) + feedback (-1.5..+1.5).
+  // The owner's keyword floor is a guarantee, not a ceiling: hybrid points
+  // can only add on top of it, and feedback can never demote a keyword hit
+  // below delivery.
+  total += sem.score * SEMANTIC_MAX_POINTS + fb.score * FEEDBACK_MAX_POINTS;
+  if (keywordHit) total = Math.max(total, KEYWORD_FLOOR);
   total = Math.round(total * 10) / 10;
   const matchedGroups = groupScores.map(group => group.name.replace(/^include\./, ""));
 
@@ -292,7 +360,10 @@ export function scorePaper(paper: Paper, compiled: CompiledTaxonomy): ScoredPape
   // A conditional category cannot reach strong_accept without a core hit.
   const strongBlocked = isArxiv && compiled.conditionalArxiv!.has(category) && !coreInTitleOrAbstract;
 
-  let acceptThreshold = THRESHOLD_ACCEPT;
+  // Learned auto-threshold: many 👎 on delivered papers raises the bar a
+  // little, consistent 👍 eases it. Bounded in semantic.ts; keyword hits
+  // are exempt below.
+  let acceptThreshold = THRESHOLD_ACCEPT + (opts.learn?.thresholdAdj || 0);
   if (paper.abstract.trim() === "") acceptThreshold += EMPTY_ABSTRACT_PENALTY;
   if (strongBlocked) acceptThreshold = Math.max(acceptThreshold, THRESHOLD_STRONG);
 
@@ -316,12 +387,18 @@ export function scorePaper(paper: Paper, compiled: CompiledTaxonomy): ScoredPape
     decision = "accept";
   }
 
+  const breakdown =
+    ` [kw ${keywordScore.toFixed(1)} + sem ${sem.score.toFixed(2)}` +
+    (fb.votes ? ` + fb ${fb.score >= 0 ? "+" : ""}${fb.score.toFixed(2)}` : "") + "]";
   const reason =
     decision === "reject"
-      ? "low score"
-      : matchedGroups.join(", ") + (softHits.length ? " (penalty: " + softHits.map(t => t.raw).join(", ") + ")" : "");
+      ? "low score" + breakdown
+      : matchedGroups.join(", ") + (softHits.length ? " (penalty: " + softHits.map(t => t.raw).join(", ") + ")" : "") + breakdown;
 
-  return { ...paper, score: total, decision, matchedGroups, reason };
+  return {
+    ...paper, score: total, decision, matchedGroups, reason,
+    keywordScore, semanticScore: sem.score, semanticTopic: sem.topic, feedbackScore: fb.score,
+  };
 }
 
 function reject(paper: Paper, score: number, matchedGroups: string[], reason: string): ScoredPaper {

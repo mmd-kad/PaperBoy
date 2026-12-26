@@ -28,7 +28,7 @@ export const OLD_INSTALL_CRONS = ["0,30 * * * *", "0 * * * *"];
 const ACCOUNT_RE = /^[0-9a-f]{32}$/;
 const KV_ID_RE = /^[0-9a-f]{32}$/;
 /** Bindings the installer sets itself; anything else the Worker already has is inherited. */
-const MANAGED = new Set(["PAPER_KV", "TELEGRAM_BOT_TOKEN", "CF_API_TOKEN", "CF_ACCOUNT_ID", "CF_SCRIPT_NAME", "OWNER_ID", "LOG_LEVEL", "TELEGRAM_WEBHOOK_SECRET"]);
+const MANAGED = new Set(["AI", "PAPER_KV", "TELEGRAM_BOT_TOKEN", "CF_API_TOKEN", "CF_ACCOUNT_ID", "CF_SCRIPT_NAME", "OWNER_ID", "LOG_LEVEL", "TELEGRAM_WEBHOOK_SECRET"]);
 
 export interface InstallInput {
   botToken: string;
@@ -90,6 +90,9 @@ export function buildInstallMetadata(opts: {
   existingBindings: any[];
 }): Record<string, unknown> {
   const bindings: any[] = [
+    // Workers AI for the optional AI rescue layer; no key, free tier. If the
+    // binding is ever absent the bot simply runs keyword + TF-IDF only.
+    { type: "ai", name: "AI" },
     { type: "kv_namespace", name: "PAPER_KV", namespace_id: opts.namespaceId },
     { type: "secret_text", name: "TELEGRAM_BOT_TOKEN", text: opts.input.botToken },
     { type: "secret_text", name: "CF_API_TOKEN", text: opts.input.cfToken },

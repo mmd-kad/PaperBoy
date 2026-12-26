@@ -151,6 +151,20 @@ none of it misses papers. This project separates the two jobs:
 **Filtering**
 - **Relevance gate** — every paper is scored against a taxonomy of anchors, weak anchors,
   conditional topics and exclusions; only `accept` and above are delivered.
+- **Hybrid ranking** — on top of the keyword score, a pure-JS TF-IDF semantic layer compares
+  each paper with your topic sections (phrases sharing a section are related concepts, so
+  "electronic beam steering" matches the "phased array" profile), and your 👍/👎 votes build
+  liked/disliked centroids that nudge ranking. Semantic near-misses with no exact anchor go
+  to `/review` for your OK, never straight to delivery. No API, no extra cost.
+- **AI rescue (optional, fail-safe)** — with the Workers AI binding (installer and one-tap
+  update add it; no key, free tier), an embedding model (`@cf/baai/bge-m3` by default) also
+  checks papers the keyword system rejected against your own taxonomy sections and can add
+  near-misses to `/review`. It can never remove, demote or auto-deliver anything, your taxonomy
+  stays yours, and at most 300 rejected papers/day are embedded. The model is a chain, not a
+  hardcode: `version.json` publishes `aiModels`, bots adopt a new list on the normal update
+  check, a removed model falls through to the next, and if all fail a 24 h circuit breaker
+  pauses only the AI layer (owner told once, state in `/stats`) while keyword + TF-IDF scoring
+  carries on unchanged. No binding = layer off, everything else identical.
 - **Semantic normalisation** so one term covers its variants: `phased arrays` matches
   `phased array`, `mmWave` matches `mm-wave` / `millimetre-wave`, `THz` matches `terahertz`.
 - **Weak-anchor context rule** — ambiguous words (`SAR`, `FEM`, `beamforming`,
@@ -285,9 +299,12 @@ RF preset; the others use the same structure with their own `include.*_core` sec
 per group:  min( best field weight of its matches  + 0.5 if ≥2 distinct terms , 5 )
             field weights:  title 3   abstract 2   venue 0.5
 
-total    =  Σ group scores
+keyword  =  Σ group scores
             + 2.0  if a *_core section (radar_core in RF) matched in title or abstract
             − 3.0 × (soft negatives in abstract, capped at 6.0)
+total    =  keyword + semantic × 2.0 (max +2) + feedback × 1.5 (−1.5…+1.5)
+            semantic = TF-IDF cosine vs topic-section profiles (src/services/semantic.ts)
+            feedback = liked−disliked centroid similarity from the owner's 👍/👎
 keywords:   a match from include.keywords in title/abstract lifts the total to at least 5.0
             (accept), also outside the field's arXiv categories, unless a soft penalty applies
 ```
@@ -302,8 +319,12 @@ keywords:   a match from include.keywords in title/abstract lifts the total to a
 | < 3.0 | `reject` | no |
 
 Hard rules run before scoring: a hard negative or excluded fragment in the title rejects
-immediately, and **no anchor match rejects outright** — this is what kills "5G economics" and
-"machine learning for social networks".
+immediately. **No anchor match** rejects outright — this is what kills "5G economics" and
+"machine learning for social networks" — *unless* the semantic layer finds a strong topic
+match (≥ 0.30 against an anchor/keyword section, or a weak-anchor section with field
+context), which rescues the paper into `review` for the owner's OK. Conditional topics
+never rescue. The accept threshold also drifts slowly with the owner's 👍/👎 precision
+(bounded −0.5…+1.5, shown in `/stats`; `include.keywords` hits are exempt).
 
 **Editable without a redeploy.** The live taxonomy is stored in KV (`config:topics`) and can
 be changed two ways:
@@ -374,7 +395,8 @@ channel are ignored.
 | `/reset` | Restore the active field's preset list (asks for `/reset confirm`). |
 | `/recent [n]` | Re-send the last run's papers (default 5, max 10). Ignores the dedupe ledger. |
 | `/stats` | Venue histogram picture and totals (checked → matched → delivered) for the last 30 runs. |
-| `/saved` | ⭐ Your bookmarked papers (newest first, per person), with a clear-all button. Save via ➕ → ☆ Bookmark under a paper. |
+| `/saved` | ⭐ Your bookmarked papers (newest first, per person), with BibTeX export and clear-all buttons. Save via ➕ → ☆ Bookmark under a paper. |
+| `/bib` | 📚 Export your bookmarked papers as a `paperboy-saved.bib` BibTeX file for Zotero, Mendeley or LaTeX (each person exports their own list). |
 | `/status` | Time of the last run, papers found per source, errors, and how many papers are tracked. |
 | `/update` | Check for a new version; **Update now** installs it after sending you a backup (see [Updating](#updating)). |
 | `/version` | Show the running version. |

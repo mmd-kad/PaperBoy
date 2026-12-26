@@ -117,6 +117,9 @@ export function buildRelease(root, files = trackedFiles(root), workerText = buil
     worker: "update/worker.js",
     worker_sha256: sha256(workerText),
     main_module: "worker.js",
+    // Workers AI embedding model chain; installed bots adopt this on update
+    // check, so a renamed/removed Cloudflare model needs no code release.
+    aiModels: ["@cf/baai/bge-m3", "@cf/baai/bge-base-en-v1.5", "@cf/baai/bge-small-en-v1.5"],
     ...parseWranglerCompat(readFileSync(join(root, "wrangler.toml"), "utf8")),
   };
   if (log.wranglerChanges.length) version.wrangler_changes = log.wranglerChanges;

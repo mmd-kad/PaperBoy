@@ -175,6 +175,8 @@ describe("pure helpers", () => {
     expect(meta.bindings).toEqual([
       { type: "inherit", name: "PAPER_KV", version_id: "latest" },
       { type: "inherit", name: "OWNER_ID", version_id: "latest" },
+      // AI rescue binding added on update when the bot predates it.
+      { type: "ai", name: "AI" },
     ]);
     expect(meta.main_module).toBe("worker.js");
     expect(meta.compatibility_flags).toEqual(["nodejs_compat"]);
@@ -209,8 +211,9 @@ describe("applyCloudflareUpdate", () => {
     expect(r).toEqual({ ok: true, version: NEXT, restoredCrons: false, previousVersionId: PREV_VERSION_ID });
     const put = world.cf.find(c => c.method === "PUT" && c.path.endsWith("/scripts/paperboy"))!;
     const meta = JSON.parse(await (put.form!.get("metadata") as Blob).text());
-    expect(meta.bindings.map((b: any) => b.name)).toEqual(["PAPER_KV", "TELEGRAM_BOT_TOKEN", "LOG_LEVEL"]);
-    expect(meta.bindings.every((b: any) => b.type === "inherit" && b.version_id === "latest")).toBe(true);
+    expect(meta.bindings.map((b: any) => b.name)).toEqual(["PAPER_KV", "TELEGRAM_BOT_TOKEN", "LOG_LEVEL", "AI"]);
+    expect(meta.bindings.slice(0, 3).every((b: any) => b.type === "inherit" && b.version_id === "latest")).toBe(true);
+    expect(meta.bindings[3]).toEqual({ type: "ai", name: "AI" });
     const mod = put.form!.get("worker.js") as File;
     expect(mod.type).toBe("application/javascript+module");
     expect(await mod.text()).toBe(WORKER);
